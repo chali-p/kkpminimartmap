@@ -285,11 +285,23 @@ export default function App() {
 
       {/* Top-right toolbar: customers see only navigation & member card signup; all settings unlock via the back stock door */}
       <div id="bar" ref={barRef}>
-        <button id="door" ref={doorBtnRef} type="button">
-          🚪 หน้าประตู
+        <button
+          id="door"
+          ref={doorBtnRef}
+          type="button"
+          className="bg-[#2eb86b]! border-[#219453]! text-white! font-bold"
+          aria-label="เข้าร้าน (IN)"
+        >
+          IN
         </button>
-        <button id="home" ref={homeBtnRef} type="button" aria-label="กลับไปดูทั้งร้าน">
-          🏠
+        <button
+          id="home"
+          ref={homeBtnRef}
+          type="button"
+          className="bg-[#e03e3e]! border-[#b82828]! text-white! font-bold"
+          aria-label="ออกจากร้าน / ดูทั้งร้าน (OUT)"
+        >
+          OUT
         </button>
         <button
           id="member-btn"
