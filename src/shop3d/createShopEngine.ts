@@ -1,0 +1,6989 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  ChibiAppearance,
+  buildChibiModel,
+  createMemberNameSprite,
+} from './chibiModel';
+import { HoveredShelfInfo, getShelfDetails } from './shelfDetails';
+import {
+  STOCK_RACKS,
+  StockRackSpec,
+  loadStockCounts,
+  saveStockCounts,
+} from './stockData';
+
+export type { HoveredShelfInfo };
+
+export interface ShopProduct {
+  id?: string;
+  name: string;
+  size: string;
+  price: number;
+  zone: string;
+  shelf_level: number;
+  barcode: string;
+  image_url: string;
+}
+
+export interface ShopItem {
+  id: string;
+  type: keyof typeof NAMES;
+  x: number;
+  z: number;
+  rot: number;
+  sx: number;
+  sz: number;
+  code: string;
+  name: string;
+  color: string;
+}
+
+export interface ShopEngineOptions {
+  container: HTMLElement;
+  barEl: HTMLElement;
+  dlgEl: HTMLDialogElement;
+  penBtn: HTMLButtonElement;
+  hxBtn: HTMLButtonElement;
+  hzBtn: HTMLButtonElement;
+  doorBtn: HTMLButtonElement;
+  homeBtn: HTMLButtonElement;
+  modeBtn: HTMLButtonElement;
+  dayBtn: HTMLButtonElement;
+  addBtn: HTMLButtonElement;
+  settingsBtn: HTMLButtonElement;
+  isExternalModalOpen: () => boolean;
+  getCurrentMemberFavs: () => string[] | null;
+  onToggleMemberFav: (productId: string) => void;
+  onProductsChanged?: () => void;
+  onHoverShelf?: (info: HoveredShelfInfo | null) => void;
+  onRequestStaffPin?: () => void;
+  onStockLockChanged?: (unlocked: boolean) => void;
+}
+
+export interface ShopEngineController {
+  destroy: () => void;
+  getProducts: () => ShopProduct[];
+  goToZone: (zoneCode: string) => boolean;
+  syncMemberAvatar: (member: { name: string; appearance: ChibiAppearance } | null) => void;
+  focusMemberAvatar: () => void;
+  unlockStockRoom: () => void;
+  lockStockRoom: () => void;
+  focusStockRoom: () => void;
+  closeNativeDialog: () => void;
+  isWebGLAvailable: () => boolean;
+}
+
+const NAMES = {
+  shelf: 'ชั้นวางสินค้า',
+  fridge: 'ตู้แช่',
+  plant: 'ต้นไม้',
+  counter: 'เคาน์เตอร์',
+  candy: 'ชั้นลูกอม',
+  liquor: 'ตู้เครื่องดื่มแอลกอฮอล์',
+  chest: 'ตู้แช่ของสด',
+  baskets: 'ตะกร้า',
+  futureboard: 'ชั้นวางฟิวเจอร์บอร์ด',
+} as const;
+
+const FEST: Record<string, string> = {
+  normal: '🌸 ปกติ',
+  xmas: '🎄 ปีใหม่ & คริสต์มาส',
+  cny: '🏮 ตรุษจีน',
+  songkran: '💦 สงกรานต์',
+  loy: '🪷 ลอยกระทง',
+};
+
+const KEYS: Array<[keyof ShopProduct, string]> = [
+  ['name', 'ชื่อสินค้า'],
+  ['size', 'ขนาด'],
+  ['price', 'ราคา'],
+  ['barcode', 'บาร์โค้ด'],
+  ['image_url', 'ลิงก์รูป'],
+];
+
+const esc = (s: unknown) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+
+const loadJson = <T,>(k: string, d: T): T => {
+  try {
+    return (JSON.parse(localStorage.getItem(k) || 'null') as T) || d;
+  } catch {
+    return d;
+  }
+};
+
+const putJson = (k: string, v: unknown) => {
+  try {
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+export function createShopEngine(opts: ShopEngineOptions): ShopEngineController {
+  const T = THREE;
+  const MI = 0x5fb894;
+  const OR = 0xd96b43;
+  const CR = 0xfaf6f0;
+  const OAK = 0xd8b899;
+  const DK = 0x6b4f3f;
+  const PAS = [0xf6a5b8, 0xffd86b, 0x8fd6c0, 0xf4a261, 0xa9c8f5, 0xc7b0ea];
+
+  let R: THREE.WebGLRenderer;
+  try {
+    R = new T.WebGLRenderer({ antialias: true });
+  } catch {
+    return {
+      destroy: () => {},
+      getProducts: () => [],
+      goToZone: () => false,
+      syncMemberAvatar: () => {},
+      focusMemberAvatar: () => {},
+      unlockStockRoom: () => {},
+      lockStockRoom: () => {},
+      focusStockRoom: () => {},
+      closeNativeDialog: () => {},
+      isWebGLAvailable: () => false,
+    };
+  }
+
+  R.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  R.setSize(window.innerWidth, window.innerHeight);
+  R.shadowMap.enabled = true;
+  R.shadowMap.type = T.PCFSoftShadowMap;
+  opts.container.prepend(R.domElement);
+
+  const onContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+  R.domElement.addEventListener('webglcontextlost', onContextLost, false);
+
+  const S = new T.Scene();
+  const cam = new T.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 200);
+  cam.position.set(-13, 18, 23);
+  if (window.innerWidth < window.innerHeight) cam.position.multiplyScalar(1.6);
+
+  const oc = new OrbitControls(cam, R.domElement);
+  oc.enableDamping = true;
+  oc.dampingFactor = 0.08;
+  oc.rotateSpeed = 0.6;
+  oc.maxPolarAngle = 1.45;
+  oc.minDistance = 3;
+  oc.maxDistance = 80;
+
+  const hemi = new T.HemisphereLight(0xffffff, 0xc9b8a0, 0.75);
+  const sun = new T.DirectionalLight(0xfff1dd, 0.6);
+  sun.position.set(6, 14, 9);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.radius = 4;
+  Object.assign(sun.shadow.camera, { left: -17, right: 17, top: 17, bottom: -17 });
+  S.add(hemi, sun);
+
+  const MC: Record<string, THREE.MeshStandardMaterial> = {};
+  const mat = (c: number | string, o?: THREE.MeshStandardMaterialParameters) =>
+    o
+      ? new T.MeshStandardMaterial({ color: c, roughness: 0.7, ...o })
+      : MC[String(c)] || (MC[String(c)] = new T.MeshStandardMaterial({ color: c, roughness: 0.7 }));
+
+  const GC: Record<string, THREE.ExtrudeGeometry> = {};
+  function rg(w: number, h: number, d: number) {
+    const k = [w, h, d] + '';
+    if (GC[k]) return GC[k];
+    const b = Math.min(0.05, w / 5, h / 5, d / 5);
+    const x = w / 2 - b;
+    const y = h / 2 - b;
+    const s = new T.Shape();
+    s.moveTo(-x, -y);
+    s.lineTo(x, -y);
+    s.lineTo(x, y);
+    s.lineTo(-x, y);
+    const g = new T.ExtrudeGeometry(s, {
+      depth: d - 2 * b,
+      bevelThickness: b,
+      bevelSize: b,
+      bevelSegments: 2,
+    });
+    g.translate(0, 0, -(d - 2 * b) / 2);
+    return (GC[k] = g);
+  }
+
+  function mesh(
+    p: THREE.Object3D,
+    g: THREE.BufferGeometry,
+    c: number | string | THREE.Material,
+    x: number,
+    y: number,
+    z: number
+  ) {
+    const material = typeof c === 'object' ? c : mat(c);
+    const m = new T.Mesh(g, material);
+    m.position.set(x, y, z);
+    m.castShadow = !material.transparent;
+    m.receiveShadow = true;
+    p.add(m);
+    return m;
+  }
+
+  const box = (
+    p: THREE.Object3D,
+    w: number,
+    h: number,
+    d: number,
+    c: number | string | THREE.Material,
+    x: number,
+    y: number,
+    z: number
+  ) => mesh(p, rg(w, h, d), c, x, y, z);
+
+  const cyl = (
+    p: THREE.Object3D,
+    r: number,
+    h: number,
+    c: number | string | THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    r2 = r
+  ) => mesh(p, new T.CylinderGeometry(r, r2, h, 16), c, x, y, z);
+
+  const ball = (
+    p: THREE.Object3D,
+    r: number,
+    c: number | string | THREE.Material,
+    x: number,
+    y: number,
+    z: number
+  ) => mesh(p, new T.SphereGeometry(r, 14, 10), c, x, y, z);
+
+  /* อาคาร (คงโครงสร้างและพิกัดเดิม 100%) */
+  const CREAM = 0xf3ecdd;
+  const BR = 0xc4684a;
+  box(S, 27, 0.3, 19, 0xe6e0d5, 0, -0.3, 1.5);
+  box(S, 27, 0.04, 3, 0x77777d, 0, -0.13, 9.5);
+  for (let i = 0; i < 9; i++) box(S, 1.4, 0.02, 0.14, 0xffffff, -12 + i * 3, -0.1, 9.5);
+  for (let i = 0; i < 22; i++) {
+    for (let j = 0; j < 12; j++) {
+      box(S, 1, 0.1, 1, (i + j) % 2 ? 0xbfe0d2 : CR, -10.5 + i, -0.04, -6.5 + j);
+    }
+  }
+
+  const glass = mat(0xcfefff, { transparent: true, opacity: 0.14, depthWrite: false });
+  const bulb = mat(0xfff0c8, { emissive: 0xffc870, emissiveIntensity: 0.2 });
+  const lamps: THREE.PointLight[] = [];
+  const doors = new T.Group();
+  S.add(doors);
+
+  function wall(x: number, z: number, w: number, ry: number) {
+    const g = new T.Group();
+    g.position.set(x, 0, z);
+    g.rotation.y = ry;
+    S.add(g);
+    box(g, w, 2.2, 0.04, glass, 0, 1.55, 0);
+    box(g, w, 0.16, 0.18, MI, 0, 2.72, 0);
+    box(g, w, 0.1, 0.16, MI, 0, 0.55, 0);
+    const n = Math.ceil(w / 2.5);
+    for (let i = 0; i <= n; i++) box(g, 0.1, 2.2, 0.12, MI, -w / 2 + (i * w) / n, 1.6, 0);
+    const b = Math.round(w / 0.6);
+    const u = w / b;
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < b; i++) {
+        box(g, u - 0.05, 0.21, 0.18, BR, -w / 2 + (i + 0.5) * u, 0.14 + r * 0.24, 0);
+      }
+    }
+  }
+
+  wall(-8.25, 5, 5.5, 0);
+  wall(1.35, 5, 9.3, 0);
+  wall(6.55, 5, 1.1, 0);
+  wall(10.15, 5, 1.7, 0);
+  wall(-11, -1, 12, Math.PI / 2);
+
+  // ผนังหลัง (z = -7) แบ่งช่องประตูหลังร้านที่ x = -4.7 กว้าง 2.0 (x = -5.7 ถึง -3.7)
+  box(S, 5.3, 2.8, 0.2, CREAM, -8.35, 1.4, -7);
+  box(S, 14.7, 2.8, 0.2, CREAM, 3.65, 1.4, -7);
+  box(S, 2.0, 0.3, 0.2, CREAM, -4.7, 2.65, -7);
+  box(S, 22.1, 0.18, 0.3, MI, 0, 2.88, -7);
+
+  for (const [w, d, x, z] of [
+    [0.2, 12, 11, -1],
+    [0.2, 12, 6, -1],
+  ]) {
+    box(S, w, 2.8, d, CREAM, x, 1.4, z);
+    box(S, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
+  }
+  for (const x of [-11, -5.6, -3.2, 6, 11]) box(S, 0.4, 3, 0.4, CREAM, x, 1.5, 5);
+  for (const X of [-4.4, 8.2]) {
+    for (const k of [-1, 1]) {
+      box(doors, 1.05, 2.4, 0.05, glass, X + k * 0.56, 1.25, 5);
+      box(doors, 0.08, 2.5, 0.12, 0xe8ecec, X + k * 1.12, 1.3, 5);
+      box(doors, 0.06, 0.7, 0.08, 0x999999, X + k * 0.14, 1.2, 5.09);
+    }
+    box(doors, 2.3, 0.1, 0.14, 0xe8ecec, X, 2.55, 5);
+    box(doors, 1.8, 0.04, 0.8, OR, X, 0, 5.55);
+  }
+
+  const cv = document.createElement('canvas');
+  cv.width = 1024;
+  cv.height = 192;
+  const tx = new T.CanvasTexture(cv);
+  function sign() {
+    const c = cv.getContext('2d');
+    if (!c) return;
+    c.fillStyle = '#5FB894';
+    c.fillRect(0, 0, 1024, 192);
+    c.font = '700 100px Mali,sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#fff';
+    c.fillText('kookkikminimart', 512, 100, 960);
+    tx.needsUpdate = true;
+  }
+  sign();
+  if (document.fonts) document.fonts.load('700 100px Mali').then(sign, sign);
+  const signM = mat(0xffffff, { map: tx, emissive: 0xffffff, emissiveMap: tx, emissiveIntensity: 0 });
+  box(S, 2.9, 0.08, 1, MI, -4.4, 3.12, 5.4).rotation.x = 0.3;
+  box(S, 2.9, 0.55, 0.1, MI, -4.4, 2.75, 5.86);
+  mesh(S, new T.PlaneGeometry(2.8, 0.52), signM, -4.4, 2.75, 5.92);
+
+  const c20 = document.createElement('canvas');
+  c20.width = 1024;
+  c20.height = 192;
+  const t20 = new T.CanvasTexture(c20);
+  function sign20() {
+    const c = c20.getContext('2d');
+    if (!c) return;
+    c.fillStyle = '#D96B43';
+    c.fillRect(0, 0, 1024, 192);
+    c.font = '700 90px Mali,sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#fff';
+    c.fillText('ทุกอย่าง 20 บาทขึ้นไป', 512, 100, 970);
+    t20.needsUpdate = true;
+  }
+  sign20();
+  if (document.fonts) document.fonts.load('700 90px Mali', 'ทุก').then(sign20, sign20);
+  mesh(S, new T.PlaneGeometry(2.8, 0.52), mat(0xffffff, { map: t20 }), 8.2, 2.9, 5.25);
+
+  /* ประตูหลังร้าน & ห้องสต็อคสินค้า (เฉพาะพนักงาน — รหัส 6 หลัก) */
+  let stockUnlocked = false;
+  const stockCounts = loadStockCounts();
+  const backDoorInteract = new T.Group();
+  S.add(backDoorInteract);
+
+  // วงกบประตูหลังร้าน (x = -4.7, z = -7)
+  box(backDoorInteract, 0.14, 2.55, 0.26, MI, -5.7, 1.275, -7);
+  box(backDoorInteract, 0.14, 2.55, 0.26, MI, -3.7, 1.275, -7);
+  box(backDoorInteract, 2.14, 0.14, 0.26, MI, -4.7, 2.52, -7);
+
+  // บานประตูหลังร้านแบบหมุนเปิดเข้าไปในห้องสต็อคได้เมื่อปลดล็อก
+  const backDoorPivot = new T.Group();
+  backDoorPivot.position.set(-5.65, 0, -6.96);
+  backDoorInteract.add(backDoorPivot);
+  box(backDoorPivot, 1.9, 2.44, 0.1, OAK, 0.95, 1.22, 0);
+  for (const py of [0.62, 1.72]) {
+    box(backDoorPivot, 1.42, 0.78, 0.03, 0xc9a37e, 0.95, py, 0.055);
+    box(backDoorPivot, 1.42, 0.78, 0.03, 0xc9a37e, 0.95, py, -0.055);
+  }
+  // มือจับทองเหลืองทั้งสองด้าน
+  box(backDoorPivot, 0.09, 0.42, 0.08, 0xd9b24c, 1.66, 1.18, 0.08);
+  ball(backDoorPivot, 0.075, 0xd9b24c, 1.66, 1.4, 0.1);
+  box(backDoorPivot, 0.09, 0.42, 0.08, 0xd9b24c, 1.66, 1.18, -0.08);
+  ball(backDoorPivot, 0.075, 0xd9b24c, 1.66, 1.4, -0.1);
+
+  // แป้นกดรหัส 6 หลักติดผนังข้างประตูหลังร้าน
+  box(backDoorInteract, 0.28, 0.4, 0.07, 0x353c45, -3.42, 1.38, -6.86);
+  box(backDoorInteract, 0.22, 0.08, 0.02, 0x1e252b, -3.42, 1.5, -6.82);
+  const keypadLedMat = mat(0xff3b30, { emissive: 0xff3b30, emissiveIntensity: 0.9 });
+  ball(backDoorInteract, 0.026, keypadLedMat, -3.35, 1.5, -6.8);
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 3; c++) {
+      box(
+        backDoorInteract,
+        0.042,
+        0.036,
+        0.025,
+        0xeaf0f5,
+        -3.48 + c * 0.06,
+        1.4 - r * 0.055,
+        -6.815
+      );
+    }
+  }
+
+  /* โครงสร้างห้องสต็อคด้านหลังร้าน (x: -11 ถึง +3, z: -7 ถึง -14.6) */
+  box(S, 15.2, 0.3, 8.2, 0xe6e0d5, -4, -0.3, -11.1);
+  // พื้นคอนกรีตคลังสต็อค + เส้นทางเดินปลอดภัยจากประตูหลัง
+  box(S, 13.8, 0.1, 7.4, 0xd8d4cc, -4, -0.04, -10.8);
+  box(S, 1.75, 0.015, 5.8, 0xe7e1d5, -4.7, 0.012, -10.1);
+  for (const sx of [-5.62, -3.78]) {
+    box(S, 0.07, 0.016, 5.8, 0xf2b705, sx, 0.014, -10.1);
+  }
+  // ผนังห้องสต็อค 3 ด้าน (ซ้าย, ขวา, หลังสุด)
+  for (const [w, d, x, z] of [
+    [0.2, 7.6, -11, -10.8],
+    [0.2, 7.6, 3, -10.8],
+    [14.2, 0.2, -4, -14.6],
+  ]) {
+    box(S, w, 2.8, d, CREAM, x, 1.4, z);
+    box(S, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
+  }
+
+  // ไฟส่องสว่างในห้องสต็อค
+  const stockLamp = new T.PointLight(0xfff4df, 0.55, 16);
+  stockLamp.position.set(-4, 2.55, -10.8);
+  S.add(stockLamp);
+
+  // หลังคาปิดห้องสต็อคเรียบๆ (ไม่แสดงข้อความอธิบายให้ลูกค้า — เปิดออกเมื่อพนักงานกรอกรหัสผ่าน)
+  const stockLockCover = new T.Group();
+  S.add(stockLockCover);
+  box(stockLockCover, 14.1, 0.16, 7.6, 0xe6dfd3, -4, 2.98, -10.8);
+  box(stockLockCover, 14.2, 0.08, 7.7, MI, -4, 2.91, -10.8);
+
+  /* ภายในห้องสต็อค: ชั้นเหล็กสต็อคสินค้า 8 โซน (ST1-ST8) + พาเลท + รถเข็น + โต๊ะเช็คสต็อค */
+  const stockRackGroups: THREE.Group[] = [];
+  const stockRackPlacements: Array<{ code: string; x: number; z: number; rot: number; style: 'drink' | 'carton' | 'bulk' | 'box' }> = [
+    { code: 'ST1', x: -10.22, z: -8.35, rot: Math.PI / 2, style: 'drink' },
+    { code: 'ST2', x: -10.22, z: -10.75, rot: Math.PI / 2, style: 'carton' },
+    { code: 'ST3', x: -10.22, z: -13.15, rot: Math.PI / 2, style: 'box' },
+    { code: 'ST4', x: -7.5, z: -13.85, rot: 0, style: 'bulk' },
+    { code: 'ST5', x: -4.7, z: -13.85, rot: 0, style: 'carton' },
+    { code: 'ST6', x: -1.9, z: -13.85, rot: 0, style: 'box' },
+    { code: 'ST7', x: 2.22, z: -8.85, rot: -Math.PI / 2, style: 'drink' },
+    { code: 'ST8', x: 2.22, z: -11.45, rot: -Math.PI / 2, style: 'box' },
+  ];
+
+  const steelMat = mat(0x4b5563, { roughness: 0.45, metalness: 0.4 });
+  const beamMat = mat(OR, { roughness: 0.5 });
+  const tapeMat = mat(0xead9b5, { roughness: 0.65 });
+
+  for (const rp of stockRackPlacements) {
+    const spec = STOCK_RACKS.find((r) => r.code === rp.code);
+    if (!spec) continue;
+    const rg = new T.Group();
+    rg.position.set(rp.x, 0, rp.z);
+    rg.rotation.y = rp.rot;
+    rg.userData.stockRack = spec;
+
+    // เสาเหล็ก 4 ต้น + คานส้ม + แผ่นชั้น 4 ระดับ (สูง 2.15)
+    for (const sx of [-0.98, 0.98]) {
+      for (const sz of [-0.32, 0.32]) {
+        box(rg, 0.07, 2.15, 0.07, steelMat, sx, 1.075, sz);
+      }
+    }
+    const cartonColors = [0xc99c6b, 0xba8b59, 0xd4a978, 0xb58250];
+    const packColors = [0xe64a52, 0x3f88d6, 0x39a86b, 0xf29f38, 0x8b62cc];
+    const bulkColors = [0xf7f5f0, 0xdbeeff, 0xffe4ec, 0xe0f5ea];
+
+    for (let lv = 0; lv < 4; lv++) {
+      const py = 0.16 + lv * 0.52;
+      box(rg, 2.0, 0.05, 0.66, 0x6b7280, 0, py, 0);
+      box(rg, 2.04, 0.06, 0.04, beamMat, 0, py, 0.34);
+
+      if (rp.style === 'bulk') {
+        // แพ็คใหญ่ (ทิชชู่ / แพมเพิส)
+        for (let i = 0; i < 4; i++) {
+          const bx = -0.69 + i * 0.46;
+          const col = bulkColors[(i + lv) % bulkColors.length];
+          box(rg, 0.4, 0.36, 0.5, col, bx, py + 0.21, 0);
+          box(rg, 0.41, 0.08, 0.51, packColors[(i + lv) % packColors.length], bx, py + 0.22, 0);
+        }
+      } else if (rp.style === 'drink') {
+        // แพ็คเครื่องดื่ม/นมยกลัง
+        for (let i = 0; i < 4; i++) {
+          const bx = -0.69 + i * 0.46;
+          const col = lv % 2 === 0 ? cartonColors[(i + lv) % 4] : packColors[(i + lv) % 5];
+          box(rg, 0.4, 0.32, 0.48, col, bx, py + 0.19, 0);
+          box(rg, 0.41, 0.04, 0.08, tapeMat, bx, py + 0.35, 0);
+          box(rg, 0.16, 0.09, 0.02, 0xfaf6f0, bx, py + 0.2, 0.245);
+        }
+      } else {
+        // ลังกระดาษลูกฟูกสต็อคสินค้าพร้อมเทปปิดกล่องและป้ายบาร์โค้ด
+        for (let i = 0; i < 4; i++) {
+          const bx = -0.69 + i * 0.46;
+          const bh = 0.3 + ((i + lv) % 2) * 0.06;
+          const col = cartonColors[(i + lv) % cartonColors.length];
+          box(rg, 0.41, bh, 0.5, col, bx, py + 0.03 + bh / 2, 0);
+          box(rg, 0.42, 0.035, 0.09, tapeMat, bx, py + 0.03 + bh, 0);
+          box(rg, 0.14, 0.09, 0.018, 0xffffff, bx + 0.09, py + 0.03 + bh * 0.55, 0.252);
+          box(rg, 0.09, 0.045, 0.018, packColors[(i + lv) % 5], bx - 0.1, py + 0.03 + bh * 0.55, 0.252);
+        }
+      }
+    }
+
+    // ป้ายรหัสชั้นสต็อคด้านบน (ST1-ST8)
+    box(rg, 0.56, 0.2, 0.04, MI, 0, 2.26, 0.33);
+    S.add(rg);
+    stockRackGroups.push(rg);
+  }
+
+  // พาเลทไม้วางลังสินค้า & แพ็คน้ำดื่มกลางห้องสต็อค (2 จุด)
+  for (const [px, pz, isWater] of [
+    [-7.35, -10.2, true],
+    [-1.1, -10.5, false],
+  ] as Array<[number, number, boolean]>) {
+    box(S, 1.3, 0.12, 1.1, 0xc79b68, px, 0.06, pz);
+    for (const sx of [-0.55, 0, 0.55]) box(S, 0.1, 0.08, 1.1, 0x9c7244, px + sx, 0.04, pz);
+    if (isWater) {
+      // แพ็คน้ำดื่มพลาสติกใสเรียงซ้อน 2 ชั้น
+      for (let layer = 0; layer < 2; layer++) {
+        for (let ix = 0; ix < 2; ix++) {
+          for (let iz = 0; iz < 2; iz++) {
+            const wx = px - 0.28 + ix * 0.56;
+            const wz = pz - 0.24 + iz * 0.48;
+            const wy = 0.29 + layer * 0.34;
+            box(S, 0.48, 0.32, 0.4, 0xcceeff, wx, wy, wz);
+            box(S, 0.49, 0.08, 0.41, 0x2f88d6, wx, wy, wz);
+          }
+        }
+      }
+    } else {
+      // ลังสต็อคซ้อนกัน 2 ชั้นบนพาเลท
+      for (let layer = 0; layer < 2; layer++) {
+        for (let ix = 0; ix < 2; ix++) {
+          for (let iz = 0; iz < 2; iz++) {
+            if (layer === 1 && ix === 1 && iz === 0) continue;
+            const bx = px - 0.28 + ix * 0.56;
+            const bz = pz - 0.24 + iz * 0.48;
+            const by = 0.32 + layer * 0.38;
+            box(S, 0.5, 0.36, 0.44, (ix + iz + layer) % 2 ? 0xc99c6b : 0xb88856, bx, by, bz);
+            box(S, 0.51, 0.03, 0.09, tapeMat, bx, by + 0.18, bz);
+          }
+        }
+      }
+    }
+  }
+
+  // รถเข็นสต็อคสินค้าพร้อมลังเตรียมเติมหน้าร้าน
+  const trolley = new T.Group();
+  trolley.position.set(-3.1, 0, -8.55);
+  trolley.rotation.y = 0.35;
+  S.add(trolley);
+  box(trolley, 0.55, 0.05, 0.72, OR, 0, 0.14, 0);
+  for (const wx of [-0.22, 0.22]) {
+    for (const wz of [-0.28, 0.28]) {
+      cyl(trolley, 0.065, 0.04, 0x2d3238, wx, 0.065, wz).rotation.z = Math.PI / 2;
+    }
+  }
+  for (const hx of [-0.24, 0.24]) box(trolley, 0.04, 0.92, 0.04, 0x4b5563, hx, 0.6, -0.34);
+  box(trolley, 0.52, 0.05, 0.05, OR, 0, 1.04, -0.34);
+  box(trolley, 0.44, 0.32, 0.48, 0xd1a272, 0, 0.33, 0.04);
+  box(trolley, 0.42, 0.28, 0.44, 0xba8b59, 0, 0.63, 0.04);
+
+  // โต๊ะเช็คสต็อคพนักงาน (คอมพิวเตอร์เช็คสต็อค + คลิปบอร์ด + เก้าอี้)
+  box(S, 1.35, 0.07, 0.68, OAK, 0.75, 0.78, -7.85);
+  for (const lx of [0.15, 1.35]) {
+    for (const lz of [-8.12, -7.58]) {
+      box(S, 0.07, 0.78, 0.07, DK, lx, 0.39, lz);
+    }
+  }
+  box(S, 0.46, 0.32, 0.05, 0x2f353d, 0.85, 1.08, -7.95);
+  box(S, 0.4, 0.25, 0.02, 0x5fb894, 0.85, 1.08, -7.92);
+  box(S, 0.08, 0.14, 0.08, 0x2f353d, 0.85, 0.86, -7.95);
+  box(S, 0.36, 0.03, 0.16, 0x3b424c, 0.85, 0.83, -7.68);
+  box(S, 0.24, 0.025, 0.32, 0x8f5f3b, 0.36, 0.83, -7.75);
+  box(S, 0.2, 0.026, 0.26, 0xffffff, 0.36, 0.838, -7.75);
+  cyl(S, 0.2, 0.06, MI, 0.75, 0.46, -8.52);
+  cyl(S, 0.05, 0.44, 0x4b5563, 0.75, 0.22, -8.52);
+
+  /* ทางเท้า & เสาไฟถนน */
+  box(S, 27, 0.3, 1.2, 0xe6e0d5, 0, -0.3, 11.6);
+  for (const x of [-9, 9]) {
+    cyl(S, 0.08, 4.4, 0x55606a, x, 2.05, 11.5, 0.12);
+    box(S, 0.1, 0.1, 1.5, 0x55606a, x, 4.25, 10.8);
+    box(S, 0.55, 0.18, 0.45, 0x55606a, x, 4.2, 10);
+    ball(S, 0.17, bulb, x, 4.06, 10);
+    const l = new T.PointLight(0xffd58a, 0, 12);
+    l.position.set(x, 3.8, 9.6);
+    S.add(l);
+    lamps.push(l);
+  }
+  for (const x of [-7, 0, 8]) {
+    const l = new T.PointLight(0xffc880, 0, 9);
+    l.position.set(x, 2.4, 0);
+    S.add(l);
+    lamps.push(l);
+  }
+
+  /* ลายถุงผงซักฟอกห่อใหญ่พร้อมรูปเครื่องซักผ้า (แคชตามสี) */
+  const detergentFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getDetergentFrontMat(hex: string): THREE.MeshStandardMaterial {
+    if (detergentFrontMatCache[hex]) return detergentFrontMatCache[hex];
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 280;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // พื้นถุงสีสด + แถบโค้งด้านบน
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 256, 280);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.arc(128, 30, 150, 0, Math.PI, false);
+      ctx.fill();
+
+      // แถบหัวถุงสีขาว/เหลือง
+      ctx.fillStyle = '#fff5b8';
+      ctx.fillRect(18, 16, 220, 30);
+      ctx.fillStyle = hex;
+      ctx.fillRect(36, 24, 184, 14);
+
+      // กรอบวงกลมรองหลังเครื่องซักผ้า
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.beginPath();
+      ctx.arc(128, 158, 86, 0, Math.PI * 2);
+      ctx.fill();
+
+      // ตัวเครื่องซักผ้าฝาหน้า (วาดชัดๆ กลางถุง)
+      const wx = 58;
+      const wy = 78;
+      const ww = 140;
+      const wh = 160;
+      const r = 18;
+      ctx.beginPath();
+      ctx.moveTo(wx + r, wy);
+      ctx.arcTo(wx + ww, wy, wx + ww, wy + wh, r);
+      ctx.arcTo(wx + ww, wy + wh, wx, wy + wh, r);
+      ctx.arcTo(wx, wy + wh, wx, wy, r);
+      ctx.arcTo(wx, wy, wx + ww, wy, r);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#3f5168';
+      ctx.stroke();
+
+      // แผงปุ่มด้านบนเครื่องซักผ้า
+      ctx.fillStyle = '#e7eef7';
+      ctx.fillRect(wx + 6, wy + 6, ww - 12, 30);
+      ctx.strokeStyle = '#b4c4d8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(wx + 6, wy + 36);
+      ctx.lineTo(wx + ww - 6, wy + 36);
+      ctx.stroke();
+
+      // ช่องใส่ผงซักฟอก + ปุ่มหมุน
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(wx + 16, wy + 13, 40, 14);
+      ctx.strokeStyle = '#7e93ad';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(wx + 16, wy + 13, 40, 14);
+
+      ctx.fillStyle = '#3f5168';
+      ctx.beginPath();
+      ctx.arc(wx + 92, wy + 20, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5FB894';
+      ctx.beginPath();
+      ctx.arc(wx + 114, wy + 20, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#D96B43';
+      ctx.beginPath();
+      ctx.arc(wx + 127, wy + 20, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // ฝาถังซักทรงกลม + น้ำวนสีฟ้า + ฟองสบู่
+      const cx = 128;
+      const cy = 166;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+      ctx.fillStyle = '#cfdbe8';
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#3f5168';
+      ctx.stroke();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 37, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = '#d9f2ff';
+      ctx.fillRect(cx - 40, cy - 40, 80, 80);
+      // คลื่นน้ำซักผ้า
+      ctx.fillStyle = '#4da9f0';
+      ctx.beginPath();
+      ctx.moveTo(cx - 42, cy + 4);
+      ctx.quadraticCurveTo(cx - 18, cy - 12, cx, cy + 4);
+      ctx.quadraticCurveTo(cx + 18, cy + 18, cx + 42, cy + 2);
+      ctx.lineTo(cx + 42, cy + 42);
+      ctx.lineTo(cx - 42, cy + 42);
+      ctx.closePath();
+      ctx.fill();
+      // ฟองสบู่ในถังซัก
+      for (const [bx, by, br] of [
+        [-14, -8, 9],
+        [10, -12, 7],
+        [2, 2, 8],
+        [-18, 12, 6],
+        [18, 8, 7],
+      ]) {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(cx + bx, cy + by, br, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // ฟองสบู่รอบเครื่องซักผ้าบนหน้าถุง
+      for (const [bx, by, br] of [
+        [34, 92, 11],
+        [222, 98, 10],
+        [38, 226, 9],
+        [220, 220, 12],
+        [204, 66, 7],
+      ]) {
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.55 });
+    detergentFrontMatCache[hex] = m;
+    return m;
+  }
+
+  /* ลายถุงน้ำยาปรับผ้านุ่ม (ผ้าพับนุ่ม + ดอกไม้ + ตัววิงค์) และถุงน้ำยารีดผ้าเรียบ (รูปเตารีด) */
+  const softenerFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getSoftenerFrontMat(
+    hex: string,
+    petalHex: string,
+    variant: 'flower' | 'iron'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + petalHex + '|' + variant;
+    if (softenerFrontMatCache[key]) return softenerFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 280;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // พื้นถุงสีพาสเทล + แถบหัวถุงเหมือนถุงซักฟอก
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 256, 280);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.arc(128, 34, 148, 0, Math.PI, false);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(20, 16, 216, 26);
+      ctx.fillStyle = hex;
+      ctx.fillRect(42, 23, 172, 12);
+
+      // วงกลมรองพื้นด้านหลังให้ลายเด่นชัด
+      ctx.fillStyle = 'rgba(255,255,255,0.34)';
+      ctx.beginPath();
+      ctx.arc(128, 158, 92, 0, Math.PI * 2);
+      ctx.fill();
+
+      const drawRoundedRect = (x: number, y: number, w: number, h: number, r: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      };
+
+      const drawWink = (x: number, y: number, r: number) => {
+        ctx.fillStyle = '#fff9c4';
+        ctx.beginPath();
+        ctx.moveTo(x, y - r);
+        ctx.quadraticCurveTo(x + r * 0.22, y - r * 0.22, x + r, y);
+        ctx.quadraticCurveTo(x + r * 0.22, y + r * 0.22, x, y + r);
+        ctx.quadraticCurveTo(x - r * 0.22, y + r * 0.22, x - r, y);
+        ctx.quadraticCurveTo(x - r * 0.22, y - r * 0.22, x, y - r);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      };
+
+      if (variant === 'flower') {
+        // กองผ้าพับนุ่มๆ 3 ชั้นด้านล่างกลางถุง
+        const folds: Array<[number, string]> = [
+          [200, '#ffffff'],
+          [172, '#fff5fa'],
+          [144, '#ffffff'],
+        ];
+        for (const [fy, fcol] of folds) {
+          drawRoundedRect(46, fy, 164, 34, 16);
+          ctx.fillStyle = fcol;
+          ctx.fill();
+          ctx.lineWidth = 4.5;
+          ctx.strokeStyle = '#5c4b51';
+          ctx.stroke();
+          // รอยพับผ้าด้านข้าง
+          ctx.beginPath();
+          ctx.moveTo(76, fy + 17);
+          ctx.lineTo(186, fy + 17);
+          ctx.strokeStyle = 'rgba(92,75,81,0.22)';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+        }
+
+        // ใบไม้และดอกไม้บาน 5 กลีบวางบนกองผ้าพับ (ไม่มีเส้นไอระเหย)
+        const cx = 132;
+        const cy = 112;
+        ctx.fillStyle = '#5FB894';
+        ctx.save();
+        ctx.translate(cx - 42, cy + 28);
+        ctx.rotate(-0.45);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 24, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(cx + 42, cy + 28);
+        ctx.rotate(0.45);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 24, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        for (let k = 0; k < 5; k++) {
+          const ang = (k * Math.PI * 2) / 5 - Math.PI / 2;
+          const px = cx + Math.cos(ang) * 28;
+          const py = cy + Math.sin(ang) * 28;
+          ctx.beginPath();
+          ctx.arc(px, py, 22, 0, Math.PI * 2);
+          ctx.fillStyle = petalHex;
+          ctx.fill();
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffd859';
+        ctx.fill();
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = '#fff7d1';
+        ctx.stroke();
+
+        // ตัววิงค์วิบวับ (ไม่มีไอระเหย)
+        drawWink(46, 94, 15);
+        drawWink(210, 92, 16);
+        drawWink(214, 168, 12);
+        drawWink(40, 174, 11);
+      } else {
+        // แถวล่าง: น้ำยาฉีดก่อนรีดผ้า — รูปผ้าเรียบด้านล่าง + รูปเตารีดชัดๆ ตรงกลาง
+        drawRoundedRect(42, 198, 172, 36, 14);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 4.5;
+        ctx.strokeStyle = '#475569';
+        ctx.stroke();
+        // เส้นปกเสื้อเรียบกริบ
+        ctx.beginPath();
+        ctx.moveTo(96, 198);
+        ctx.lineTo(128, 220);
+        ctx.lineTo(160, 198);
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        // ตัวเตารีดหันซ้ายวางรีดบนผ้า
+        // แผ่นความร้อนด้านล่างเตารีด
+        ctx.beginPath();
+        ctx.moveTo(54, 192);
+        ctx.lineTo(202, 192);
+        ctx.lineTo(202, 178);
+        ctx.lineTo(66, 178);
+        ctx.closePath();
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#334155';
+        ctx.stroke();
+
+        // ตัวบอดี้เตารีดโค้งมน
+        ctx.beginPath();
+        ctx.moveTo(62, 178);
+        ctx.quadraticCurveTo(86, 124, 154, 122);
+        ctx.lineTo(198, 122);
+        ctx.lineTo(202, 178);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 5.5;
+        ctx.strokeStyle = '#334155';
+        ctx.stroke();
+
+        // แถบสีตรงกลางตัวเตารีด + ช่องน้ำ
+        ctx.beginPath();
+        ctx.moveTo(80, 174);
+        ctx.quadraticCurveTo(104, 144, 154, 142);
+        ctx.lineTo(188, 142);
+        ctx.lineTo(190, 174);
+        ctx.closePath();
+        ctx.fillStyle = hex;
+        ctx.fill();
+
+        // ด้ามจับเตารีดด้านบน
+        ctx.beginPath();
+        ctx.moveTo(116, 124);
+        ctx.quadraticCurveTo(126, 86, 184, 88);
+        ctx.lineTo(196, 122);
+        ctx.lineTo(176, 122);
+        ctx.lineTo(170, 104);
+        ctx.quadraticCurveTo(138, 104, 134, 124);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#334155';
+        ctx.stroke();
+
+        // ตัววิงค์วิบวับรอบเตารีด (สื่อถึงผ้าเรียบวิ้ง)
+        drawWink(54, 114, 16);
+        drawWink(94, 78, 13);
+        drawWink(216, 106, 14);
+        drawWink(42, 162, 11);
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.52 });
+    softenerFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายหน้ากล่องครีมย้อมผม (โซน G1) แสดงทรงผมสีเฉดต่างๆ + เบอร์สี */
+  const hairDyeFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getHairDyeFrontMat(
+    boxHex: string,
+    hairHex: string,
+    shadeCode: string
+  ): THREE.MeshStandardMaterial {
+    const key = boxHex + '|' + hairHex + '|' + shadeCode;
+    if (hairDyeFrontMatCache[key]) return hairDyeFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 200;
+    c.height = 280;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // พื้นกล่องสีเรียบหรู + แถบหัวกล่องสีครีม/ทอง
+      ctx.fillStyle = boxHex;
+      ctx.fillRect(0, 0, 200, 280);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillRect(14, 14, 172, 34);
+      ctx.fillStyle = boxHex;
+      ctx.fillRect(26, 25, 96, 12);
+
+      // ป้ายเบอร์เฉดสีมุมขวาบน
+      ctx.fillStyle = hairHex;
+      ctx.beginPath();
+      ctx.arc(156, 31, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(shadeCode, 156, 32);
+
+      // กรอบวงรีโชว์แบบทรงผมสีสวยกลางกล่อง
+      ctx.fillStyle = '#fff9f2';
+      ctx.beginPath();
+      ctx.ellipse(100, 146, 70, 82, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.stroke();
+
+      // ผมด้านหลังยาวสลวย (สีตามเฉดของกล่อง)
+      ctx.fillStyle = hairHex;
+      ctx.beginPath();
+      ctx.moveTo(46, 134);
+      ctx.quadraticCurveTo(44, 74, 100, 74);
+      ctx.quadraticCurveTo(156, 74, 154, 134);
+      ctx.quadraticCurveTo(160, 186, 142, 214);
+      ctx.lineTo(58, 214);
+      ctx.quadraticCurveTo(40, 186, 46, 134);
+      ctx.closePath();
+      ctx.fill();
+
+      // ใบหน้าการ์ตูนน่ารักด้านใน
+      ctx.fillStyle = '#ffe0c2';
+      ctx.beginPath();
+      ctx.arc(100, 154, 34, 0, Math.PI * 2);
+      ctx.fill();
+
+      // ตาและแก้มชมพู
+      ctx.fillStyle = '#3b2820';
+      ctx.beginPath();
+      ctx.arc(88, 154, 4, 0, Math.PI * 2);
+      ctx.arc(112, 154, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(244,132,152,0.55)';
+      ctx.beginPath();
+      ctx.ellipse(80, 163, 6, 3.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(120, 163, 6, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#6b4236';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(100, 162, 6, 0.2, Math.PI - 0.2);
+      ctx.stroke();
+
+      // ผมหน้าม้า + ปอยข้าง
+      ctx.fillStyle = hairHex;
+      ctx.beginPath();
+      ctx.moveTo(62, 144);
+      ctx.quadraticCurveTo(64, 104, 100, 104);
+      ctx.quadraticCurveTo(136, 104, 138, 144);
+      ctx.quadraticCurveTo(118, 132, 100, 140);
+      ctx.quadraticCurveTo(82, 132, 62, 144);
+      ctx.closePath();
+      ctx.fill();
+
+      // ประกายเงาผมสลวย (Hair Gloss Highlight)
+      ctx.strokeStyle = 'rgba(255,255,255,0.58)';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(100, 128, 44, -Math.PI * 0.78, -Math.PI * 0.22);
+      ctx.stroke();
+
+      // แถบตัวอย่างสีผมด้านล่างกล่อง
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillRect(16, 238, 168, 26);
+      ctx.fillStyle = hairHex;
+      ctx.fillRect(24, 244, 152, 14);
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.45 });
+    hairDyeFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายฉลากขวดแชมพู & ครีมนวด (โซน G2) */
+  const shampooLabelMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getShampooLabelMat(accentHex: string, isCond: boolean): THREE.MeshStandardMaterial {
+    const key = accentHex + '|' + (isCond ? 'c' : 's');
+    if (shampooLabelMatCache[key]) return shampooLabelMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 160;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = isCond ? '#ffffff' : 'rgba(255,255,255,0.94)';
+      ctx.fillRect(0, 0, 160, 220);
+
+      // แถบสีด้านบนและล่างฉลาก
+      ctx.fillStyle = accentHex;
+      ctx.fillRect(0, 0, 160, 34);
+      ctx.fillRect(0, 188, 160, 32);
+
+      // สัญลักษณ์หยดเซรั่มบำรุงผม + เส้นผมสลวย
+      ctx.fillStyle = accentHex;
+      ctx.beginPath();
+      ctx.moveTo(80, 56);
+      ctx.bezierCurveTo(114, 96, 114, 134, 80, 136);
+      ctx.bezierCurveTo(46, 134, 46, 96, 80, 56);
+      ctx.closePath();
+      ctx.fill();
+
+      // ไฮไลต์เงาบนหยดน้ำ
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(68, 92);
+      ctx.quadraticCurveTo(64, 108, 72, 120);
+      ctx.stroke();
+
+      // เส้นคลื่นผมนุ่มลื่นด้านล่างหยดน้ำ
+      ctx.strokeStyle = isCond ? '#f59e0b' : accentHex;
+      ctx.lineWidth = 4;
+      for (let k = 0; k < 2; k++) {
+        const yy = 154 + k * 14;
+        ctx.beginPath();
+        ctx.moveTo(30, yy);
+        ctx.quadraticCurveTo(55, yy - 8, 80, yy);
+        ctx.quadraticCurveTo(105, yy + 8, 130, yy);
+        ctx.stroke();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.4 });
+    shampooLabelMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายหน้าห่อแพมเพิสเด็ก & แพมเพิสผู้ใหญ่ (โซน F3) */
+  const diaperFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getDiaperFrontMat(
+    hex: string,
+    variant: 'baby' | 'adult',
+    sizeLabel: string
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant + '|' + sizeLabel;
+    if (diaperFrontMatCache[key]) return diaperFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 320;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // พื้นห่อแพมเพิส + แถบสีขาวนุ่มด้านข้าง
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 320, 220);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.ellipse(160, 18, 175, 42, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // ป้ายไซส์มุมขวาบน (S / M / L / XL)
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(276, 44, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+      ctx.stroke();
+      ctx.fillStyle = hex;
+      ctx.font = '700 22px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(sizeLabel, 276, 45);
+
+      if (variant === 'baby') {
+        // กรอบวงกลมด้านซ้าย: น้องเบบี๋ยิ้มแก้มยุ้ย
+        ctx.fillStyle = '#fff9f2';
+        ctx.beginPath();
+        ctx.arc(106, 118, 66, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        // หัวและแก้มน้องเบบี๋
+        ctx.fillStyle = '#ffe0c2';
+        ctx.beginPath();
+        ctx.arc(106, 124, 42, 0, Math.PI * 2);
+        ctx.fill();
+        // ปอยผมม้วนเล็กๆ ด้านบนหัวเบบี๋
+        ctx.strokeStyle = '#5c4033';
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(106, 78, 11, Math.PI * 0.25, Math.PI * 1.55);
+        ctx.stroke();
+        // ตา แก้มชมพู และรอยยิ้ม
+        ctx.fillStyle = '#3b2820';
+        ctx.beginPath();
+        ctx.arc(91, 122, 4.5, 0, Math.PI * 2);
+        ctx.arc(121, 122, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(246,135,160,0.6)';
+        ctx.beginPath();
+        ctx.ellipse(81, 134, 8, 5, 0, 0, Math.PI * 2);
+        ctx.ellipse(131, 134, 8, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#7c4a3a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(106, 134, 9, 0.15, Math.PI - 0.15);
+        ctx.stroke();
+
+        // ไอคอนกางเกงผ้าอ้อมสีขาวนุ่มด้านขวา
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(192, 108);
+        ctx.lineTo(278, 108);
+        ctx.lineTo(278, 140);
+        ctx.quadraticCurveTo(256, 146, 252, 174);
+        ctx.lineTo(218, 174);
+        ctx.quadraticCurveTo(214, 146, 192, 140);
+        ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.stroke();
+        // แถบยางยืดขอบเอวผ้าอ้อม
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(194, 110, 82, 12);
+
+        // ดาวเล็กๆ น่ารัก
+        ctx.fillStyle = '#fff7c2';
+        for (const [sx, sy, sr] of [
+          [200, 74, 7],
+          [226, 56, 5],
+          [294, 166, 6],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // แพมเพิสผู้ใหญ่: กรอบวงกลมด้านซ้ายรูปคุณตา/คุณยายยิ้มใจดี + โล่ซึมซับด้านขวา
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(102, 118, 64, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+
+        // ผมสีเงินด้านบน
+        ctx.fillStyle = '#d1d9e0';
+        ctx.beginPath();
+        ctx.arc(102, 110, 42, Math.PI, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(68, 116, 12, 0, Math.PI * 2);
+        ctx.arc(136, 116, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // ใบหน้าคุณตา/คุณยาย
+        ctx.fillStyle = '#f8d4b4';
+        ctx.beginPath();
+        ctx.arc(102, 124, 36, 0, Math.PI * 2);
+        ctx.fill();
+
+        // แว่นตากลม + ตายิ้ม
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(88, 122, 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(116, 122, 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(98, 122);
+        ctx.lineTo(106, 122);
+        ctx.stroke();
+
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.arc(88, 122, 3, 0, Math.PI * 2);
+        ctx.arc(116, 122, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#7c4a3a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(102, 136, 10, 0.15, Math.PI - 0.15);
+        ctx.stroke();
+
+        // โล่ซึมซับแห้งสบาย + หยดน้ำสีฟ้าด้านขวา
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(234, 86);
+        ctx.lineTo(278, 102);
+        ctx.lineTo(274, 146);
+        ctx.quadraticCurveTo(256, 174, 234, 184);
+        ctx.quadraticCurveTo(212, 174, 194, 146);
+        ctx.lineTo(190, 102);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.moveTo(234, 104);
+        ctx.bezierCurveTo(254, 128, 254, 154, 234, 156);
+        ctx.bezierCurveTo(214, 154, 214, 128, 234, 104);
+        ctx.closePath();
+        ctx.fill();
+
+        // แถบสะอาดด้านล่างห่อ
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.fillRect(182, 192, 118, 14);
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.48 });
+    diaperFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายฉลากแป้งเย็น (เกล็ดหิมะ), แป้งเด็ก (ก้อนเมฆนุ่ม), แป้งฝุ่น (ดอกไม้/พัฟ) โซน F4 */
+  const powderFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getPowderFrontMat(
+    hex: string,
+    variant: 'cool' | 'baby' | 'loose'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (powderFrontMatCache[key]) return powderFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 160;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      if (variant === 'cool') {
+        // กระป๋องแป้งเย็น: พื้นสีสด + แถบน้ำแข็ง + เกล็ดหิมะชัดๆ
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 160, 220);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.fillRect(0, 18, 160, 26);
+        ctx.fillStyle = hex;
+        ctx.fillRect(24, 25, 112, 12);
+
+        // วงกลมน้ำแข็งกลางกระป๋อง
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx.beginPath();
+        ctx.arc(80, 116, 52, 0, Math.PI * 2);
+        ctx.fill();
+
+        // เกล็ดหิมะ 6 แฉก
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        for (let k = 0; k < 3; k++) {
+          const a = (k * Math.PI) / 3;
+          ctx.beginPath();
+          ctx.moveTo(80 - Math.cos(a) * 38, 116 - Math.sin(a) * 38);
+          ctx.lineTo(80 + Math.cos(a) * 38, 116 + Math.sin(a) * 38);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#e0f7ff';
+        ctx.beginPath();
+        ctx.arc(80, 116, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // คลื่นความเย็นด้านล่าง
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.beginPath();
+        ctx.moveTo(0, 188);
+        ctx.quadraticCurveTo(40, 174, 80, 188);
+        ctx.quadraticCurveTo(120, 202, 160, 188);
+        ctx.lineTo(160, 220);
+        ctx.lineTo(0, 220);
+        ctx.closePath();
+        ctx.fill();
+      } else if (variant === 'baby') {
+        // แป้งเด็ก: ฉลากขาวสะอาด + ก้อนเมฆนุ่ม + หัวใจพาสเทล
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 160, 220);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 160, 34);
+        ctx.fillRect(0, 188, 160, 32);
+
+        // ก้อนเมฆนุ่มละมุน
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.arc(58, 112, 24, 0, Math.PI * 2);
+        ctx.arc(82, 98, 28, 0, Math.PI * 2);
+        ctx.arc(106, 114, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(56, 112, 50, 24);
+
+        // หน้ายิ้มเล็กๆ บนก้อนเมฆ
+        ctx.fillStyle = '#4a3a30';
+        ctx.beginPath();
+        ctx.arc(72, 112, 3.5, 0, Math.PI * 2);
+        ctx.arc(92, 112, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#4a3a30';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(82, 116, 6, 0.2, Math.PI - 0.2);
+        ctx.stroke();
+
+        // ดาวเล็กๆ รอบก้อนเมฆ
+        ctx.fillStyle = '#ffd859';
+        ctx.beginPath();
+        ctx.arc(36, 72, 6, 0, Math.PI * 2);
+        ctx.arc(124, 76, 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // แป้งฝุ่นทาหน้า: พื้นสีมุกอ่อน + ดอกไม้และประกายเนียนใส
+        ctx.fillStyle = '#fffaf7';
+        ctx.fillRect(0, 0, 160, 220);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 160, 28);
+        ctx.fillRect(0, 192, 160, 28);
+
+        // วงกลมพัฟแป้ง + ดอกไม้ละมุน
+        ctx.fillStyle = hex;
+        for (let k = 0; k < 5; k++) {
+          const ang = (k * Math.PI * 2) / 5 - Math.PI / 2;
+          ctx.beginPath();
+          ctx.arc(80 + Math.cos(ang) * 24, 110 + Math.sin(ang) * 24, 18, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#fff3b0';
+        ctx.beginPath();
+        ctx.arc(80, 110, 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.42 });
+    powderFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายหน้ากล่องยาสีฟัน (โซน F1 ชั้น 2) — แถบสีสด + คลื่นมิ้นต์ + รูปฟันขาววิ้ง */
+  const toothpasteFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getToothpasteFrontMat(hex: string, stripeHex: string): THREE.MeshStandardMaterial {
+    const key = hex + '|' + stripeHex;
+    if (toothpasteFrontMatCache[key]) return toothpasteFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 280;
+    c.height = 100;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 280, 100);
+
+      // แถบขาวโค้งด้านขวาเหมือนกล่องยาสีฟัน
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(155, 0);
+      ctx.quadraticCurveTo(132, 50, 165, 100);
+      ctx.lineTo(280, 100);
+      ctx.lineTo(280, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // แถบคลื่นมิ้นต์สดชื่น
+      ctx.strokeStyle = stripeHex;
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(18, 66);
+      ctx.quadraticCurveTo(64, 40, 114, 62);
+      ctx.quadraticCurveTo(154, 78, 190, 56);
+      ctx.stroke();
+
+      // แถบแบรนด์สีขาวด้านซ้ายบน
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(20, 18, 104, 20);
+
+      // รูปฟันขาวสะอาดด้านขวา
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(212, 22);
+      ctx.quadraticCurveTo(222, 16, 232, 24);
+      ctx.quadraticCurveTo(242, 16, 252, 22);
+      ctx.quadraticCurveTo(260, 44, 250, 74);
+      ctx.quadraticCurveTo(244, 84, 236, 70);
+      ctx.quadraticCurveTo(232, 62, 228, 70);
+      ctx.quadraticCurveTo(220, 84, 214, 74);
+      ctx.quadraticCurveTo(204, 44, 212, 22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // ตัววิงค์ประกายฟันขาว
+      ctx.fillStyle = '#ffd859';
+      ctx.beginPath();
+      ctx.moveTo(260, 12);
+      ctx.lineTo(263, 21);
+      ctx.lineTo(272, 24);
+      ctx.lineTo(263, 27);
+      ctx.lineTo(260, 36);
+      ctx.lineTo(257, 27);
+      ctx.lineTo(248, 24);
+      ctx.lineTo(257, 21);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.42 });
+    toothpasteFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายสบู่/โฟมล้างหน้า (โซน F1 ชั้น 3) — ฟองครีมนุ่มฟู + หยดน้ำใส */
+  const faceWashFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getFaceWashFrontMat(hex: string, isBar: boolean): THREE.MeshStandardMaterial {
+    const key = hex + '|' + (isBar ? 'bar' : 'tube');
+    if (faceWashFrontMatCache[key]) return faceWashFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = isBar ? 180 : 140;
+    c.height = isBar ? 120 : 180;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = isBar ? hex : '#ffffff';
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      if (isBar) {
+        // กล่องสบู่ล้างหน้า: กรอบครีม + ก้อนสบู่โค้งมน + ฟองสบู่
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.fillRect(14, 14, 152, 92);
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.ellipse(90, 62, 46, 26, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // ฟองสบู่รอบก้อน
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = 3;
+        for (const [bx, by, br] of [
+          [44, 42, 12],
+          [134, 44, 10],
+          [140, 78, 12],
+          [48, 82, 9],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        // หลอดโฟมล้างหน้า: แถบสี + ก้อนฟองวิปโฟมหนานุ่ม
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 140, 32);
+        ctx.fillRect(0, 152, 140, 28);
+
+        ctx.fillStyle = hex;
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        ctx.arc(70, 92, 44, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        // ฟองวิปโฟมสีขาวปุยๆ
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = 4;
+        for (const [bx, by, br] of [
+          [52, 98, 18],
+          [88, 98, 18],
+          [70, 82, 22],
+          [70, 108, 18],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        // ตัววิงค์ความสะอาด
+        ctx.fillStyle = '#ffd859';
+        ctx.beginPath();
+        ctx.arc(104, 62, 7, 0, Math.PI * 2);
+        ctx.arc(36, 66, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.42 });
+    faceWashFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายห่อผ้าอนามัย (โซน F1 ชั้น 4) — แบบกลางวัน (ดอกไม้/นุ่มสบาย) & กลางคืน (พระจันทร์+ดาว) */
+  const sanitaryPadFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getSanitaryPadFrontMat(
+    hex: string,
+    isNight: boolean,
+    lenLabel: string
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + (isNight ? 'n' : 'd') + '|' + lenLabel;
+    if (sanitaryPadFrontMatCache[key]) return sanitaryPadFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 220;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 220, 220);
+
+      // แถบหัวห่อสีขาวนุ่ม
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillRect(14, 14, 192, 34);
+      ctx.fillStyle = hex;
+      ctx.fillRect(24, 24, 96, 14);
+
+      // ป้ายความยาว (23cm / 25cm / 29cm / 35cm)
+      ctx.fillStyle = isNight ? '#312e81' : '#ffffff';
+      ctx.beginPath();
+      ctx.arc(176, 31, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isNight ? '#fde68a' : hex;
+      ctx.font = '700 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lenLabel, 176, 32);
+
+      // วงกลมรองพื้นนุ่มๆ กลางห่อ
+      ctx.fillStyle = isNight ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.42)';
+      ctx.beginPath();
+      ctx.arc(110, 128, 66, 0, Math.PI * 2);
+      ctx.fill();
+
+      // รูปแผ่นผ้าอนามัยมีปีกสีขาวนุ่มตรงกลาง
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = isNight ? '#c4b5fd' : '#f472b6';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(110, 128, 22, 48, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // ปีกด้านข้างซ้าย-ขวา
+      ctx.beginPath();
+      ctx.ellipse(80, 128, 16, 15, 0, 0, Math.PI * 2);
+      ctx.ellipse(140, 128, 16, 15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // ลายร่องซึมซับด้านใน
+      ctx.strokeStyle = isNight ? '#818cf8' : '#f9a8d4';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(110, 128, 11, 30, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (isNight) {
+        // พระจันทร์เสี้ยว + ดาว (สูตรกลางคืน)
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(54, 86, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.arc(62, 81, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        for (const [sx, sy, sr] of [
+          [168, 84, 6],
+          [178, 108, 4.5],
+          [48, 168, 5],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // ดอกไม้เล็กๆ + ประกาย (สูตรกลางวัน)
+        ctx.fillStyle = '#fff5c8';
+        for (const [fx, fy] of [
+          [52, 86],
+          [168, 164],
+        ]) {
+          for (let k = 0; k < 5; k++) {
+            const a = (k * Math.PI * 2) / 5;
+            ctx.beginPath();
+            ctx.arc(fx + Math.cos(a) * 9, fy + Math.sin(a) * 9, 6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#ffd859';
+          ctx.beginPath();
+          ctx.arc(fx, fy, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fff5c8';
+        }
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.48 });
+    sanitaryPadFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายฉลากครีมทาผิว, ครีมอาบน้ำ และสบู่ก้อนถูตัว (โซน F2) */
+  const bodyCareFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getBodyCareFrontMat(
+    hex: string,
+    variant: 'lotion' | 'bodywash' | 'soap'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (bodyCareFrontMatCache[key]) return bodyCareFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = variant === 'soap' ? 220 : 160;
+    c.height = variant === 'soap' ? 120 : 210;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      if (variant === 'lotion') {
+        // ครีมทาผิว/โลชั่น: ฉลากสีอ่อนหรู + หยดครีมบำรุงผิว + ใบไม้/แดดอ่อน
+        ctx.fillStyle = '#fffdf9';
+        ctx.fillRect(0, 0, 160, 210);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 160, 32);
+        ctx.fillRect(0, 180, 160, 30);
+
+        // หยดโลชั่นนุ่มเนียนตรงกลาง
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.moveTo(80, 52);
+        ctx.bezierCurveTo(114, 92, 114, 130, 80, 132);
+        ctx.bezierCurveTo(46, 130, 46, 92, 80, 52);
+        ctx.closePath();
+        ctx.fill();
+
+        // ใบไม้ธรรมชาติเล็กๆ ด้านข้างหยดครีม
+        ctx.fillStyle = '#5FB894';
+        ctx.save();
+        ctx.translate(104, 134);
+        ctx.rotate(-0.45);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 18, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // ประกายวิงค์ผิวนุ่มใส
+        ctx.fillStyle = '#ffd859';
+        ctx.beginPath();
+        ctx.arc(46, 68, 6, 0, Math.PI * 2);
+        ctx.arc(118, 72, 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (variant === 'bodywash') {
+        // ครีมอาบน้ำ: ฉลากขาวสดชื่น + ฟองอาบน้ำฟูๆ + ละอองน้ำ
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 160, 210);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 160, 36);
+        ctx.fillRect(0, 176, 160, 34);
+
+        // คลื่นฟองครีมอาบน้ำด้านล่าง
+        ctx.fillStyle = hex;
+        ctx.globalAlpha = 0.22;
+        ctx.beginPath();
+        ctx.arc(80, 108, 52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        // กลุ่มฟองสบู่อาบน้ำหลายขนาด
+        for (const [bx, by, br, fill] of [
+          [62, 114, 22, '#ffffff'],
+          [98, 112, 20, '#ffffff'],
+          [80, 88, 24, '#ffffff'],
+          [48, 78, 11, '#e0f7ff'],
+          [114, 76, 12, '#e0f7ff'],
+          [112, 140, 10, '#fff5f8'],
+        ] as Array<[number, number, number, string]>) {
+          ctx.fillStyle = fill;
+          ctx.strokeStyle = hex;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        // กล่องสบู่ถูตัว: พื้นกล่องสีสด + กรอบขาว + รูปก้อนสบู่โค้งมนพร้อมดอกไม้และฟอง
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 220, 120);
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.fillRect(14, 14, 192, 92);
+
+        // ก้อนสบู่โค้งมนกลางกล่อง
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.ellipse(98, 62, 54, 28, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.ellipse(98, 62, 38, 16, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // ดอกไม้หอมๆ มุมขวากล่องสบู่
+        const fx = 166;
+        const fy = 54;
+        ctx.fillStyle = '#f9a8d4';
+        for (let k = 0; k < 5; k++) {
+          const a = (k * Math.PI * 2) / 5;
+          ctx.beginPath();
+          ctx.arc(fx + Math.cos(a) * 12, fy + Math.sin(a) * 12, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+        ctx.fill();
+
+        // ฟองสบู่มุมซ้าย
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(36, 40, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(46, 82, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.42 });
+    bodyCareFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายมาม่าคัพ โจ๊กคัพ และมาม่าซอง (โซน E6) */
+  const noodleFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getNoodleFrontMat(
+    hex: string,
+    accentHex: string,
+    variant: 'cup' | 'jok' | 'pack'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + accentHex + '|' + variant;
+    if (noodleFrontMatCache[key]) return noodleFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 200;
+    c.height = 200;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 200, 200);
+
+      // แถบหัวซอง/ขอบถ้วยสีสด
+      ctx.fillStyle = accentHex;
+      ctx.fillRect(0, 0, 200, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(22, 12, 156, 14);
+
+      if (variant === 'jok') {
+        // โจ๊กคัพ: ชามข้าวต้มอุ่นๆ สีครีม + ไข่ลวก + ต้นหอมซอย + ช้อน
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(100, 118, 62, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff3d6';
+        ctx.beginPath();
+        ctx.arc(100, 118, 52, 0, Math.PI * 2);
+        ctx.fill();
+        // ไข่แดงเยิ้มกลางชามโจ๊ก
+        ctx.fillStyle = '#ff9f1c';
+        ctx.beginPath();
+        ctx.arc(100, 114, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.arc(94, 108, 6, 0, Math.PI * 2);
+        ctx.fill();
+        // ต้นหอมและหมูสับ
+        ctx.fillStyle = '#38a169';
+        for (const [gx, gy] of [
+          [72, 98],
+          [126, 104],
+          [82, 138],
+          [122, 136],
+        ]) {
+          ctx.fillRect(gx, gy, 10, 6);
+        }
+        ctx.fillStyle = '#d48b6a';
+        for (const [mx, my] of [
+          [74, 124],
+          [126, 122],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(mx, my, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // มาม่าคัพ & มาม่าซอง: ชามบะหมี่เส้นหยักสีทอง + กุ้ง/ไข่ + ตะเกียบคีบเส้น
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(100, 122, 62, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e76f51';
+        ctx.beginPath();
+        ctx.arc(100, 122, 53, 0, Math.PI * 2);
+        ctx.fill();
+        // เส้นบะหมี่สีเหลืองทองหยักๆ
+        ctx.strokeStyle = '#ffe066';
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        for (let r = 0; r < 4; r++) {
+          const yy = 100 + r * 15;
+          ctx.beginPath();
+          ctx.moveTo(60, yy);
+          ctx.quadraticCurveTo(75, yy - 9, 90, yy);
+          ctx.quadraticCurveTo(105, yy + 9, 120, yy);
+          ctx.quadraticCurveTo(132, yy - 8, 142, yy);
+          ctx.stroke();
+        }
+        // กุ้งสีส้มสด & ผักสีเขียว
+        ctx.fillStyle = '#ff6b35';
+        ctx.beginPath();
+        ctx.arc(124, 106, 14, 0, Math.PI * 1.4);
+        ctx.lineWidth = 9;
+        ctx.strokeStyle = '#ff5722';
+        ctx.stroke();
+        ctx.fillStyle = '#48bb78';
+        ctx.beginPath();
+        ctx.arc(74, 112, 9, 0, Math.PI * 2);
+        ctx.fill();
+        // ตะเกียบคู่เอียงด้านบน
+        ctx.strokeStyle = '#5c3a21';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(106, 98);
+        ctx.lineTo(174, 48);
+        ctx.moveTo(116, 108);
+        ctx.lineTo(182, 64);
+        ctx.stroke();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.44 });
+    noodleFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายนมผง & ซีรีแล็ค (โซน E5 แถว 1-2) */
+  const babyFoodFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getBabyFoodFrontMat(hex: string, variant: 'milk' | 'cerelac'): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (babyFoodFrontMatCache[key]) return babyFoodFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 200;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = variant === 'cerelac' ? '#f7cf46' : hex;
+      ctx.fillRect(0, 0, 200, 220);
+
+      // แถบหัวกระป๋อง/กล่อง
+      ctx.fillStyle = variant === 'cerelac' ? '#1d4ed8' : '#ffffff';
+      ctx.fillRect(14, 14, 172, 36);
+      ctx.fillStyle = variant === 'cerelac' ? '#ffffff' : hex;
+      ctx.fillRect(30, 24, 140, 16);
+
+      // วงกลมขาวกลางกระป๋อง
+      ctx.fillStyle = '#fffdf7';
+      ctx.beginPath();
+      ctx.arc(100, 130, 64, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (variant === 'milk') {
+        // ขวดนมเบบี๋ + หยดน้ำนมขาว + ดาวทอง
+        ctx.fillStyle = '#e0f2fe';
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.roundRect?.(76, 102, 48, 72, 12);
+        if (!ctx.roundRect) ctx.rect(76, 102, 48, 72);
+        ctx.fill();
+        ctx.stroke();
+        // ระดับน้ำนมสีขาวครีม
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(80, 124, 40, 46);
+        // ฝาเกลียว + จุกนม
+        ctx.fillStyle = hex;
+        ctx.fillRect(78, 92, 44, 12);
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.arc(100, 86, 12, Math.PI, Math.PI * 2);
+        ctx.fill();
+        // ขีดวัดออนซ์
+        ctx.strokeStyle = '#60a5fa';
+        ctx.lineWidth = 3;
+        for (let k = 0; k < 3; k++) {
+          ctx.beginPath();
+          ctx.moveTo(86, 122 + k * 14);
+          ctx.lineTo(100, 122 + k * 14);
+          ctx.stroke();
+        }
+      } else {
+        // ซีรีแล็ค: ถ้วยข้าวบดเด็ก + ช้อนป้อน + หน้ายิ้มน้องหมี/เบบี๋ + รวงข้าวสาลี
+        ctx.fillStyle = '#ffe0c2';
+        ctx.beginPath();
+        ctx.arc(100, 108, 28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#3b2820';
+        ctx.beginPath();
+        ctx.arc(90, 106, 3.5, 0, Math.PI * 2);
+        ctx.arc(110, 106, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#7c4a3a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(100, 114, 8, 0.15, Math.PI - 0.15);
+        ctx.stroke();
+        // ชามซีเรียลสีฟ้าด้านล่าง
+        ctx.fillStyle = '#2563eb';
+        ctx.beginPath();
+        ctx.arc(100, 146, 34, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.ellipse(100, 146, 34, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.45 });
+    babyFoodFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายกาแฟซองเล็ก, กาแฟห่อใหญ่มากๆ, ไมโล & โอวัลตินห่อใหญ่ (โซน E5/E4) */
+  const coffeeMaltFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getCoffeeMaltFrontMat(
+    hex: string,
+    variant: 'coffeeSmall' | 'coffeeJumbo' | 'milo' | 'ovaltine'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (coffeeMaltFrontMatCache[key]) return coffeeMaltFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = variant === 'coffeeSmall' ? 180 : 280;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const W = c.width;
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, W, 220);
+
+      // แถบหัวถุง
+      ctx.fillStyle = variant === 'ovaltine' ? '#fff3b0' : '#ffffff';
+      ctx.fillRect(14, 14, W - 28, 32);
+      ctx.fillStyle = hex;
+      ctx.fillRect(28, 23, W - 80, 14);
+
+      if (variant === 'coffeeJumbo') {
+        // ป้ายห่อใหญ่มากๆ (60 ซอง)
+        ctx.fillStyle = '#ffd859';
+        ctx.beginPath();
+        ctx.arc(W - 44, 30, 22, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7c2d12';
+        ctx.font = '700 16px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('60', W - 44, 31);
+      }
+
+      const cx = W / 2;
+      // กรอบวงกลมกลางถุง
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.arc(cx, 132, 68, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (variant === 'coffeeSmall' || variant === 'coffeeJumbo') {
+        // ถ้วยกาแฟร้อนมีหูจับ + เมล็ดกาแฟคั่ว
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(cx - 38, 108);
+        ctx.lineTo(cx + 38, 108);
+        ctx.lineTo(cx + 28, 166);
+        ctx.quadraticCurveTo(cx, 176, cx - 28, 166);
+        ctx.closePath();
+        ctx.fill();
+        // หูถ้วย
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.arc(cx + 34, 134, 16, -Math.PI / 2, Math.PI / 2);
+        ctx.stroke();
+        // น้ำกาแฟด้านบนถ้วย
+        ctx.fillStyle = '#5c3317';
+        ctx.beginPath();
+        ctx.ellipse(cx, 108, 36, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // เมล็ดกาแฟคั่ว
+        ctx.fillStyle = '#4a2511';
+        for (const [bx, by] of [
+          [cx - 46, 166],
+          [cx + 46, 168],
+        ]) {
+          ctx.beginPath();
+          ctx.ellipse(bx, by, 12, 8, -0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // ไอหอมกาแฟ
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        for (const dx of [-14, 0, 14]) {
+          ctx.beginPath();
+          ctx.moveTo(cx + dx, 94);
+          ctx.quadraticCurveTo(cx + dx - 6, 82, cx + dx + 2, 70);
+          ctx.stroke();
+        }
+      } else {
+        // ไมโล (เขียว) & โอวัลติน (ส้ม): แก้วโกโก้มอลต์สาดกระจาย + รวงมอลต์สีทอง
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(cx - 34, 92);
+        ctx.lineTo(cx + 34, 92);
+        ctx.lineTo(cx + 26, 174);
+        ctx.lineTo(cx - 26, 174);
+        ctx.closePath();
+        ctx.fill();
+        // เครื่องดื่มช็อกโกแลตมอลต์เต็มแก้ว
+        ctx.fillStyle = '#6b3e26';
+        ctx.beginPath();
+        ctx.moveTo(cx - 29, 104);
+        ctx.lineTo(cx + 29, 104);
+        ctx.lineTo(cx + 22, 168);
+        ctx.lineTo(cx - 22, 168);
+        ctx.closePath();
+        ctx.fill();
+        // ฟองนมมอลต์ด้านบน
+        ctx.fillStyle = '#f5deb3';
+        ctx.beginPath();
+        ctx.ellipse(cx, 104, 29, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // ดาวพลังสีทองด้านข้าง
+        ctx.fillStyle = '#ffd859';
+        for (const [sx, sy, sr] of [
+          [cx - 56, 106, 12],
+          [cx + 58, 118, 10],
+          [cx + 50, 164, 8],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // รวงข้าวบาร์เลย์/มอลต์ด้านซ้าย
+        ctx.fillStyle = '#fcd34d';
+        for (let k = 0; k < 4; k++) {
+          ctx.beginPath();
+          ctx.ellipse(cx - 54, 134 + k * 12, 10, 5, -0.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.48 });
+    coffeeMaltFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายซันไลต์ (มะนาว+จานวิ้ง), อาหารแมว (น้องแมว+ปลา), น้ำยาถูพื้น & น้ำยาล้างห้องน้ำ (โซน E5/E4) */
+  const householdFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getHouseholdFrontMat(
+    hex: string,
+    variant: 'sunlight' | 'catfood' | 'floor' | 'toilet'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (householdFrontMatCache[key]) return householdFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 220;
+    c.height = 240;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 220, 240);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillRect(16, 14, 188, 30);
+      ctx.fillStyle = hex;
+      ctx.fillRect(32, 22, 156, 14);
+
+      const drawSparkle = (x: number, y: number, r: number) => {
+        ctx.fillStyle = '#fff9c4';
+        ctx.beginPath();
+        ctx.moveTo(x, y - r);
+        ctx.quadraticCurveTo(x + r * 0.25, y - r * 0.25, x + r, y);
+        ctx.quadraticCurveTo(x + r * 0.25, y + r * 0.25, x, y + r);
+        ctx.quadraticCurveTo(x - r * 0.25, y + r * 0.25, x - r, y);
+        ctx.quadraticCurveTo(x - r * 0.25, y - r * 0.25, x, y - r);
+        ctx.fill();
+      };
+
+      if (variant === 'sunlight') {
+        // จานขาววิ้ง + มะนาวฝานสีเหลืองสด
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(98, 134, 58, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#93c5fd';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(98, 134, 42, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // ซีกมะนาวสดมุมขวาล่าง
+        ctx.fillStyle = '#fde047';
+        ctx.strokeStyle = '#65a30d';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(146, 160, 34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 4;
+          ctx.beginPath();
+          ctx.moveTo(146 - Math.cos(a) * 26, 160 - Math.sin(a) * 26);
+          ctx.lineTo(146 + Math.cos(a) * 26, 160 + Math.sin(a) * 26);
+          ctx.stroke();
+        }
+        drawSparkle(64, 96, 16);
+        drawSparkle(162, 86, 13);
+      } else if (variant === 'catfood') {
+        // หน้าแมวเหมียวน่ารัก + ปลาทู + ชามอาหารเม็ด
+        ctx.fillStyle = 'rgba(255,255,255,0.34)';
+        ctx.beginPath();
+        ctx.arc(110, 128, 72, 0, Math.PI * 2);
+        ctx.fill();
+
+        // หูแมวซ้าย-ขวา
+        ctx.fillStyle = '#fff5eb';
+        ctx.strokeStyle = '#5c4033';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(68, 108);
+        ctx.lineTo(64, 68);
+        ctx.lineTo(96, 90);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(152, 108);
+        ctx.lineTo(156, 68);
+        ctx.lineTo(124, 90);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // หัวแมวกลมน่ารัก
+        ctx.fillStyle = '#fff5eb';
+        ctx.beginPath();
+        ctx.ellipse(110, 122, 48, 40, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // ตา จมูกชมพู หนวดแมว
+        ctx.fillStyle = '#2d1e17';
+        ctx.beginPath();
+        ctx.arc(93, 118, 5, 0, Math.PI * 2);
+        ctx.arc(127, 118, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f472b6';
+        ctx.beginPath();
+        ctx.arc(110, 128, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#5c4033';
+        ctx.lineWidth = 3;
+        for (const dy of [-5, 5]) {
+          ctx.beginPath();
+          ctx.moveTo(52, 124 + dy);
+          ctx.lineTo(76, 126 + dy * 0.5);
+          ctx.moveTo(168, 124 + dy);
+          ctx.lineTo(144, 126 + dy * 0.5);
+          ctx.stroke();
+        }
+        // ปลาสีฟ้าด้านล่าง
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.ellipse(104, 196, 30, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(130, 196);
+        ctx.lineTo(152, 182);
+        ctx.lineTo(152, 210);
+        ctx.closePath();
+        ctx.fill();
+      } else if (variant === 'floor') {
+        // น้ำยาถูพื้น: ลายตารางกระเบื้องพื้นสะอาดเงาวับ + ตัววิงค์
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(110, 138, 66, 0, Math.PI * 2);
+        ctx.fill();
+        // ตารางกระเบื้องเอียง perspective
+        ctx.strokeStyle = hex;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(64, 152);
+        ctx.lineTo(156, 152);
+        ctx.moveTo(74, 128);
+        ctx.lineTo(146, 128);
+        ctx.moveTo(110, 106);
+        ctx.lineTo(110, 178);
+        ctx.moveTo(86, 108);
+        ctx.lineTo(72, 174);
+        ctx.moveTo(134, 108);
+        ctx.lineTo(148, 174);
+        ctx.stroke();
+        drawSparkle(76, 104, 18);
+        drawSparkle(146, 114, 15);
+        drawSparkle(110, 178, 13);
+      } else {
+        // น้ำยาล้างห้องน้ำ: โล่สะอาด + คลื่นน้ำสีฟ้า + ตัววิงค์
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(110, 68);
+        ctx.lineTo(166, 88);
+        ctx.lineTo(160, 152);
+        ctx.quadraticCurveTo(138, 192, 110, 204);
+        ctx.quadraticCurveTo(82, 192, 60, 152);
+        ctx.lineTo(54, 88);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.moveTo(110, 92);
+        ctx.bezierCurveTo(140, 126, 140, 166, 110, 168);
+        ctx.bezierCurveTo(80, 166, 80, 126, 110, 92);
+        ctx.closePath();
+        ctx.fill();
+        drawSparkle(76, 108, 14);
+        drawSparkle(146, 154, 14);
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.45 });
+    householdFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายหน้าถุงขนมห่อ (โซน E1-E3, D4-D6) — มันฝรั่งทอด, วงกรอบ, สาหร่าย, ข้าวเกรียบ, เวเฟอร์ซองยาว */
+  const snackBagFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getSnackBagFrontMat(
+    hex: string,
+    accentHex: string,
+    kind: 'chips' | 'rings' | 'seaweed' | 'prawn' | 'wafer',
+    isLong: boolean
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + accentHex + '|' + kind + '|' + (isLong ? 'L' : 'N');
+    if (snackBagFrontMatCache[key]) return snackBagFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = isLong ? 128 : 200;
+    c.height = isLong ? 260 : 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const W = c.width;
+      const H = c.height;
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, W, H);
+
+      // แฉกความอร่อยด้านหลัง
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.beginPath();
+      ctx.arc(W / 2, H * 0.56, W * 0.46, 0, Math.PI * 2);
+      ctx.fill();
+
+      // แถบหัวถุงสีสดตัดกัน
+      ctx.fillStyle = accentHex;
+      ctx.fillRect(10, 14, W - 20, 32);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(20, 22, W - 40, 14);
+
+      const cx = W / 2;
+      const cy = H * 0.6;
+
+      if (kind === 'chips') {
+        // แผ่นมันฝรั่งทอดกรอบสีทองหลายแผ่น
+        const chips: Array<[number, number, number, number]> = isLong
+          ? [
+              [cx, cy - 30, 26, 16],
+              [cx - 8, cy + 4, 28, 17],
+              [cx + 8, cy + 38, 26, 16],
+            ]
+          : [
+              [cx - 26, cy - 16, 30, 20],
+              [cx + 24, cy - 12, 28, 18],
+              [cx, cy + 16, 34, 22],
+              [cx - 22, cy + 30, 24, 16],
+            ];
+        for (const [x, y, rx, ry] of chips) {
+          ctx.fillStyle = '#facc15';
+          ctx.strokeStyle = '#ca8a04';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.ellipse(x, y, rx, ry, -0.25, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // รอยหยักมันฝรั่ง
+          ctx.strokeStyle = 'rgba(202,138,4,0.45)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(x - rx * 0.6, y);
+          ctx.lineTo(x + rx * 0.6, y);
+          ctx.stroke();
+        }
+      } else if (kind === 'rings') {
+        // ขนมวงกรอบสีส้มชีส/ข้าวโพด
+        const pts: Array<[number, number]> = isLong
+          ? [
+              [cx, cy - 34],
+              [cx - 6, cy + 6],
+              [cx + 6, cy + 44],
+            ]
+          : [
+              [cx - 28, cy - 14],
+              [cx + 26, cy - 10],
+              [cx, cy + 20],
+            ];
+        for (const [x, y] of pts) {
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 14;
+          ctx.beginPath();
+          ctx.arc(x, y, 20, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = '#d97706';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(x, y, 26, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (kind === 'seaweed') {
+        // แผ่นสาหร่ายอบกรอบสีเขียวเข้ม + เม็ดงาขาว
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(-0.15);
+        const sw = isLong ? 54 : 84;
+        const sh = isLong ? 116 : 92;
+        ctx.fillStyle = '#14532d';
+        ctx.strokeStyle = '#86efac';
+        ctx.lineWidth = 4;
+        ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+        ctx.strokeRect(-sw / 2, -sh / 2, sw, sh);
+        ctx.fillStyle = '#fef3c7';
+        for (const [sx, sy] of [
+          [-14, -22],
+          [12, -10],
+          [-8, 12],
+          [14, 24],
+          [0, -4],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else if (kind === 'prawn') {
+        // ข้าวเกรียบแท่ง/กุ้งกรอบ
+        ctx.fillStyle = '#fde68a';
+        ctx.strokeStyle = '#ea580c';
+        ctx.lineWidth = 4;
+        const sticks = isLong ? [-18, 0, 18] : [-30, -10, 10, 30];
+        for (const dx of sticks) {
+          ctx.save();
+          ctx.translate(cx + dx, cy);
+          ctx.rotate(dx * 0.012);
+          ctx.fillRect(-8, -42, 16, 84);
+          ctx.strokeRect(-8, -42, 16, 84);
+          ctx.restore();
+        }
+      } else {
+        // ขนมเวเฟอร์/แท่งเคลือบซองยาว (เหมาะกับชั้น 4 ซองยาว)
+        ctx.fillStyle = '#f5deb3';
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 4;
+        for (const dx of [-18, 0, 18]) {
+          ctx.fillRect(cx + dx - 7, cy - 56, 14, 112);
+          ctx.strokeRect(cx + dx - 7, cy - 56, 14, 112);
+          // ปลายเคลือบช็อกโกแลต/สตรอว์เบอร์รี
+          ctx.fillStyle = accentHex;
+          ctx.fillRect(cx + dx - 7, cy - 56, 14, 48);
+          ctx.fillStyle = '#f5deb3';
+        }
+      }
+
+      // แถบด้านล่างถุง
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(14, H - 24, W - 28, 10);
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.42 });
+    snackBagFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายปลากระป๋อง, คนอร์, รสดี, ผงชูรส, น้ำตาลทราย (โซน C4) */
+  const pantryFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getPantryFrontMat(
+    hex: string,
+    variant: 'cannedFish' | 'knorr' | 'rosdee' | 'msg' | 'sugar'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (pantryFrontMatCache[key]) return pantryFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = variant === 'knorr' ? 200 : 200;
+    c.height = variant === 'knorr' ? 130 : 210;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const W = c.width;
+      const H = c.height;
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, W, H);
+
+      if (variant === 'cannedFish') {
+        // ปลากระป๋องในซอสมะเขือเทศ: พื้นแดง-เหลือง + ปลาแมคเคอเรลอวบๆ + มะเขือเทศ
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(0, 14, W, 28);
+        ctx.fillStyle = '#b91c1c';
+        ctx.fillRect(28, 22, 144, 12);
+
+        // จานซอสมะเขือเทศตรงกลาง
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(100, 124, 68, 52, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.ellipse(100, 124, 58, 42, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // ตัวปลาสีเงินอวบๆ ในซอสแดง
+        ctx.fillStyle = '#cbd5e1';
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(92, 124, 38, 17, -0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(126, 122);
+        ctx.lineTo(148, 106);
+        ctx.lineTo(148, 138);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.arc(68, 120, 4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (variant === 'knorr') {
+        // กล่องคนอร์ซุปก้อน: สีเขียวสด + แถบเหลือง + ชามน้ำซุปร้อนๆ + ก้อนซุปสีทอง
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(0, 0, W, 32);
+        ctx.fillStyle = '#15803d';
+        ctx.fillRect(18, 9, 104, 14);
+        // ชามน้ำซุปสีขาว
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(118, 84, 38, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.ellipse(118, 84, 38, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // ซุปก้อนสีทองมุมซ้าย
+        ctx.fillStyle = '#f59e0b';
+        ctx.strokeStyle = '#fef3c7';
+        ctx.lineWidth = 3;
+        ctx.fillRect(24, 62, 34, 34);
+        ctx.strokeRect(24, 62, 34, 34);
+      } else if (variant === 'rosdee') {
+        // ซองรสดี: พื้นแดงส้มสด + ป้ายเหลือง + ช้อนผงปรุงรสวิ้งๆ
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(14, 14, 172, 36);
+        ctx.fillStyle = hex;
+        ctx.fillRect(30, 24, 140, 16);
+
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        ctx.beginPath();
+        ctx.arc(100, 128, 60, 0, Math.PI * 2);
+        ctx.fill();
+        // ช้อนผงปรุงรส
+        ctx.fillStyle = '#fde68a';
+        ctx.beginPath();
+        ctx.ellipse(86, 134, 34, 18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(116, 134);
+        ctx.lineTo(166, 118);
+        ctx.stroke();
+        // ประกายความอร่อย
+        ctx.fillStyle = '#fff9c4';
+        for (const [sx, sy, sr] of [
+          [72, 92, 9],
+          [102, 82, 7],
+          [126, 98, 6],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (variant === 'msg') {
+        // ถุงผงชูรส (อายิโนะโมะโต๊ะ): แดงสดด้านบน + ช่องขาวใสเกล็ดผลึกด้านล่าง + ถ้วยสีแดง
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 74, W, 136);
+        // โค้งสีแดงด้านบน
+        ctx.fillStyle = '#d92626';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(W, 0);
+        ctx.lineTo(W, 82);
+        ctx.quadraticCurveTo(100, 114, 0, 82);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(30, 24, 140, 18);
+        // ชามอูมามิสีแดง + เกล็ดผลึกขาววิ้ง
+        ctx.fillStyle = '#d92626';
+        ctx.beginPath();
+        ctx.arc(100, 148, 36, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#e2e8f0';
+        for (let k = 0; k < 10; k++) {
+          ctx.fillRect(46 + (k % 5) * 24, 114 + Math.floor(k / 5) * 18, 12, 4);
+        }
+      } else {
+        // ถุงน้ำตาลทราย (ขาว / น้ำตาลทรายแดง): แถบสี + ลำอ้อย + เกล็ดน้ำตาล
+        const isBrown = hex === '#c88d55';
+        ctx.fillStyle = isBrown ? '#f5e1c8' : '#f8fcff';
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = isBrown ? '#92400e' : '#2563eb';
+        ctx.fillRect(0, 0, W, 44);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(28, 15, 144, 14);
+        // กองเกล็ดน้ำตาล
+        ctx.fillStyle = isBrown ? '#b4692c' : '#e0f2fe';
+        ctx.beginPath();
+        ctx.moveTo(36, 174);
+        ctx.quadraticCurveTo(100, 88, 164, 174);
+        ctx.closePath();
+        ctx.fill();
+        // ใบอ้อยสีเขียว
+        ctx.fillStyle = '#22c55e';
+        ctx.save();
+        ctx.translate(148, 108);
+        ctx.rotate(-0.6);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 26, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.45 });
+    pantryFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายฉลากขวดน้ำจิ้มสุกี้, ซอสปรุงรส, น้ำปลา, น้ำปลาร้า (โซน C5) */
+  const sauceFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getSauceFrontMat(
+    hex: string,
+    variant: 'suki' | 'sauce' | 'fishSauce' | 'plara'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (sauceFrontMatCache[key]) return sauceFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 160;
+    c.height = 180;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#fffdf7';
+      ctx.fillRect(0, 0, 160, 180);
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 160, 34);
+      ctx.fillRect(0, 152, 160, 28);
+
+      if (variant === 'suki') {
+        // หม้อสุกี้ร้อนๆ + พริกแดง + งาขาว
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.arc(80, 102, 38, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#fb923c';
+        ctx.beginPath();
+        ctx.ellipse(80, 102, 38, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        for (const [gx, gy] of [
+          [66, 98],
+          [82, 104],
+          [94, 99],
+        ]) {
+          ctx.beginPath();
+          ctx.arc(gx, gy, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (variant === 'fishSauce') {
+        // ปลากระโดดสีทองบนคลื่นทะเลสีฟ้า (น้ำปลา)
+        ctx.fillStyle = '#0ea5e9';
+        ctx.fillRect(0, 114, 160, 38);
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.ellipse(76, 86, 32, 15, -0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(104, 80);
+        ctx.lineTo(124, 64);
+        ctx.lineTo(122, 92);
+        ctx.closePath();
+        ctx.fill();
+      } else if (variant === 'plara') {
+        // น้ำปลาร้า: พื้นเหลืองแดงแซ่บ + พริกแดง + มะนาวเขียว + ปลา
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(0, 34, 160, 118);
+        // พริกแดงโค้ง
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 10;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(76, 96, 28, 0.3, Math.PI * 0.95);
+        ctx.stroke();
+        // มะนาวเขียว
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.arc(110, 88, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#dcfce7';
+        ctx.beginPath();
+        ctx.arc(110, 88, 11, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // ซอสปรุงรส / ซีอิ๊ว / ซอสหอย: ตราภูเขา/หยดซอสสีทอง
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.moveTo(40, 128);
+        ctx.lineTo(80, 56);
+        ctx.lineTo(120, 128);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.arc(80, 102, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.42 });
+    sauceFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายน้ำมันพืช, กะทิกล่อง, แป้งทำขนม, ถั่วลิสง, น้ำตาลกรวด, น้ำซุปก๋วยเตี๋ยวสำเร็จรูป (โซน C6) */
+  const cookingFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getCookingFrontMat(
+    hex: string,
+    variant: 'oil' | 'coconut' | 'flour' | 'peanut' | 'rockSugar' | 'soupBase'
+  ): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (cookingFrontMatCache[key]) return cookingFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 200;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      if (variant === 'oil') {
+        // ฉลากน้ำมันพืช: สีเขียว/แดงสด + หยดน้ำมันสีทอง + ดอกไม้/ปาล์ม
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 200, 220);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 200, 40);
+        ctx.fillRect(0, 184, 200, 36);
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.moveTo(100, 54);
+        ctx.bezierCurveTo(142, 102, 142, 154, 100, 158);
+        ctx.bezierCurveTo(58, 154, 58, 102, 100, 54);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#ca8a04';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      } else if (variant === 'coconut') {
+        // กะทิกล่อง: พื้นขาวครีม + แถบเขียว/น้ำเงิน/แดง + มะพร้าวผ่าซีก + น้ำกะทิกระเซ็น
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 200, 220);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 200, 44);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(28, 14, 144, 16);
+        // ซีกมะพร้าวเปลือกน้ำตาล เนื้อขาว
+        ctx.fillStyle = '#78350f';
+        ctx.beginPath();
+        ctx.arc(82, 142, 46, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(82, 142, 36, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e0f2fe';
+        ctx.beginPath();
+        ctx.arc(82, 142, 22, 0, Math.PI * 2);
+        ctx.fill();
+        // ใบมะพร้าวสีเขียว
+        ctx.fillStyle = '#22c55e';
+        ctx.save();
+        ctx.translate(142, 126);
+        ctx.rotate(-0.4);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 32, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (variant === 'flour') {
+        // ถุงแป้งทำขนม: พื้นครีมขาว + แถบสี + รวงข้าวสาลี + คัพเค้ก
+        ctx.fillStyle = '#fffbf2';
+        ctx.fillRect(0, 0, 200, 220);
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 200, 42);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(26, 14, 148, 14);
+        // คัพเค้กน่ารักตรงกลาง
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.moveTo(68, 136);
+        ctx.lineTo(132, 136);
+        ctx.lineTo(122, 180);
+        ctx.lineTo(78, 180);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#f9a8d4';
+        ctx.beginPath();
+        ctx.arc(84, 124, 22, 0, Math.PI * 2);
+        ctx.arc(116, 124, 22, 0, Math.PI * 2);
+        ctx.arc(100, 108, 24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.arc(100, 82, 9, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (variant === 'peanut') {
+        // ถุงถั่วลิสง: เม็ดถั่วลิสงสีน้ำตาลทองเต็มถุง
+        ctx.fillStyle = '#fef3c7';
+        ctx.fillRect(0, 0, 200, 220);
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(0, 0, 200, 36);
+        for (const [px, py, rot] of [
+          [66, 94, 0.3],
+          [132, 98, -0.4],
+          [98, 132, 0.15],
+          [64, 166, -0.3],
+          [136, 164, 0.4],
+        ]) {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(rot);
+          ctx.fillStyle = '#b45309';
+          ctx.beginPath();
+          ctx.ellipse(-12, 0, 16, 13, 0, 0, Math.PI * 2);
+          ctx.ellipse(12, 0, 16, 13, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else if (variant === 'rockSugar') {
+        // ถุงน้ำตาลกรวด: ก้อนผลึกน้ำตาลกรวดสีขาวเหลี่ยมๆ วิบวับ
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillRect(0, 0, 200, 220);
+        ctx.fillStyle = '#0284c7';
+        ctx.fillRect(0, 0, 200, 36);
+        for (const [cx, cy, s] of [
+          [62, 102, 24],
+          [116, 92, 26],
+          [88, 140, 28],
+          [138, 148, 22],
+          [56, 162, 20],
+        ]) {
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#7dd3fc';
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - s);
+          ctx.lineTo(cx + s * 0.9, cy - s * 0.2);
+          ctx.lineTo(cx + s * 0.6, cy + s * 0.8);
+          ctx.lineTo(cx - s * 0.7, cy + s * 0.7);
+          ctx.lineTo(cx - s * 0.9, cy - s * 0.3);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        // น้ำซุปก๋วยเตี๋ยวสำเร็จรูป: พื้นสีน้ำตาลเข้ม/แดง + หม้อน้ำซุปก๋วยเตี๋ยว + โป๊ยกั๊ก
+        ctx.fillStyle = hex;
+        ctx.fillRect(0, 0, 200, 220);
+        ctx.fillStyle = '#fde68a';
+        ctx.fillRect(14, 14, 172, 32);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(100, 134, 58, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#92400e';
+        ctx.beginPath();
+        ctx.ellipse(100, 134, 58, 18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // เส้นก๋วยเตี๋ยว & ลูกชิ้นในชาม
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.arc(82, 132, 11, 0, Math.PI * 2);
+        ctx.arc(116, 134, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#22c55e';
+        ctx.fillRect(92, 124, 16, 8);
+        // ไอหอมน้ำซุป
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 4;
+        for (const dx of [-18, 0, 18]) {
+          ctx.beginPath();
+          ctx.moveTo(100 + dx, 108);
+          ctx.quadraticCurveTo(100 + dx - 6, 90, 100 + dx + 4, 72);
+          ctx.stroke();
+        }
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.45 });
+    cookingFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายห่อเส้นหมี่แห้ง & วุ้นเส้นแห้ง (โซน D1-D3 แถวบน) */
+  const dryNoodleFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getDryNoodleFrontMat(hex: string, variant: 'senmee' | 'wunsen'): THREE.MeshStandardMaterial {
+    const key = hex + '|' + variant;
+    if (dryNoodleFrontMatCache[key]) return dryNoodleFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 200;
+    c.height = 220;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // ถุงพลาสติกใสอมฟ้าอ่อนมองเห็นเส้นด้านใน
+      ctx.fillStyle = '#f4f8fb';
+      ctx.fillRect(0, 0, 200, 220);
+
+      // แถบหัวถุงสีแบรนด์
+      ctx.fillStyle = hex;
+      ctx.fillRect(0, 0, 200, 44);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(28, 15, 144, 14);
+
+      if (variant === 'senmee') {
+        // แพเส้นหมี่แห้งสีขาวครีมเรียงเส้นละเอียดพับเป็นแผ่นสี่เหลี่ยม
+        ctx.fillStyle = '#fffdf7';
+        ctx.strokeStyle = '#e2d9c8';
+        ctx.lineWidth = 4;
+        ctx.fillRect(26, 60, 148, 134);
+        ctx.strokeRect(26, 60, 148, 134);
+
+        // เส้นหมี่เรียงถี่ๆ แนวนอน/หยักเบาๆ
+        ctx.strokeStyle = '#e5dccb';
+        ctx.lineWidth = 2.5;
+        for (let yy = 68; yy <= 186; yy += 7) {
+          ctx.beginPath();
+          ctx.moveTo(32, yy);
+          ctx.quadraticCurveTo(66, yy - 2.5, 100, yy);
+          ctx.quadraticCurveTo(134, yy + 2.5, 168, yy);
+          ctx.stroke();
+        }
+        // แถบคาดกลางห่อเส้นหมี่
+        ctx.fillStyle = hex;
+        ctx.fillRect(26, 114, 148, 22);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(58, 121, 84, 8);
+      } else {
+        // วุ้นเส้นแห้ง: ขดมัดวุ้นเส้นสีขาวเงินเป็นวงรี/เลข 8 มัดด้วยแถบสีตรงกลาง
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 3.2;
+        for (let k = 0; k < 7; k++) {
+          const rx = 56 - k * 5;
+          const ry = 66 - k * 4;
+          ctx.beginPath();
+          ctx.ellipse(100, 128, rx, ry, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.4;
+        for (let k = 0; k < 6; k++) {
+          const rx = 52 - k * 5;
+          const ry = 62 - k * 4;
+          ctx.beginPath();
+          ctx.ellipse(100, 128, rx, ry, 0.08, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        // แถบรัดมัดวุ้นเส้นตรงกลาง + โลโก้ต้นสน/มังกร
+        ctx.fillStyle = hex;
+        ctx.fillRect(36, 118, 128, 20);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(100, 128, 14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = hex;
+        ctx.beginPath();
+        ctx.arc(100, 128, 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // เงาพลาสติกใสพาดเฉียงบนถุง
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(16, 52);
+      ctx.lineTo(48, 52);
+      ctx.lineTo(16, 160);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.36 });
+    dryNoodleFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* ลายหน้าลังมาม่ากระดาษลูกฟูก (โซน D1-D3 แถวล่าง) */
+  const noodleCartonFrontMatCache: Record<string, THREE.MeshStandardMaterial> = {};
+  function getNoodleCartonFrontMat(flavorHex: string, packCount: string): THREE.MeshStandardMaterial {
+    const key = flavorHex + '|' + packCount;
+    if (noodleCartonFrontMatCache[key]) return noodleCartonFrontMatCache[key];
+    const c = document.createElement('canvas');
+    c.width = 320;
+    c.height = 190;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // พื้นกล่องกระดาษลังสีน้ำตาลคราฟท์
+      ctx.fillStyle = '#d3a572';
+      ctx.fillRect(0, 0, 320, 190);
+
+      // กรอบเส้นพิมพ์ข้างลัง
+      ctx.strokeStyle = '#7c4a21';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(10, 10, 300, 170);
+
+      // แถบสีรสมาม่าพาดด้านบนกล่อง
+      ctx.fillStyle = flavorHex;
+      ctx.fillRect(14, 14, 292, 46);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(28, 28, 170, 18);
+
+      // ป้ายจำนวนซองในลัง (x30 / x15)
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(268, 37, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#7c2d12';
+      ctx.font = '700 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(packCount, 268, 38);
+
+      // ชามบะหมี่ลายพิมพ์ข้างลังด้านซ้าย
+      ctx.fillStyle = '#fff9ec';
+      ctx.strokeStyle = flavorHex;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(92, 122, 42, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // เส้นบะหมี่ + ตะเกียบ
+      ctx.strokeStyle = '#eab308';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      for (let r = 0; r < 3; r++) {
+        const yy = 110 + r * 12;
+        ctx.beginPath();
+        ctx.moveTo(64, yy);
+        ctx.quadraticCurveTo(78, yy - 6, 92, yy);
+        ctx.quadraticCurveTo(106, yy + 6, 120, yy);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#5c3a21';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(96, 108);
+      ctx.lineTo(138, 78);
+      ctx.moveTo(102, 116);
+      ctx.lineTo(142, 90);
+      ctx.stroke();
+
+      // แถบข้อมูลรสชาติ + สัญลักษณ์ลูกศรตั้งกล่องขึ้นด้านขวา
+      ctx.fillStyle = flavorHex;
+      ctx.fillRect(156, 86, 130, 26);
+      ctx.fillStyle = '#5c3a21';
+      ctx.fillRect(156, 124, 92, 8);
+      ctx.fillRect(156, 140, 74, 8);
+
+      // ลูกศรชี้ขึ้นมุมขวาล่างข้างลัง (This Side Up)
+      ctx.strokeStyle = '#5c3a21';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(276, 158);
+      ctx.lineTo(276, 132);
+      ctx.moveTo(268, 140);
+      ctx.lineTo(276, 132);
+      ctx.lineTo(284, 140);
+      ctx.stroke();
+    }
+    const tex = new T.CanvasTexture(c);
+    const m = mat(0xffffff, { map: tex, roughness: 0.78 });
+    noodleCartonFrontMatCache[key] = m;
+    return m;
+  }
+
+  /* รูปทรงขวดน้ำอัดลมโค้งเว้า (LatheGeometry สำหรับโซน A1-A3) */
+  const sodaBottleGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0, 0.0),
+      new T.Vector2(0.044, 0.004),
+      new T.Vector2(0.057, 0.025),
+      new T.Vector2(0.057, 0.075),
+      new T.Vector2(0.048, 0.115),
+      new T.Vector2(0.056, 0.162),
+      new T.Vector2(0.049, 0.204),
+      new T.Vector2(0.024, 0.238),
+      new T.Vector2(0.017, 0.256),
+      new T.Vector2(0.021, 0.264),
+      new T.Vector2(0.016, 0.273),
+      new T.Vector2(0.0, 0.273),
+    ],
+    14
+  );
+  const sodaLabelGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0582, 0.074),
+      new T.Vector2(0.0496, 0.115),
+      new T.Vector2(0.0572, 0.156),
+    ],
+    14
+  );
+  const sodaStripeGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0532, 0.114),
+      new T.Vector2(0.0558, 0.132),
+    ],
+    14
+  );
+  const sodaCapGeo = new T.CylinderGeometry(0.019, 0.02, 0.022, 12);
+
+  /* เฟอร์นิเจอร์ */
+  const B: Record<keyof typeof NAMES, (g: THREE.Group, it: ShopItem) => void> = {
+    shelf(g, it) {
+      for (const x of [-1, 1]) box(g, 0.08, 1.7, 0.6, OAK, x, 0.85, 0);
+      box(g, 2, 1.7, 0.05, 0xcfa982, 0, 0.85, -0.28);
+      for (let l = 0; l < 4; l++) {
+        const y = 0.12 + l * 0.42;
+        box(g, 2, 0.06, 0.6, OAK, 0, y, 0);
+        box(g, 2, 0.07, 0.03, it.color || OAK, 0, y, 0.31);
+        if (/^A[1-3]$/.test(it.code)) {
+          // โซน A1, A2, A3: ขวดน้ำอัดลมทรงโค้งมีเอวคอด ไหล่โค้ง คอขวด และฝาเกลียวครบทุกชั้น
+          const aSeed = ['A1', 'A2', 'A3'].indexOf(it.code);
+          const sodaPal = [
+            { body: 0x26120c, label: 0xe02028, stripe: 0xffffff, cap: 0xe02028 }, // โคล่าแดง
+            { body: 0x1e1312, label: 0x1659b8, stripe: 0xe8333a, cap: 0x1659b8 }, // โคล่าน้ำเงิน
+            { body: 0xff7f14, label: 0xffa826, stripe: 0x1f6fd6, cap: 0xf06500 }, // น้ำส้ม
+            { body: 0x22b34c, label: 0x5ce07d, stripe: 0xffffff, cap: 0x168737 }, // น้ำเขียว
+            { body: 0xe6293f, label: 0xff7088, stripe: 0xffffff, cap: 0xc2152a }, // น้ำแดง
+            { body: 0xd4f2e1, label: 0x1ea853, stripe: 0xffe047, cap: 0x1ea853 }, // เลมอนไลม์ใส
+            { body: 0x7c35b0, label: 0xb67be8, stripe: 0xfff0b5, cap: 0x5d1e8c }, // น้ำองุ่น
+            { body: 0xffd22e, label: 0xffe875, stripe: 0x2a8c52, cap: 0xe6a800 }, // น้ำเลมอน
+          ];
+          // ไล่ขนาดขวด: ชั้น 1 บนสุด (l=3) ขวดเล็ก -> ชั้น 2 (l=2) ขวดกลาง -> ชั้น 3 (l=1) ขวด 1 ลิตร -> ชั้น 4 ล่างสุด (l=0) ขวดใหญ่ 1.5 ลิตร
+          const levelCfg = [
+            { scaleY: 1.12, scaleR: 1.14, frontCount: 6, backCount: 5, frontStep: 0.3, frontStart: -0.75, backStart: -0.6 },
+            { scaleY: 1.0, scaleR: 0.98, frontCount: 7, backCount: 6, frontStep: 0.25, frontStart: -0.75, backStart: -0.625 },
+            { scaleY: 0.86, scaleR: 0.86, frontCount: 8, backCount: 7, frontStep: 0.22, frontStart: -0.77, backStart: -0.66 },
+            { scaleY: 0.74, scaleR: 0.76, frontCount: 9, backCount: 8, frontStep: 0.195, frontStart: -0.78, backStart: -0.6825 },
+          ][l];
+          const invSx = 1 / (it.sx || 1);
+          const bottleBaseY = y + 0.03;
+
+          for (const rowSpec of [
+            { z: 0.13, count: levelCfg.frontCount, start: levelCfg.frontStart, offset: 0 },
+            { z: -0.08, count: levelCfg.backCount, start: levelCfg.backStart, offset: 3 },
+          ]) {
+            for (let i = 0; i < rowSpec.count; i++) {
+              const p = sodaPal[(i + aSeed * 3 + l * 2 + rowSpec.offset) % sodaPal.length];
+              const bx = rowSpec.start + i * levelCfg.frontStep;
+              const bz = rowSpec.z;
+              const sx = levelCfg.scaleR * invSx;
+              const sy = levelCfg.scaleY;
+              const sz = levelCfg.scaleR;
+
+              const bodyMesh = mesh(g, sodaBottleGeo, p.body, bx, bottleBaseY, bz);
+              bodyMesh.scale.set(sx, sy, sz);
+
+              const labelMesh = mesh(g, sodaLabelGeo, p.label, bx, bottleBaseY, bz);
+              labelMesh.scale.set(sx, sy, sz);
+
+              const stripeMesh = mesh(g, sodaStripeGeo, p.stripe, bx, bottleBaseY, bz);
+              stripeMesh.scale.set(sx, sy, sz);
+
+              const capMesh = mesh(g, sodaCapGeo, p.cap, bx, bottleBaseY + 0.283 * sy, bz);
+              capMesh.scale.set(sx, sy, sz);
+            }
+          }
+          continue;
+        }
+        if (it.code === 'B1' || it.code === 'B2') {
+          // โซน B1 & B2: เครื่องใช้ไฟฟ้า
+          // ชั้น 1 บนสุด (l === 3): พัดลม
+          // ชั้น 2 (l === 2): กระติกน้ำร้อนไฟฟ้า
+          // ชั้น 3 (l === 1): หม้อหุงข้าวไฟฟ้า
+          // ชั้น 4 ล่างสุด (l === 0): หม้อไฟฟ้า / หม้อสุกี้ไฟฟ้า
+          const bSeed = it.code === 'B1' ? 0 : 2;
+          if (l === 3) {
+            // ชั้น 1 บนสุด: พัดลมตั้งโต๊ะ 3 ตัวต่อเชลล์
+            const fanPal = [
+              { body: 0xf7f7f7, accent: 0x5ab7e6, blade: 0x7fd2f7 },
+              { body: 0xfff9f5, accent: 0xf28db2, blade: 0xffb6d0 },
+              { body: 0xf6fbf8, accent: 0x5fb894, blade: 0x8be0bc },
+              { body: 0xfaf6f0, accent: 0xf4a259, blade: 0xffc482 },
+              { body: 0xf8f6fc, accent: 0x9b82dc, blade: 0xc2b0f2 },
+            ];
+            const guardMat = mat(0xe8eff5, { transparent: true, opacity: 0.28, roughness: 0.3 });
+            for (let i = 0; i < 3; i++) {
+              const p = fanPal[(i + bSeed) % fanPal.length];
+              const fx = -0.6 + i * 0.6;
+              const fz = 0.05;
+              // ฐานพัดลม + แผงปุ่มกดความเร็ว 1-2-3
+              cyl(g, 0.145, 0.035, p.body, fx, y + 0.048, fz, 0.165);
+              box(g, 0.13, 0.022, 0.065, p.accent, fx, y + 0.068, fz + 0.095);
+              const btnColors = [0xe85a5a, 0xf5d451, 0x5fb894, 0xffffff];
+              for (let b = 0; b < 4; b++) {
+                box(g, 0.02, 0.015, 0.02, btnColors[b], fx - 0.042 + b * 0.028, y + 0.082, fz + 0.105);
+              }
+              // เสาคอพัดลม + หัวมอเตอร์ด้านหลัง
+              cyl(g, 0.032, 0.21, p.body, fx, y + 0.165, fz - 0.03, 0.04);
+              const motor = cyl(g, 0.058, 0.12, p.accent, fx, y + 0.31, fz - 0.05, 0.048);
+              motor.rotation.x = Math.PI / 2;
+              // โครงตะแกรงวงกลม + แผ่นตะแกรงโปร่งแสง
+              const cy = y + 0.32;
+              const cz = fz + 0.035;
+              mesh(g, new T.TorusGeometry(0.185, 0.013, 8, 24), p.accent, fx, cy, cz);
+              mesh(g, new T.TorusGeometry(0.135, 0.006, 6, 20), 0xd8e2ea, fx, cy, cz + 0.018);
+              const disc = cyl(g, 0.18, 0.012, guardMat, fx, cy, cz + 0.014);
+              disc.rotation.x = Math.PI / 2;
+              // ใบพัด 3 แฉก + ฝาครอบกลาง
+              for (let bl = 0; bl < 3; bl++) {
+                const ang = bl * ((Math.PI * 2) / 3) + i * 0.4;
+                const blade = box(g, 0.068, 0.135, 0.012, p.blade, fx + Math.sin(ang) * 0.075, cy + Math.cos(ang) * 0.075, cz);
+                blade.rotation.z = -ang;
+              }
+              const hub = cyl(g, 0.036, 0.024, p.body, fx, cy, cz + 0.016);
+              hub.rotation.x = Math.PI / 2;
+              const logoDot = cyl(g, 0.018, 0.028, p.accent, fx, cy, cz + 0.018);
+              logoDot.rotation.x = Math.PI / 2;
+            }
+          } else if (l === 2) {
+            // ชั้น 2: กระติกน้ำร้อนไฟฟ้า 4 ใบต่อเชลล์
+            const kettlePal = [
+              { body: 0xf9fafb, accent: 0x4ca6d8, band: 0x87ceeb },
+              { body: 0xfff8f6, accent: 0xe66f8d, band: 0xf7b2c4 },
+              { body: 0xf7fbf9, accent: 0x5fb894, band: 0xa5e0c6 },
+              { body: 0xd9e0e6, accent: 0x3f4e5e, band: 0x8ea0b2 },
+              { body: 0xfdf8ef, accent: 0xe38b47, band: 0xf7c593 },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = kettlePal[(i + bSeed) % kettlePal.length];
+              const kx = -0.66 + i * 0.44;
+              const kz = 0.05;
+              // ฐานหมุน + ตัวกระติกทรงกระบอก + แถบสีประดับ
+              cyl(g, 0.118, 0.025, 0x444b54, kx, y + 0.042, kz);
+              cyl(g, 0.112, 0.22, p.body, kx, y + 0.16, kz, 0.118);
+              cyl(g, 0.114, 0.045, p.band, kx, y + 0.15, kz, 0.116);
+              // แถบวัดระดับน้ำใส + ขีดระดับสีฟ้าด้านหน้า
+              box(g, 0.032, 0.15, 0.018, 0xd8f1ff, kx, y + 0.16, kz + 0.112);
+              box(g, 0.018, 0.1, 0.02, 0x3b9be0, kx, y + 0.135, kz + 0.114);
+              // ปากกาน้ำด้านหน้าบน + ฝาปิด + ปุ่มกดรินน้ำ
+              box(g, 0.042, 0.038, 0.052, p.accent, kx, y + 0.252, kz + 0.112);
+              cyl(g, 0.115, 0.036, p.accent, kx, y + 0.286, kz, 0.112);
+              cyl(g, 0.052, 0.018, 0xffffff, kx, y + 0.308, kz - 0.01);
+              // ไฟสถานะต้มเดือด/อุ่น
+              ball(g, 0.008, 0xe84a4a, kx - 0.038, y + 0.232, kz + 0.115);
+              ball(g, 0.008, 0x44c767, kx + 0.038, y + 0.232, kz + 0.115);
+              // หูหิ้วโค้งด้านบน
+              const handle = mesh(
+                g,
+                new T.TorusGeometry(0.088, 0.009, 6, 16, Math.PI),
+                0x5a626a,
+                kx,
+                y + 0.292,
+                kz
+              );
+              handle.rotation.x = -0.35;
+            }
+          } else if (l === 1) {
+            // ชั้น 3: หม้อหุงข้าวไฟฟ้า 4 ใบต่อเชลล์
+            const cookerPal = [
+              { body: 0xffffff, accent: 0xe6657f, lid: 0xdce3ea },
+              { body: 0xfbf9f4, accent: 0x5fb894, lid: 0xf2f4f7 },
+              { body: 0xf7fbff, accent: 0x4c9be0, lid: 0xdbe4ec },
+              { body: 0xfff8f0, accent: 0xe6843d, lid: 0xf4eee6 },
+              { body: 0xf9f6fd, accent: 0x9b7bd8, lid: 0xe3dff0 },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = cookerPal[(i + bSeed) % cookerPal.length];
+              const rx = -0.66 + i * 0.44;
+              const rz = 0.05;
+              // ขาฐาน + ตัวหม้อทรงกลมอวบ + แถบลวดลายหน้าหม้อ
+              cyl(g, 0.125, 0.02, 0x3b4048, rx, y + 0.04, rz);
+              cyl(g, 0.132, 0.175, p.body, rx, y + 0.136, rz, 0.135);
+              cyl(g, 0.134, 0.036, p.accent, rx, y + 0.18, rz, 0.134);
+              // หูจับด้านข้างซ้าย-ขวา
+              box(g, 0.042, 0.032, 0.058, 0x3b4048, rx - 0.148, y + 0.178, rz);
+              box(g, 0.042, 0.032, 0.058, 0x3b4048, rx + 0.148, y + 0.178, rz);
+              // ฝาหม้อโค้ง + จุกจับฝา + ช่องระบายไอน้ำ
+              cyl(g, 0.122, 0.022, p.lid, rx, y + 0.233, rz, 0.135);
+              const dome = ball(g, 0.118, p.lid, rx, y + 0.238, rz);
+              dome.scale.y = 0.32;
+              cyl(g, 0.03, 0.028, 0x333840, rx, y + 0.282, rz, 0.022);
+              cyl(g, 0.014, 0.012, 0x7b8694, rx + 0.055, y + 0.262, rz - 0.02);
+              // แผงสวิตช์หุง/อุ่นด้านหน้า + ไฟสถานะ
+              box(g, 0.078, 0.068, 0.022, 0xf0ece6, rx, y + 0.112, rz + 0.132);
+              box(g, 0.038, 0.022, 0.024, p.accent, rx, y + 0.098, rz + 0.138);
+              ball(g, 0.008, 0xe84848, rx - 0.018, y + 0.13, rz + 0.144);
+              ball(g, 0.008, 0xf4b63d, rx + 0.018, y + 0.13, rz + 0.144);
+            }
+          } else {
+            // ชั้น 4 ล่างสุด (l === 0): หม้อไฟฟ้าอเนกประสงค์ / หม้อสุกี้ไฟฟ้า 3 ใบต่อเชลล์
+            const potPal = [
+              { base: 0xd94b4b, bowl: 0xcfd7df, knob: 0x2f343a },
+              { base: 0x5fb894, bowl: 0xf7f5f0, knob: 0x3a322d },
+              { base: 0xf29f4b, bowl: 0xd8dfe6, knob: 0x2f343a },
+              { base: 0x569bd6, bowl: 0xf5f7fa, knob: 0x2f343a },
+              { base: 0xe67a9b, bowl: 0xd8dfe6, knob: 0x3a322d },
+            ];
+            const glassLidMat = mat(0xdff5ff, {
+              transparent: true,
+              opacity: 0.52,
+              roughness: 0.15,
+              metalness: 0.1,
+            });
+            for (let i = 0; i < 3; i++) {
+              const p = potPal[(i + bSeed) % potPal.length];
+              const px = -0.6 + i * 0.6;
+              const pz = 0.04;
+              // ฐานทำความร้อนไฟฟ้า + ปุ่มเลื่อนปรับอุณหภูมิด้านหน้า
+              cyl(g, 0.17, 0.068, p.base, px, y + 0.066, pz, 0.18);
+              box(g, 0.11, 0.036, 0.034, 0xf7f5f0, px, y + 0.064, pz + 0.172);
+              box(g, 0.032, 0.022, 0.028, p.knob, px - 0.014, y + 0.064, pz + 0.186);
+              ball(g, 0.009, 0xff3b30, px + 0.032, y + 0.064, pz + 0.188);
+              // ตัวหม้อสุกี้/ต้มผัด + ขอบหม้อสเตนเลส + หูจับกันร้อนซ้าย-ขวา
+              cyl(g, 0.172, 0.095, p.bowl, px, y + 0.145, pz, 0.165);
+              cyl(g, 0.162, 0.012, 0x3b4046, px, y + 0.194, pz);
+              box(g, 0.062, 0.028, 0.068, p.knob, px - 0.2, y + 0.158, pz);
+              box(g, 0.062, 0.028, 0.068, p.knob, px + 0.2, y + 0.158, pz);
+              // ฝาแก้วใส + ขอบสเตนเลส + จุกจับด้านบน
+              const rim = mesh(g, new T.TorusGeometry(0.168, 0.009, 8, 22), 0xbec7d1, px, y + 0.198, pz);
+              rim.rotation.x = Math.PI / 2;
+              const lid = ball(g, 0.162, glassLidMat, px, y + 0.198, pz);
+              lid.scale.y = 0.34;
+              cyl(g, 0.034, 0.028, p.knob, px, y + 0.262, pz, 0.024);
+            }
+          }
+          continue;
+        }
+        if (it.code === 'C1' || it.code === 'C2' || it.code === 'C3') {
+          // โซน C1, C2, C3: เครื่องดื่มชูกำลัง น้ำหวาน และเครื่องดื่มต่างๆ สีสันสดใส
+          // เรียงตามขนาดขวด: ชั้น 1 บนสุด (l=3) ขวดเล็ก -> ชั้น 2-3 (l=2,1) ขวดกลาง -> ชั้น 4 ล่างสุด (l=0) ขวดใหญ่
+          const cSeed = ['C1', 'C2', 'C3'].indexOf(it.code);
+          if (l === 3) {
+            // ชั้น 1 บนสุด: ขวดเล็ก (เครื่องดื่มชูกำลัง / วิตามินช็อต) เรียง 2 แถวหน้า-หลัง
+            const smallPal = [
+              { body: 0x6b3a19, label: 0xf7c92e, cap: 0xd92525, stripe: 0xfff3b0 }, // M-150 / กระทิงแดง
+              { body: 0x5c2f14, label: 0x1d9c5a, cap: 0xf5c42f, stripe: 0xffffff }, // คาราบาว
+              { body: 0x6e3b18, label: 0xd92b3a, cap: 0xf7d047, stripe: 0xffe4b5 }, // ลิโพ / ชูกำลังแดง
+              { body: 0xf5b82e, label: 0xffdf5e, cap: 0xff8c1a, stripe: 0xffffff }, // วิตามิน C เลมอน
+              { body: 0x4db8e8, label: 0x268bd2, cap: 0xffffff, stripe: 0xd4f1ff }, // วิตามินสีฟ้า
+              { body: 0xe85a82, label: 0xff8fb1, cap: 0xd92b5a, stripe: 0xfff0f5 }, // เบอร์รีช็อต
+              { body: 0xf27d24, label: 0xffa64d, cap: 0xfff0c2, stripe: 0xffffff }, // วิตามินส้ม
+              { body: 0x7b4fc4, label: 0xa682e8, cap: 0xffe066, stripe: 0xf3ebff }, // องุ่นช็อต
+            ];
+            for (const rowCfg of [
+              { z: 0.14, count: 10, start: -0.81, step: 0.18, offset: 0 },
+              { z: -0.05, count: 9, start: -0.72, step: 0.18, offset: 3 },
+            ]) {
+              for (let i = 0; i < rowCfg.count; i++) {
+                const p = smallPal[(i + cSeed * 3 + rowCfg.offset) % smallPal.length];
+                const bx = rowCfg.start + i * rowCfg.step;
+                const bz = rowCfg.z;
+                // ขวดเล็กกะทัดรัด (สูงรวม ~0.165)
+                cyl(g, 0.035, 0.105, p.body, bx, y + 0.083, bz, 0.036);
+                cyl(g, 0.0365, 0.054, p.label, bx, y + 0.082, bz);
+                cyl(g, 0.0372, 0.012, p.stripe, bx, y + 0.095, bz);
+                cyl(g, 0.014, 0.034, p.body, bx, y + 0.152, bz, 0.035);
+                cyl(g, 0.013, 0.014, p.body, bx, y + 0.174, bz);
+                cyl(g, 0.016, 0.015, p.cap, bx, y + 0.186, bz);
+              }
+            }
+          } else if (l === 2) {
+            // ชั้น 2 (ชั้นกลางบน): ขวดกลาง (น้ำหวาน ชาเขียว น้ำผลไม้ สีสันสดใส)
+            const med1Pal = [
+              { body: 0xff8c24, label: 0xffe4b8, cap: 0xff6b00 }, // น้ำส้ม
+              { body: 0x67b846, label: 0xdff5c8, cap: 0x2e8535 }, // ชาเขียวมัทฉะ
+              { body: 0xe63b4c, label: 0xffd1d8, cap: 0xc21d2d }, // น้ำสตรอว์เบอร์รี / น้ำแดง
+              { body: 0x8e4ec6, label: 0xe8d5fa, cap: 0x642b9c }, // น้ำองุ่น
+              { body: 0xffcf33, label: 0xfff6cc, cap: 0xf09c14 }, // น้ำมะนาว / ชามะนาว
+              { body: 0xf26398, label: 0xffe0ec, cap: 0xd13870 }, // น้ำลิ้นจี่ / ชมพู
+              { body: 0x35aee8, label: 0xd1f0ff, cap: 0x167bb8 }, // บลูฮาวาย / บลูเลมอน
+              { body: 0xc96b2b, label: 0xfce0c5, cap: 0x8c3f14 }, // ชานม / ชาไทย
+            ];
+            for (const rowCfg of [
+              { z: 0.13, count: 8, start: -0.77, step: 0.22, offset: 0 },
+              { z: -0.07, count: 7, start: -0.66, step: 0.22, offset: 4 },
+            ]) {
+              for (let i = 0; i < rowCfg.count; i++) {
+                const p = med1Pal[(i + cSeed * 2 + rowCfg.offset) % med1Pal.length];
+                const bx = rowCfg.start + i * rowCfg.step;
+                const bz = rowCfg.z;
+                // ขวดกลางทรงเพรียว (สูงรวม ~0.225)
+                cyl(g, 0.046, 0.155, p.body, bx, y + 0.108, bz, 0.048);
+                cyl(g, 0.048, 0.068, p.label, bx, y + 0.112, bz);
+                cyl(g, 0.049, 0.018, p.cap, bx, y + 0.125, bz);
+                cyl(g, 0.018, 0.042, p.body, bx, y + 0.205, bz, 0.046);
+                cyl(g, 0.017, 0.014, 0xf2f7fa, bx, y + 0.232, bz);
+                cyl(g, 0.02, 0.018, p.cap, bx, y + 0.246, bz);
+              }
+            }
+          } else if (l === 1) {
+            // ชั้น 3 (ชั้นกลางล่าง): ขวดกลางทรงสูง (เครื่องดื่มเกลือแร่ น้ำสมุนไพร โซดาผลไม้)
+            const med2Pal = [
+              { body: 0x26b6e8, label: 0xffffff, cap: 0x0f7cb0, band: 0xffd23f }, // เกลือแร่ฟ้า
+              { body: 0xe33b54, label: 0xfff0f2, cap: 0xb81832, band: 0xff9eb0 }, // น้ำกระเจี๊ยบ / พั้นช์
+              { body: 0x35b878, label: 0xe4faee, cap: 0x1d8250, band: 0xffe066 }, // น้ำกีวี / เลมอนไลม์
+              { body: 0xf7b928, label: 0xfff8db, cap: 0xd98014, band: 0x5fb894 }, // เก๊กฮวย / น้ำผึ้งมะนาว
+              { body: 0xf57931, label: 0xffe7d6, cap: 0xcc4e10, band: 0xffd452 }, // เสาวรส / ส้มซ่า
+              { body: 0x9b6be0, label: 0xf0e6ff, cap: 0x6938b0, band: 0xffa6d0 }, // มิกซ์เบอร์รี
+              { body: 0xf26d99, label: 0xffe6ef, cap: 0xc9386b, band: 0x8be0bc }, // พีช / ลิ้นจี่โซดา
+            ];
+            for (const rowCfg of [
+              { z: 0.12, count: 7, start: -0.75, step: 0.25, offset: 0 },
+              { z: -0.09, count: 6, start: -0.625, step: 0.25, offset: 3 },
+            ]) {
+              for (let i = 0; i < rowCfg.count; i++) {
+                const p = med2Pal[(i + cSeed * 2 + rowCfg.offset) % med2Pal.length];
+                const bx = rowCfg.start + i * rowCfg.step;
+                const bz = rowCfg.z;
+                // ขวดกลางใหญ่ (สูงรวม ~0.27)
+                cyl(g, 0.055, 0.19, p.body, bx, y + 0.125, bz, 0.056);
+                cyl(g, 0.057, 0.082, p.label, bx, y + 0.128, bz);
+                cyl(g, 0.058, 0.022, p.band, bx, y + 0.145, bz);
+                cyl(g, 0.021, 0.048, p.body, bx, y + 0.244, bz, 0.055);
+                cyl(g, 0.02, 0.015, 0xeef5fa, bx, y + 0.275, bz);
+                cyl(g, 0.023, 0.02, p.cap, bx, y + 0.29, bz);
+              }
+            }
+          } else {
+            // ชั้น 4 ล่างสุด (l === 0): ขวดใหญ่ (น้ำหวานเฮลซ์บลูบอย น้ำผลไม้ และเครื่องดื่มขวดใหญ่ 1-1.5 ลิตร)
+            const largePal = [
+              { body: 0xd91c34, label: 0xfff8f0, cap: 0xb01025, accent: 0xf7c948 }, // น้ำหวานสีแดง (สละ)
+              { body: 0x1ea853, label: 0xf4fff7, cap: 0x127839, accent: 0xffe066 }, // น้ำหวานสีเขียว (ครีมโซดา)
+              { body: 0xf57c1f, label: 0xfff5e6, cap: 0xd45608, accent: 0x45b864 }, // น้ำส้มขวดใหญ่
+              { body: 0x7c3eb8, label: 0xf7f0ff, cap: 0x56218a, accent: 0xffc857 }, // น้ำองุ่นขวดใหญ่
+              { body: 0x2496e0, label: 0xedf8ff, cap: 0x1266a3, accent: 0xffd23f }, // บลูโซดา / น้ำดื่มขวดใหญ่
+              { body: 0xeb5a8c, label: 0xfff0f5, cap: 0xc22b61, accent: 0xffd966 }, // น้ำลิ้นจี่ / ชมพูขวดใหญ่
+              { body: 0xf2b705, label: 0xfffbe6, cap: 0xd18a00, accent: 0xe64833 }, // น้ำมะม่วง / สับปะรดขวดใหญ่
+              { body: 0x3b2318, label: 0xe02835, cap: 0xe02835, accent: 0xffffff }, // โคล่าขวดใหญ่
+            ];
+            for (const rowCfg of [
+              { z: 0.12, count: 6, start: -0.75, step: 0.3, offset: 0 },
+              { z: -0.1, count: 5, start: -0.6, step: 0.3, offset: 4 },
+            ]) {
+              for (let i = 0; i < rowCfg.count; i++) {
+                const p = largePal[(i + cSeed * 2 + rowCfg.offset) % largePal.length];
+                const bx = rowCfg.start + i * rowCfg.step;
+                const bz = rowCfg.z;
+                // ขวดใหญ่จัมโบ้ (สูงรวม ~0.325, กว้างอวบ)
+                cyl(g, 0.07, 0.22, p.body, bx, y + 0.14, bz, 0.073);
+                cyl(g, 0.0735, 0.102, p.label, bx, y + 0.145, bz);
+                cyl(g, 0.0748, 0.024, p.accent, bx, y + 0.172, bz);
+                cyl(g, 0.024, 0.062, p.body, bx, y + 0.281, bz, 0.07);
+                cyl(g, 0.022, 0.018, 0xf2f7fa, bx, y + 0.32, bz);
+                cyl(g, 0.026, 0.024, p.cap, bx, y + 0.34, bz);
+              }
+            }
+          }
+          continue;
+        }
+        if (it.code === 'B5') {
+          // ผงซักฟอกห่อใหญ่ พร้อมรูปเครื่องซักผ้าหน้าถุง (5 ห่อใหญ่ต่อชั้น)
+          const detPal = [
+            { num: 0x2b70d6, hex: '#2b70d6' },
+            { num: 0x2ea861, hex: '#2ea861' },
+            { num: 0xe54c73, hex: '#e54c73' },
+            { num: 0xf27c2c, hex: '#f27c2c' },
+            { num: 0x8a54cc, hex: '#8a54cc' },
+          ];
+          for (let i = 0; i < 5; i++) {
+            const p = detPal[(i + l) % detPal.length];
+            const bx = -0.74 + i * 0.37;
+            // ห่อใหญ่ทรงอวบ + แถบซีลปากถุงด้านบน + ลายเครื่องซักผ้าด้านหน้า
+            box(g, 0.31, 0.32, 0.21, p.num, bx, y + 0.19, 0.09);
+            box(g, 0.31, 0.04, 0.06, p.num, bx, y + 0.365, 0.09);
+            mesh(
+              g,
+              new T.PlaneGeometry(0.275, 0.285),
+              getDetergentFrontMat(p.hex),
+              bx,
+              y + 0.19,
+              0.198
+            );
+          }
+          continue;
+        }
+        if (it.code === 'B6') {
+          // น้ำยาปรับผ้านุ่ม (ชั้น 2-4: ถุงทรงเดียวกับผงซักฟอก ลายผ้าพับ+ดอกไม้+วิงค์)
+          // ชั้นล่างสุด (l === 0): น้ำยารีดผ้าเรียบ ลายเตารีด+ผ้าเรียบ+วิงค์
+          const softPal = [
+            { num: 0xf494b8, hex: '#f494b8', petal: '#ffe3ee' },
+            { num: 0x86c1f5, hex: '#86c1f5', petal: '#ffffff' },
+            { num: 0xbe9eed, hex: '#be9eed', petal: '#f7ecff' },
+            { num: 0x7ad3b8, hex: '#7ad3b8', petal: '#fff5c8' },
+            { num: 0xffc478, hex: '#ffc478', petal: '#fff6e0' },
+          ];
+          const variant = l === 0 ? 'iron' : 'flower';
+          for (let i = 0; i < 5; i++) {
+            const p = softPal[(i + l) % softPal.length];
+            const bx = -0.74 + i * 0.37;
+            // ทรงถุงใหญ่มีแถบซีลปากถุงด้านบนเหมือนถุงซักฟอก
+            box(g, 0.31, 0.32, 0.21, p.num, bx, y + 0.19, 0.09);
+            box(g, 0.31, 0.04, 0.06, p.num, bx, y + 0.365, 0.09);
+            mesh(
+              g,
+              new T.PlaneGeometry(0.275, 0.285),
+              getSoftenerFrontMat(p.hex, p.petal, variant),
+              bx,
+              y + 0.19,
+              0.198
+            );
+          }
+          continue;
+        }
+        if (it.code === 'B7' || it.code === 'B8') {
+          // โซน B7 & B8: ผ้านวม (ด้านบน), ผ้าเช็ดตัว (ชั้นกลาง), ผ้าต่างๆ (ชั้นล่าง)
+          const b78Seed = it.code === 'B7' ? 0 : 2;
+          if (l === 3) {
+            // ชั้น 1 บนสุด: ผ้านวมพับแพ็คถุงซิปหนานุ่ม 3 แพ็คใหญ่ต่อเชลล์
+            const quiltPal = [
+              { main: 0xf6a5be, trim: 0xffe4ed, band: 0xe36b92 }, // ชมพูพาสเทล
+              { main: 0x8ec8f5, trim: 0xe0f2ff, band: 0x4b97d6 }, // ฟ้าพาสเทล
+              { main: 0x7ed6b7, trim: 0xe2faef, band: 0x43a884 }, // มิ้นต์
+              { main: 0xc3a8ee, trim: 0xf2ebff, band: 0x8b69cc }, // ลาเวนเดอร์
+              { main: 0xf7c598, trim: 0xfff1e2, band: 0xe08d4f }, // พีชครีม
+              { main: 0xfae08a, trim: 0xfff9de, band: 0xd9a834 }, // เหลืองเนย
+            ];
+            const bagSheenMat = mat(0xffffff, { transparent: true, opacity: 0.2, roughness: 0.2 });
+            for (let i = 0; i < 3; i++) {
+              const p = quiltPal[(i + b78Seed) % quiltPal.length];
+              const qx = -0.6 + i * 0.6;
+              const qz = 0.05;
+              // ตัวผ้านวมพับหนานุ่มทรงอวบ + ขอบโค้งพองด้านบน-ล่าง-ข้าง
+              box(g, 0.5, 0.36, 0.3, p.main, qx, y + 0.21, qz);
+              const topPuff = cyl(g, 0.145, 0.5, p.main, qx, y + 0.38, qz);
+              topPuff.rotation.z = Math.PI / 2;
+              topPuff.scale.set(0.55, 1, 1);
+              // ลายเย็บผ้านวม & แถบขอบสีหวานด้านหน้า
+              box(g, 0.51, 0.07, 0.31, p.trim, qx, y + 0.21, qz);
+              box(g, 0.24, 0.12, 0.02, 0xffffff, qx, y + 0.22, qz + 0.155);
+              box(g, 0.2, 0.035, 0.022, p.band, qx, y + 0.25, qz + 0.158);
+              // ตะเข็บลายตารางผ้านวมด้านหน้า
+              for (const sx of [-0.15, 0.15]) {
+                box(g, 0.012, 0.32, 0.012, p.trim, qx + sx, y + 0.21, qz + 0.15);
+              }
+              // ถุงพลาสติกซิปใสหุ้มผ้านวม + ขอบซิป + หูหิ้วด้านบน
+              box(g, 0.52, 0.39, 0.32, bagSheenMat, qx, y + 0.225, qz);
+              box(g, 0.525, 0.018, 0.325, p.band, qx, y + 0.415, qz);
+              mesh(g, new T.TorusGeometry(0.085, 0.011, 6, 16, Math.PI), p.band, qx, y + 0.42, qz);
+            }
+          } else if (l === 2) {
+            // ชั้น 2 (ชั้นกลางบน): ผ้าเช็ดตัวผืนใหญ่พับซ้อนหนานุ่ม (4 กอง กองละ 3 ผืน)
+            const towelPal = [
+              { main: 0xfffaf2, stripe: 0xd8b899 }, // ขาวครีม
+              { main: 0x7bc2e8, stripe: 0x3b8bc2 }, // ฟ้าอ่อน
+              { main: 0xf49eb8, stripe: 0xd96289 }, // ชมพู
+              { main: 0x75cfa8, stripe: 0x3f9c76 }, // เขียวมิ้นต์
+              { main: 0xf5cd6b, stripe: 0xd1982e }, // เหลืองมัสตาร์ด
+              { main: 0xbfa3e8, stripe: 0x8663c2 }, // ม่วงอ่อน
+              { main: 0xc89d7c, stripe: 0x8c6244 }, // โกโก้
+              { main: 0xf7a97c, stripe: 0xd67440 }, // ส้มพีช
+            ];
+            for (let i = 0; i < 4; i++) {
+              const tx = -0.69 + i * 0.46;
+              for (let stack = 0; stack < 3; stack++) {
+                const p = towelPal[(i * 2 + stack + b78Seed) % towelPal.length];
+                const ty = y + 0.072 + stack * 0.094;
+                // ตัวผ้าพับ + สันพับโค้งมนด้านหน้า + แถบทอขอบผ้าเช็ดตัว
+                box(g, 0.37, 0.082, 0.34, p.main, tx, ty, 0.02);
+                const foldEdge = cyl(g, 0.041, 0.37, p.main, tx, ty, 0.19);
+                foldEdge.rotation.z = Math.PI / 2;
+                box(g, 0.372, 0.016, 0.02, p.stripe, tx, ty, 0.225);
+              }
+            }
+          } else if (l === 1) {
+            // ชั้น 3 (ชั้นกลางล่าง): ผ้าเช็ดตัวแบบม้วนเรียงเป็นพีระมิด 3 ม้วนต่อกอง (4 กอง)
+            const rollPal = [
+              { main: 0xf49eb8, core: 0xd96a8c, ribbon: 0xfff5f8 },
+              { main: 0x7bc2e8, core: 0x458fc4, ribbon: 0xeef8ff },
+              { main: 0x75cfa8, core: 0x3e9b74, ribbon: 0xf0fff7 },
+              { main: 0xfff8eb, core: 0xd8c3a5, ribbon: 0xd96b43 },
+              { main: 0xbfa3e8, core: 0x8767bf, ribbon: 0xf7f2ff },
+              { main: 0xf5cd6b, core: 0xc99632, ribbon: 0xfffbe6 },
+            ];
+            const rollOffsets: Array<[number, number]> = [
+              [-0.085, 0.095],
+              [0.085, 0.095],
+              [0, 0.235],
+            ];
+            for (let i = 0; i < 4; i++) {
+              const rx = -0.69 + i * 0.46;
+              rollOffsets.forEach(([ox, oy], idx) => {
+                const p = rollPal[(i + idx + b78Seed) % rollPal.length];
+                const roll = cyl(g, 0.076, 0.38, p.main, rx + ox, y + oy, 0.04);
+                roll.rotation.x = Math.PI / 2;
+                const core = cyl(g, 0.036, 0.386, p.core, rx + ox, y + oy, 0.04);
+                core.rotation.x = Math.PI / 2;
+                const ribbon = cyl(g, 0.079, 0.04, p.ribbon, rx + ox, y + oy, 0.06);
+                ribbon.rotation.x = Math.PI / 2;
+              });
+            }
+          } else {
+            // ชั้น 4 ล่างสุด (l === 0): ผ้าต่างๆ (ผ้าขาวม้า ผ้าถุง ผ้าผืน ผ้าปู พับเป็นพับพร้อมสายคาด)
+            const clothPal = [
+              { main: 0xd94848, stripe: 0xfff3d1, band: 0xfaf6f0 }, // ผ้าขาวม้าแดง
+              { main: 0x2e6cb8, stripe: 0x8fd6ff, band: 0xfff5d6 }, // ผ้าขาวม้าน้ำเงิน
+              { main: 0x2f9e66, stripe: 0xffe066, band: 0xfaf6f0 }, // ผ้าขาวม้าเขียว
+              { main: 0x914bb8, stripe: 0xf7b2d9, band: 0xfff2cc }, // ผ้าถุงม่วงลายดอก
+              { main: 0xe6843d, stripe: 0xffe4b5, band: 0xfaf6f0 }, // ผ้าถุงส้มทอง
+              { main: 0xc95a84, stripe: 0xffd6e6, band: 0xfff5d6 }, // ผ้าถุงชมพูบานเย็น
+              { main: 0x5c7c99, stripe: 0xdce8f2, band: 0xfaf6f0 }, // ผ้าผืนฟ้าเทา
+            ];
+            for (let i = 0; i < 5; i++) {
+              const cx = -0.74 + i * 0.37;
+              const p = clothPal[(i + b78Seed) % clothPal.length];
+              // กองผ้าพับ 4 ชั้น + ลายตาราง/แถบสี + สายกระดาษคาดกลางพับ
+              for (let fl = 0; fl < 4; fl++) {
+                const fy = y + 0.06 + fl * 0.068;
+                const layerCol = fl % 2 === 0 ? p.main : p.stripe;
+                box(g, 0.31, 0.056, 0.36, layerCol, cx, fy, 0.04);
+                box(g, 0.312, 0.014, 0.02, fl % 2 === 0 ? p.stripe : p.main, cx, fy, 0.222);
+              }
+              // สายกระดาษคาดรัดกองผ้าตรงกลาง
+              box(g, 0.085, 0.278, 0.375, p.band, cx, y + 0.165, 0.04);
+              box(g, 0.065, 0.055, 0.015, p.main, cx, y + 0.17, 0.23);
+            }
+          }
+          continue;
+        }
+        if (it.code === 'G1') {
+          // ครีมย้อมผม (กล่องทรงสูง 7 กล่องต่อชั้น พร้อมรูปเฉดสีผมหน้ากล่อง)
+          const dyePal = [
+            { boxNum: 0x3b2f35, boxHex: '#3b2f35', hairHex: '#1f1a1c', code: '01' },
+            { boxNum: 0x7c4a36, boxHex: '#7c4a36', hairHex: '#4b2a1c', code: '02' },
+            { boxNum: 0xc87d4b, boxHex: '#c87d4b', hairHex: '#9c5a2b', code: '03' },
+            { boxNum: 0xd9a441, boxHex: '#d9a441', hairHex: '#c78c28', code: '04' },
+            { boxNum: 0xa63a50, boxHex: '#a63a50', hairHex: '#7d1e32', code: '05' },
+            { boxNum: 0x7a5195, boxHex: '#7a5195', hairHex: '#593375', code: '06' },
+            { boxNum: 0xe3849c, boxHex: '#e3849c', hairHex: '#cf5f7d', code: '07' },
+          ];
+          for (let i = 0; i < 7; i++) {
+            const p = dyePal[(i + l * 2) % dyePal.length];
+            const bx = -0.78 + i * 0.26;
+            box(g, 0.21, 0.3, 0.13, p.boxNum, bx, y + 0.18, 0.1);
+            mesh(
+              g,
+              new T.PlaneGeometry(0.185, 0.275),
+              getHairDyeFrontMat(p.boxHex, p.hairHex, p.code),
+              bx,
+              y + 0.18,
+              0.168
+            );
+          }
+          continue;
+        }
+        if (it.code === 'G2') {
+          // แชมพู & ครีมนวดผม (จัดเป็นคู่ แชมพู + ครีมนวด: ชั้นล่าง 2 ชั้นเป็นขวดปั๊มใหญ่, ชั้นบน 2 ชั้นเป็นขวดฝาเปิดคู่หลอดบีบครีมนวด)
+          const hairCarePal = [
+            { mainNum: 0xf06292, mainHex: '#f06292', condNum: 0xfce4ec },
+            { mainNum: 0x4db6ac, mainHex: '#4db6ac', condNum: 0xe0f2f1 },
+            { mainNum: 0x42a5f5, mainHex: '#42a5f5', condNum: 0xe3f2fd },
+            { mainNum: 0xffa726, mainHex: '#ffa726', condNum: 0xfff3e0 },
+            { mainNum: 0xab47bc, mainHex: '#ab47bc', condNum: 0xf3e5f5 },
+          ];
+          for (let i = 0; i < 8; i++) {
+            const pairIdx = Math.floor(i / 2);
+            const isCond = i % 2 === 1;
+            const p = hairCarePal[(pairIdx + l) % hairCarePal.length];
+            const x = -0.84 + i * 0.24;
+            if (l < 2) {
+              // ขวดปั๊มแชมพู & ครีมนวดขนาดใหญ่
+              const bodyColor = isCond ? p.condNum : p.mainNum;
+              const pumpColor = isCond ? p.mainNum : 0xffffff;
+              box(g, 0.16, 0.23, 0.11, bodyColor, x, y + 0.145, 0.1);
+              cyl(g, 0.028, 0.03, pumpColor, x, y + 0.275, 0.1);
+              cyl(g, 0.011, 0.03, 0xffffff, x, y + 0.305, 0.1);
+              cyl(g, 0.022, 0.024, pumpColor, x, y + 0.33, 0.1);
+              box(g, 0.06, 0.016, 0.016, pumpColor, x + 0.03, y + 0.334, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.128, 0.19),
+                getShampooLabelMat(p.mainHex, isCond),
+                x,
+                y + 0.145,
+                0.158
+              );
+            } else if (!isCond) {
+              // ขวดแชมพูฝาเปิดด้านบน
+              box(g, 0.15, 0.24, 0.095, p.mainNum, x, y + 0.15, 0.1);
+              box(g, 0.085, 0.055, 0.065, 0xffffff, x, y + 0.298, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.12, 0.195),
+                getShampooLabelMat(p.mainHex, false),
+                x,
+                y + 0.15,
+                0.151
+              );
+            } else {
+              // หลอดครีมนวดผมหัวคว่ำ (ฝาเปิดด้านล่าง + หลอดเรียว + ซีลปลายหลอดด้านบน)
+              cyl(g, 0.044, 0.045, p.mainNum, x, y + 0.053, 0.1);
+              cyl(g, 0.068, 0.215, p.condNum, x, y + 0.183, 0.1, 0.042);
+              cyl(g, 0.062, 0.072, p.mainNum, x, y + 0.19, 0.1, 0.053);
+              box(g, 0.138, 0.024, 0.024, p.condNum, x, y + 0.3, 0.1);
+            }
+          }
+          continue;
+        }
+        if (it.code === 'F3') {
+          // แพมเพิสเด็ก (2 ชั้นบน) และแพมเพิสผู้ใหญ่ห่อใหญ่ (2 ชั้นล่าง) พร้อมหูหิ้วด้านบน
+          if (l < 2) {
+            const adultPal = [
+              { num: 0x3b78b8, hex: '#3b78b8', size: 'M' },
+              { num: 0x3b9d8f, hex: '#3b9d8f', size: 'L' },
+              { num: 0x7e68b8, hex: '#7e68b8', size: 'XL' },
+            ];
+            for (let i = 0; i < 3; i++) {
+              const p = adultPal[(i + l) % adultPal.length];
+              const bx = -0.6 + i * 0.6;
+              box(g, 0.54, 0.3, 0.25, p.num, bx, y + 0.18, 0.09);
+              // หูหิ้วแพ็คใหญ่ด้านบน
+              box(g, 0.2, 0.032, 0.04, 0xffffff, bx, y + 0.345, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.49, 0.265),
+                getDiaperFrontMat(p.hex, 'adult', p.size),
+                bx,
+                y + 0.18,
+                0.218
+              );
+            }
+          } else {
+            const babyPal = [
+              { num: 0x7ec8f8, hex: '#7ec8f8', size: 'S' },
+              { num: 0xf7a6c2, hex: '#f7a6c2', size: 'M' },
+              { num: 0x7dd6b8, hex: '#7dd6b8', size: 'L' },
+              { num: 0xffd266, hex: '#ffd266', size: 'XL' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = babyPal[(i + l) % babyPal.length];
+              const bx = -0.69 + i * 0.46;
+              box(g, 0.41, 0.29, 0.23, p.num, bx, y + 0.175, 0.09);
+              box(g, 0.16, 0.03, 0.035, 0xffffff, bx, y + 0.335, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.37, 0.255),
+                getDiaperFrontMat(p.hex, 'baby', p.size),
+                bx,
+                y + 0.175,
+                0.208
+              );
+            }
+          }
+          continue;
+        }
+        if (it.code === 'F4') {
+          // แป้งเย็น (ชั้น 1-2 กระป๋องทรงกระบอกลายเกล็ดหิมะ), แป้งเด็ก (ชั้น 3 ขวดทรงมน), แป้งฝุ่น (ชั้น 4 ขวดสลิม + ตลับ/กระปุกแป้งฝุ่น)
+          if (l < 2) {
+            const coolPal = [
+              { num: 0xd9383a, hex: '#d9383a' },
+              { num: 0x2f8de0, hex: '#2f8de0' },
+              { num: 0x2ea885, hex: '#2ea885' },
+              { num: 0xec6f9e, hex: '#ec6f9e' },
+              { num: 0x8b67d6, hex: '#8b67d6' },
+            ];
+            const rad = l === 0 ? 0.08 : 0.072;
+            const h = l === 0 ? 0.25 : 0.22;
+            for (let i = 0; i < 8; i++) {
+              const p = coolPal[(i + l * 2) % coolPal.length];
+              const x = -0.84 + i * 0.24;
+              const cy = y + 0.03 + h / 2;
+              cyl(g, rad, h, p.num, x, cy, 0.1);
+              // ขอบโลหะด้านบน + ฝาหมุนโรยแป้ง
+              cyl(g, rad + 0.003, 0.016, 0xd8e0e6, x, y + 0.03 + h + 0.006, 0.1);
+              cyl(g, rad * 0.66, 0.032, 0xffffff, x, y + 0.03 + h + 0.028, 0.1);
+              // ฉลากโค้งหุ้มด้านหน้ากระป๋องลายเกล็ดหิมะ
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  rad + 0.003,
+                  rad + 0.003,
+                  h * 0.82,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.44,
+                  Math.PI * 0.88
+                ),
+                getPowderFrontMat(p.hex, 'cool'),
+                x,
+                cy,
+                0.1
+              );
+            }
+          } else if (l === 2) {
+            // แป้งเด็กขวดทรงมนสีพาสเทลพร้อมฝาหมุน
+            const babyPowPal = [
+              { num: 0xf7a8c4, hex: '#f7a8c4' },
+              { num: 0x8ecdf7, hex: '#8ecdf7' },
+              { num: 0x89d6b5, hex: '#89d6b5' },
+              { num: 0xc5a8f0, hex: '#c5a8f0' },
+            ];
+            for (let i = 0; i < 8; i++) {
+              const p = babyPowPal[i % babyPowPal.length];
+              const x = -0.84 + i * 0.24;
+              box(g, 0.155, 0.24, 0.095, 0xffffff, x, y + 0.15, 0.1);
+              cyl(g, 0.038, 0.044, p.num, x, y + 0.292, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.128, 0.2),
+                getPowderFrontMat(p.hex, 'baby'),
+                x,
+                y + 0.15,
+                0.151
+              );
+            }
+          } else {
+            // แป้งฝุ่นทาหน้า (สลับขวดแป้งฝุ่นทรงสลิม กับกระปุกแป้งฝุ่นทรงกลมวางซ้อน 2 ชั้น)
+            const loosePal = [
+              { num: 0xf4a6b8, hex: '#f4a6b8', lid: 0xe6b86a },
+              { num: 0xf6c5a3, hex: '#f6c5a3', lid: 0xffffff },
+              { num: 0xd4b5f5, hex: '#d4b5f5', lid: 0xe6b86a },
+              { num: 0xa7d8f0, hex: '#a7d8f0', lid: 0xffffff },
+            ];
+            for (let i = 0; i < 8; i++) {
+              const p = loosePal[i % loosePal.length];
+              const x = -0.84 + i * 0.24;
+              if (i % 2 === 0) {
+                box(g, 0.125, 0.22, 0.085, p.num, x, y + 0.14, 0.1);
+                cyl(g, 0.032, 0.04, p.lid, x, y + 0.27, 0.1);
+                mesh(
+                  g,
+                  new T.PlaneGeometry(0.102, 0.18),
+                  getPowderFrontMat(p.hex, 'loose'),
+                  x,
+                  y + 0.14,
+                  0.146
+                );
+              } else {
+                // กระปุกแป้งฝุ่นทรงกลม 2 กระปุกซ้อนกัน
+                for (let s = 0; s < 2; s++) {
+                  const jy = y + 0.08 + s * 0.125;
+                  cyl(g, 0.082, 0.095, 0xfff8f2, x, jy, 0.1);
+                  cyl(g, 0.085, 0.03, p.num, x, jy + 0.06, 0.1);
+                  cyl(g, 0.038, 0.012, p.lid, x, jy + 0.078, 0.1);
+                }
+              }
+            }
+          }
+          continue;
+        }
+        if (it.code === 'F1') {
+          // F1: ชั้น 1 (บนสุด l=3) แปรงสีฟัน, ชั้น 2 (l=2) ยาสีฟัน, ชั้น 3 (l=1) สบู่ล้างหน้า, ชั้น 4 (ล่างสุด l=0) ผ้าอนามัย
+          if (l === 3) {
+            // ชั้น 1: แปรงสีฟันแบบแผงแพ็คตั้งเรียง 8 แพ็ค (เห็นด้ามจับและหัวขนแปรง 3D ชัดๆ)
+            const brushPal = [
+              { handle: 0x38b6ff, card: 0xe3f5ff },
+              { handle: 0xf472b6, card: 0xfce7f3 },
+              { handle: 0x5fb894, card: 0xe4f7ef },
+              { handle: 0xf59e0b, card: 0xfef3c7 },
+              { handle: 0xa78bfa, card: 0xede9fe },
+              { handle: 0xef4444, card: 0xfee2e2 },
+            ];
+            for (let i = 0; i < 8; i++) {
+              const p = brushPal[i % brushPal.length];
+              const x = -0.84 + i * 0.24;
+              // แผ่นการ์ดรองหลังแพ็คแปรงสีฟัน
+              box(g, 0.145, 0.295, 0.022, p.card, x, y + 0.18, 0.07);
+              box(g, 0.145, 0.055, 0.024, p.handle, x, y + 0.3, 0.07);
+              // ตัวแปรงสีฟัน 3D ด้านหน้าการ์ด: ด้ามจับ + ยางกันลื่น + คอแปรง + หัวขนแปรง
+              box(g, 0.028, 0.155, 0.018, p.handle, x, y + 0.125, 0.1);
+              box(g, 0.032, 0.055, 0.021, 0xffffff, x, y + 0.115, 0.102);
+              box(g, 0.016, 0.06, 0.014, p.handle, x, y + 0.225, 0.1);
+              box(g, 0.032, 0.052, 0.026, 0xffffff, x, y + 0.272, 0.106);
+              box(g, 0.033, 0.016, 0.027, p.handle, x, y + 0.285, 0.108);
+            }
+          } else if (l === 2) {
+            // ชั้น 2: ยาสีฟัน (กล่องแนวนอนซ้อน 2 ชั้น เรียง 5 แถว พร้อมลายฟันขาววิ้ง)
+            const pastePal = [
+              { num: 0xd9383a, hex: '#d9383a', stripe: '#38bdf8' },
+              { num: 0x2ea87e, hex: '#2ea87e', stripe: '#a7f3d0' },
+              { num: 0x2563eb, hex: '#2563eb', stripe: '#7dd3fc' },
+              { num: 0x3b8a57, hex: '#3b8a57', stripe: '#fde047' },
+              { num: 0xe66494, hex: '#e66494', stripe: '#fbcfe8' },
+            ];
+            for (let i = 0; i < 5; i++) {
+              const p = pastePal[i % pastePal.length];
+              const bx = -0.74 + i * 0.37;
+              for (let s = 0; s < 2; s++) {
+                const by = y + 0.09 + s * 0.125;
+                box(g, 0.33, 0.11, 0.12, p.num, bx, by, 0.1);
+                mesh(
+                  g,
+                  new T.PlaneGeometry(0.305, 0.094),
+                  getToothpasteFrontMat(p.hex, p.stripe),
+                  bx,
+                  by,
+                  0.163
+                );
+              }
+            }
+          } else if (l === 1) {
+            // ชั้น 3: สบู่ล้างหน้า (หลอดโฟมล้างหน้าหัวคว่ำ 5 หลอด + กล่องสบู่ล้างหน้าวางซ้อน 3 แถว)
+            const washPal = [
+              { num: 0x4db6ac, hex: '#4db6ac' },
+              { num: 0xf48fb1, hex: '#f48fb1' },
+              { num: 0x64b5f6, hex: '#64b5f6' },
+              { num: 0x81c784, hex: '#81c784' },
+              { num: 0x546e7a, hex: '#546e7a' },
+            ];
+            for (let i = 0; i < 5; i++) {
+              const p = washPal[i % washPal.length];
+              const x = -0.84 + i * 0.24;
+              // หลอดโฟมล้างหน้าหัวคว่ำ
+              cyl(g, 0.04, 0.042, p.num, x, y + 0.052, 0.1);
+              cyl(g, 0.064, 0.205, 0xffffff, x, y + 0.178, 0.1, 0.038);
+              box(g, 0.13, 0.022, 0.022, p.num, x, y + 0.29, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.066,
+                  0.044,
+                  0.165,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.42,
+                  Math.PI * 0.84
+                ),
+                getFaceWashFrontMat(p.hex, false),
+                x,
+                y + 0.18,
+                0.1
+              );
+            }
+            const soapPal = [
+              { num: 0xf6a5b8, hex: '#f6a5b8' },
+              { num: 0x5fb894, hex: '#5fb894' },
+              { num: 0xf4a261, hex: '#f4a261' },
+            ];
+            for (let i = 0; i < 3; i++) {
+              const p = soapPal[i % soapPal.length];
+              const bx = 0.36 + i * 0.24;
+              for (let s = 0; s < 2; s++) {
+                const by = y + 0.095 + s * 0.13;
+                box(g, 0.195, 0.115, 0.11, p.num, bx, by, 0.1);
+                mesh(
+                  g,
+                  new T.PlaneGeometry(0.175, 0.098),
+                  getFaceWashFrontMat(p.hex, true),
+                  bx,
+                  by,
+                  0.158
+                );
+              }
+            }
+          } else {
+            // ชั้น 4 (ล่างสุด): ผ้าอนามัย (ห่อพาสเทลนุ่มๆ 6 ห่อ มีทั้งสูตรกลางวันดอกไม้และสูตรกลางคืนสีม่วงเข้ม)
+            const padPal = [
+              { num: 0xf69ab8, hex: '#f69ab8', night: false, len: '23cm' },
+              { num: 0x7ec8f2, hex: '#7ec8f2', night: false, len: '25cm' },
+              { num: 0x7dd4b4, hex: '#7dd4b4', night: false, len: '25cm' },
+              { num: 0xf8b4c8, hex: '#f8b4c8', night: false, len: '23cm' },
+              { num: 0x6b5bb8, hex: '#6b5bb8', night: true, len: '29cm' },
+              { num: 0x4b4294, hex: '#4b4294', night: true, len: '35cm' },
+            ];
+            for (let i = 0; i < 6; i++) {
+              const p = padPal[i % padPal.length];
+              const bx = -0.77 + i * 0.308;
+              box(g, 0.265, 0.275, 0.2, p.num, bx, y + 0.17, 0.09);
+              box(g, 0.265, 0.028, 0.05, p.num, bx, y + 0.32, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.238, 0.242),
+                getSanitaryPadFrontMat(p.hex, p.night, p.len),
+                bx,
+                y + 0.17,
+                0.193
+              );
+            }
+          }
+          continue;
+        }
+        if (it.code === 'F2') {
+          // F2: แถว 1 (บนสุด l=3) โรลออนและครีมทาผิว, แถว 2 (l=2) ครีมอาบน้ำ, แถว 3 (l=1) สบู่ถูตัว, แถว 4 (ล่างสุด l=0) ผ้าอนามัย
+          if (l === 3) {
+            // แถว 1 ครึ่งซ้าย: ขวดโรลออนทรงเว้าพร้อมฝาโค้งมน (4 ขวด)
+            const rollPal = [
+              { body: 0x2563eb, cap: 0xffffff },
+              { body: 0xf472b6, cap: 0xfce7f3 },
+              { body: 0x4db6ac, cap: 0xffffff },
+              { body: 0x334155, cap: 0x64748b },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = rollPal[i % rollPal.length];
+              const x = -0.84 + i * 0.24;
+              // ฐานขวดแก้ว/พลาสติกโรลออน + ช่วงเอวคอด + ฝาหมุนทรงโดม
+              cyl(g, 0.044, 0.115, 0xf8fafc, x, y + 0.09, 0.1, 0.056);
+              cyl(g, 0.048, 0.055, p.body, x, y + 0.11, 0.1, 0.052);
+              cyl(g, 0.044, 0.06, p.cap, x, y + 0.175, 0.1, 0.044);
+              ball(g, 0.044, p.cap, x, y + 0.205, 0.1);
+            }
+            // แถว 1 ครึ่งขวา: ขวดครีมทาผิว/โลชั่นหัวปั๊ม (4 ขวด)
+            const lotionPal = [
+              { num: 0xf6a5b8, hex: '#f6a5b8' },
+              { num: 0xf6c453, hex: '#f6c453' },
+              { num: 0x6bc9a2, hex: '#6bc9a2' },
+              { num: 0x89c4f4, hex: '#89c4f4' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = lotionPal[i % lotionPal.length];
+              const x = 0.12 + i * 0.24;
+              box(g, 0.15, 0.215, 0.09, p.num, x, y + 0.138, 0.1);
+              cyl(g, 0.024, 0.028, 0xffffff, x, y + 0.258, 0.1);
+              cyl(g, 0.01, 0.026, 0xffffff, x, y + 0.285, 0.1);
+              cyl(g, 0.02, 0.022, p.num, x, y + 0.308, 0.1);
+              box(g, 0.055, 0.015, 0.015, p.num, x + 0.028, y + 0.312, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.122, 0.175),
+                getBodyCareFrontMat(p.hex, 'lotion'),
+                x,
+                y + 0.138,
+                0.148
+              );
+            }
+          } else if (l === 2) {
+            // แถว 2: ครีมอาบน้ำขวดปั๊มใหญ่ทรงอวบ 8 ขวด
+            const bwPal = [
+              { num: 0xf06292, hex: '#f06292' },
+              { num: 0x4db6ac, hex: '#4db6ac' },
+              { num: 0x42a5f5, hex: '#42a5f5' },
+              { num: 0xffb74d, hex: '#ffb74d' },
+              { num: 0x9575cd, hex: '#9575cd' },
+              { num: 0x81c784, hex: '#81c784' },
+            ];
+            for (let i = 0; i < 8; i++) {
+              const p = bwPal[i % bwPal.length];
+              const x = -0.84 + i * 0.24;
+              box(g, 0.17, 0.225, 0.12, p.num, x, y + 0.143, 0.1);
+              cyl(g, 0.028, 0.03, 0xffffff, x, y + 0.27, 0.1);
+              cyl(g, 0.012, 0.028, 0xffffff, x, y + 0.298, 0.1);
+              cyl(g, 0.022, 0.024, 0xffffff, x, y + 0.322, 0.1);
+              box(g, 0.062, 0.016, 0.016, 0xffffff, x + 0.03, y + 0.326, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.138, 0.188),
+                getBodyCareFrontMat(p.hex, 'bodywash'),
+                x,
+                y + 0.143,
+                0.163
+              );
+            }
+          } else if (l === 1) {
+            // แถว 3: สบู่ถูตัวแบบกล่องวางซ้อน 2 ชั้น เรียง 6 แถว (สีพฤกษา/พิงค์/ส้ม/ฟ้า/เหลือง/ม่วง)
+            const bodySoapPal = [
+              { num: 0x3ba87a, hex: '#3ba87a' },
+              { num: 0xf47ca6, hex: '#f47ca6' },
+              { num: 0xf28b3c, hex: '#f28b3c' },
+              { num: 0x4ca3e0, hex: '#4ca3e0' },
+              { num: 0xf2c249, hex: '#f2c249' },
+              { num: 0xa179d9, hex: '#a179d9' },
+            ];
+            for (let i = 0; i < 6; i++) {
+              const p = bodySoapPal[i % bodySoapPal.length];
+              const bx = -0.77 + i * 0.308;
+              for (let s = 0; s < 2; s++) {
+                const by = y + 0.095 + s * 0.132;
+                box(g, 0.255, 0.118, 0.13, p.num, bx, by, 0.1);
+                mesh(
+                  g,
+                  new T.PlaneGeometry(0.23, 0.102),
+                  getBodyCareFrontMat(p.hex, 'soap'),
+                  bx,
+                  by,
+                  0.168
+                );
+              }
+            }
+          } else {
+            // แถว 4 (ล่างสุด): ผ้าอนามัยต่อเนื่องจาก F1 (สูตรกลางวัน + กลางคืนยาวพิเศษ)
+            const padPal2 = [
+              { num: 0x7ec8f2, hex: '#7ec8f2', night: false, len: '25cm' },
+              { num: 0xf69ab8, hex: '#f69ab8', night: false, len: '23cm' },
+              { num: 0x7dd4b4, hex: '#7dd4b4', night: false, len: '25cm' },
+              { num: 0x6b5bb8, hex: '#6b5bb8', night: true, len: '29cm' },
+              { num: 0x4b4294, hex: '#4b4294', night: true, len: '35cm' },
+              { num: 0x312e81, hex: '#312e81', night: true, len: '42cm' },
+            ];
+            for (let i = 0; i < 6; i++) {
+              const p = padPal2[i % padPal2.length];
+              const bx = -0.77 + i * 0.308;
+              box(g, 0.265, 0.275, 0.2, p.num, bx, y + 0.17, 0.09);
+              box(g, 0.265, 0.028, 0.05, p.num, bx, y + 0.32, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.238, 0.242),
+                getSanitaryPadFrontMat(p.hex, p.night, p.len),
+                bx,
+                y + 0.17,
+                0.193
+              );
+            }
+          }
+          continue;
+        }
+        if (it.code === 'E6') {
+          // E6: แถว 1 (บนสุด l=3) มาม่าคัพ & โจ๊กคัพ, แถว 2-3 (l=2,1) มาม่าซอง, แถว 4 (ล่างสุด l=0) กระดาษเช็ดชู่
+          if (l === 3) {
+            // แถว 1 ครึ่งซ้าย: มาม่าคัพ 4 ถ้วย
+            const cupPal = [
+              { num: 0xe85d26, hex: '#e85d26', acc: '#ffd166' },
+              { num: 0xc92a2a, hex: '#c92a2a', acc: '#ffedd5' },
+              { num: 0xf2b929, hex: '#f2b929', acc: '#b91c1c' },
+              { num: 0x38a169, hex: '#38a169', acc: '#fef08a' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = cupPal[i % cupPal.length];
+              const x = -0.84 + i * 0.24;
+              cyl(g, 0.088, 0.21, p.num, x, y + 0.135, 0.1, 0.06);
+              cyl(g, 0.092, 0.016, 0xfaf6f0, x, y + 0.246, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.086,
+                  0.066,
+                  0.165,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.45,
+                  Math.PI * 0.9
+                ),
+                getNoodleFrontMat(p.hex, p.acc, 'cup'),
+                x,
+                y + 0.135,
+                0.1
+              );
+            }
+            // แถว 1 ครึ่งขวา: โจ๊กคัพ 4 ถ้วย (ถ้วยกว้างทรงชาม + ฝาปิด)
+            const jokPal = [
+              { num: 0xf6c453, hex: '#f6c453', acc: '#d96b43' },
+              { num: 0xf4845f, hex: '#f4845f', acc: '#fff3b0' },
+              { num: 0x5fb894, hex: '#5fb894', acc: '#fff3b0' },
+              { num: 0xf6a5b8, hex: '#f6a5b8', acc: '#d96b43' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = jokPal[i % jokPal.length];
+              const x = 0.12 + i * 0.24;
+              cyl(g, 0.096, 0.16, p.num, x, y + 0.11, 0.1, 0.068);
+              cyl(g, 0.102, 0.022, 0xffffff, x, y + 0.198, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.094,
+                  0.074,
+                  0.13,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.45,
+                  Math.PI * 0.9
+                ),
+                getNoodleFrontMat(p.hex, p.acc, 'jok'),
+                x,
+                y + 0.11,
+                0.1
+              );
+            }
+          } else if (l === 2 || l === 1) {
+            // แถว 2 และ แถว 3: มาม่าซอง (7 ซองต่อชั้น ลายชามบะหมี่และตะเกียบ)
+            const noodlePal = [
+              { num: 0xe85d26, hex: '#e85d26', acc: '#ffd166' },
+              { num: 0xf2b929, hex: '#f2b929', acc: '#c92a2a' },
+              { num: 0xc92a2a, hex: '#c92a2a', acc: '#fde047' },
+              { num: 0xe65c8a, hex: '#e65c8a', acc: '#fce7f3' },
+              { num: 0x38a169, hex: '#38a169', acc: '#fef08a' },
+              { num: 0x9c5a2b, hex: '#9c5a2b', acc: '#fde68a' },
+            ];
+            for (let i = 0; i < 7; i++) {
+              const p = noodlePal[(i + l * 2) % noodlePal.length];
+              const bx = -0.78 + i * 0.26;
+              box(g, 0.225, 0.255, 0.11, p.num, bx, y + 0.165, 0.1);
+              box(g, 0.225, 0.025, 0.03, p.num, bx, y + 0.305, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.205, 0.228),
+                getNoodleFrontMat(p.hex, p.acc, 'pack'),
+                bx,
+                y + 0.165,
+                0.158
+              );
+            }
+          } else {
+            // แถว 4 (ล่างสุด): กระดาษเช็ดชู่ (แพ็คม้วนใหญ่ 3 แพ็คด้านซ้าย + กล่อง/ห่อทิชชู่วางซ้อน 3 แถวด้านขวา)
+            const rollWrap = [0xf6a5b8, 0x8fd6c0, 0x8ecdf7];
+            for (let i = 0; i < 3; i++) {
+              const bx = -0.74 + i * 0.34;
+              // แพ็คทิชชู่ม้วน (ม้วนกระดาษสีขาว 2x2 มองเห็นชัด + แถบห่อพาสเทล)
+              for (let r = 0; r < 2; r++) {
+                for (let c2 = 0; c2 < 2; c2++) {
+                  const rx = bx + (c2 === 0 ? -0.072 : 0.072);
+                  const ry = y + 0.095 + r * 0.135;
+                  cyl(g, 0.066, 0.125, 0xffffff, rx, ry, 0.09);
+                  cyl(g, 0.02, 0.128, 0xd8c8b8, rx, ry, 0.09);
+                }
+              }
+              box(g, 0.295, 0.085, 0.175, rollWrap[i], bx, y + 0.16, 0.09);
+            }
+            const boxTissuePal = [0xf7a8c4, 0x7dd6b8, 0xffd266];
+            for (let i = 0; i < 3; i++) {
+              const bx = 0.28 + i * 0.31;
+              for (let s = 0; s < 2; s++) {
+                const by = y + 0.088 + s * 0.125;
+                box(g, 0.27, 0.11, 0.18, boxTissuePal[(i + s) % 3], bx, by, 0.09);
+                box(g, 0.16, 0.015, 0.04, 0xffffff, bx, by + 0.06, 0.09);
+                if (s === 1) {
+                  // แผ่นทิชชู่สีขาวโผล่ขึ้นมาจากช่องดึงด้านบน
+                  box(g, 0.12, 0.065, 0.018, 0xffffff, bx, by + 0.09, 0.09).rotation.z = 0.18;
+                }
+              }
+            }
+          }
+          continue;
+        }
+        if (it.code === 'E5') {
+          // E5: แถว 1 (บนสุด l=3) นมผง, แถว 2 (l=2) ซีรีแล็ค, แถว 3 (l=1) กาแฟซองเล็ก, แถว 4 (ล่างสุด l=0) ซันไลต์ซองและขวด
+          if (l === 3) {
+            // แถว 1: นมผง (กระป๋องนมผง 4 กระป๋อง + กล่องนมผง 2 กล่องใหญ่)
+            const milkPal = [
+              { num: 0x3b82f6, hex: '#3b82f6', lid: 0xfacc15 },
+              { num: 0xf59e0b, hex: '#f59e0b', lid: 0x1d4ed8 },
+              { num: 0xec6f9e, hex: '#ec6f9e', lid: 0xffffff },
+              { num: 0x38a169, hex: '#38a169', lid: 0xfde047 },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = milkPal[i % milkPal.length];
+              const x = -0.78 + i * 0.31;
+              cyl(g, 0.105, 0.245, p.num, x, y + 0.153, 0.09);
+              cyl(g, 0.11, 0.032, p.lid, x, y + 0.29, 0.09);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.108,
+                  0.108,
+                  0.21,
+                  16,
+                  1,
+                  true,
+                  -Math.PI * 0.45,
+                  Math.PI * 0.9
+                ),
+                getBabyFoodFrontMat(p.hex, 'milk'),
+                x,
+                y + 0.153,
+                0.09
+              );
+            }
+            for (let i = 0; i < 2; i++) {
+              const p = milkPal[i];
+              const bx = 0.48 + i * 0.34;
+              box(g, 0.27, 0.285, 0.15, p.num, bx, y + 0.175, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.24, 0.255),
+                getBabyFoodFrontMat(p.hex, 'milk'),
+                bx,
+                y + 0.175,
+                0.168
+              );
+            }
+          } else if (l === 2) {
+            // แถว 2: ซีรีแล็ค (กระป๋องและกล่องซีรีแล็คสีเหลืองทอง-น้ำเงิน เรียง 7 ชิ้น)
+            for (let i = 0; i < 7; i++) {
+              const x = -0.78 + i * 0.26;
+              if (i < 4) {
+                cyl(g, 0.092, 0.23, 0xf7cf46, x, y + 0.145, 0.1);
+                cyl(g, 0.096, 0.03, 0x1d4ed8, x, y + 0.275, 0.1);
+                mesh(
+                  g,
+                  new T.CylinderGeometry(
+                    0.095,
+                    0.095,
+                    0.195,
+                    14,
+                    1,
+                    true,
+                    -Math.PI * 0.45,
+                    Math.PI * 0.9
+                  ),
+                  getBabyFoodFrontMat('#f7cf46', 'cerelac'),
+                  x,
+                  y + 0.145,
+                  0.1
+                );
+              } else {
+                box(g, 0.21, 0.26, 0.12, 0xf7cf46, x, y + 0.16, 0.1);
+                mesh(
+                  g,
+                  new T.PlaneGeometry(0.188, 0.235),
+                  getBabyFoodFrontMat('#f7cf46', 'cerelac'),
+                  x,
+                  y + 0.16,
+                  0.163
+                );
+              }
+            }
+          } else if (l === 1) {
+            // แถว 3: กาแฟซองเล็ก (7 ซองตั้งขนาดกะทัดรัด สีแดง/น้ำตาล/ทอง/เขียว)
+            const cofSmallPal = [
+              { num: 0xb91c1c, hex: '#b91c1c' },
+              { num: 0x6f452d, hex: '#6f452d' },
+              { num: 0xc98a2c, hex: '#c98a2c' },
+              { num: 0x2f855a, hex: '#2f855a' },
+              { num: 0x991b1b, hex: '#991b1b' },
+              { num: 0x854d27, hex: '#854d27' },
+              { num: 0xb07d4f, hex: '#b07d4f' },
+            ];
+            for (let i = 0; i < 7; i++) {
+              const p = cofSmallPal[i % cofSmallPal.length];
+              const bx = -0.78 + i * 0.26;
+              box(g, 0.21, 0.235, 0.095, p.num, bx, y + 0.15, 0.1);
+              box(g, 0.21, 0.025, 0.03, p.num, bx, y + 0.28, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.185, 0.21),
+                getCoffeeMaltFrontMat(p.hex, 'coffeeSmall'),
+                bx,
+                y + 0.15,
+                0.15
+              );
+            }
+          } else {
+            // แถว 4 (ล่างสุด): ซันไลต์ซองเติม (ครึ่งซ้าย 4 ถุง) และ ซันไลต์ขวด (ครึ่งขวา 4 ขวด)
+            const sunPal = [
+              { num: 0xffd629, hex: '#ffd629', cap: 0xd9383a },
+              { num: 0xffd629, hex: '#ffd629', cap: 0xd9383a },
+              { num: 0x7cc938, hex: '#7cc938', cap: 0x15803d },
+              { num: 0xf48fb1, hex: '#f48fb1', cap: 0xbe185d },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = sunPal[i];
+              const bx = -0.82 + i * 0.245;
+              // ซันไลต์แบบถุงเติมมีจุกฝาเกลียวมุมบน
+              box(g, 0.21, 0.255, 0.11, p.num, bx, y + 0.16, 0.1);
+              box(g, 0.21, 0.024, 0.035, p.num, bx, y + 0.3, 0.1);
+              const spout = cyl(g, 0.02, 0.04, p.cap, bx + 0.072, y + 0.31, 0.1);
+              spout.rotation.z = -0.45;
+              mesh(
+                g,
+                new T.PlaneGeometry(0.185, 0.225),
+                getHouseholdFrontMat(p.hex, 'sunlight'),
+                bx,
+                y + 0.16,
+                0.158
+              );
+            }
+            for (let i = 0; i < 4; i++) {
+              const p = sunPal[i];
+              const x = 0.14 + i * 0.235;
+              // ซันไลต์แบบขวดใสสีเหลือง/เขียว/ชมพู + ฝาจุกเปิดแดง
+              cyl(g, 0.068, 0.22, p.num, x, y + 0.14, 0.1, 0.076);
+              cyl(g, 0.036, 0.045, p.num, x, y + 0.27, 0.1, 0.066);
+              cyl(g, 0.028, 0.042, p.cap, x, y + 0.31, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.075,
+                  0.079,
+                  0.17,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.45,
+                  Math.PI * 0.9
+                ),
+                getHouseholdFrontMat(p.hex, 'sunlight'),
+                x,
+                y + 0.14,
+                0.1
+              );
+            }
+          }
+          continue;
+        }
+        if (it.code === 'E4') {
+          // E4: แถว 1 (บนสุด l=3) กาแฟห่อใหญ่มากๆ, แถว 2 (l=2) ไมโลโอวัลตินห่อใหญ่, แถว 3 (l=1) อาหารแมว, แถว 4 (ล่างสุด l=0) น้ำยาถูพื้น & น้ำยาล้างห้องน้ำ
+          if (l === 3) {
+            // แถว 1: กาแฟห่อใหญ่มากๆ (4 ห่อยักษ์เต็มชั้น 60 ซอง)
+            const jumboCofPal = [
+              { num: 0xb91c1c, hex: '#b91c1c' },
+              { num: 0x6f452d, hex: '#6f452d' },
+              { num: 0x2f855a, hex: '#2f855a' },
+              { num: 0xc98a2c, hex: '#c98a2c' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = jumboCofPal[i % jumboCofPal.length];
+              const bx = -0.69 + i * 0.46;
+              box(g, 0.43, 0.315, 0.22, p.num, bx, y + 0.19, 0.09);
+              box(g, 0.43, 0.035, 0.055, p.num, bx, y + 0.362, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.39, 0.28),
+                getCoffeeMaltFrontMat(p.hex, 'coffeeJumbo'),
+                bx,
+                y + 0.19,
+                0.203
+              );
+            }
+          } else if (l === 2) {
+            // แถว 2: ไมโล (สีเขียว) & โอวัลติน (สีส้ม) ห่อใหญ่ (4 ห่อใหญ่)
+            for (let i = 0; i < 4; i++) {
+              const isMilo = i < 2;
+              const num = isMilo ? 0x1f8a4c : 0xe86f1c;
+              const hex = isMilo ? '#1f8a4c' : '#e86f1c';
+              const bx = -0.69 + i * 0.46;
+              box(g, 0.42, 0.3, 0.2, num, bx, y + 0.18, 0.09);
+              box(g, 0.42, 0.032, 0.05, num, bx, y + 0.345, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.38, 0.268),
+                getCoffeeMaltFrontMat(hex, isMilo ? 'milo' : 'ovaltine'),
+                bx,
+                y + 0.18,
+                0.193
+              );
+            }
+          } else if (l === 1) {
+            // แถว 3: อาหารแมว (5 ถุงใหญ่ ลายน้องแมวเหมียว + ปลาทู)
+            const catPal = [
+              { num: 0x7c3aed, hex: '#7c3aed' },
+              { num: 0x2b82d6, hex: '#2b82d6' },
+              { num: 0xec5f8a, hex: '#ec5f8a' },
+              { num: 0x2e9e6f, hex: '#2e9e6f' },
+              { num: 0xeb7b2d, hex: '#eb7b2d' },
+            ];
+            for (let i = 0; i < 5; i++) {
+              const p = catPal[i % catPal.length];
+              const bx = -0.74 + i * 0.37;
+              box(g, 0.32, 0.3, 0.19, p.num, bx, y + 0.18, 0.09);
+              box(g, 0.32, 0.032, 0.05, p.num, bx, y + 0.345, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.285, 0.268),
+                getHouseholdFrontMat(p.hex, 'catfood'),
+                bx,
+                y + 0.18,
+                0.188
+              );
+            }
+          } else {
+            // แถว 4 (ล่างสุด): น้ำยาถูพื้น (แกลลอนมีหูหิ้ว 4 ขวดด้านซ้าย) & น้ำยาล้างห้องน้ำ (ขวดคอเป็ดเอียง 4 ขวดด้านขวา)
+            const floorPal = [
+              { num: 0xf06292, hex: '#f06292' },
+              { num: 0x9c6ade, hex: '#9c6ade' },
+              { num: 0x34b88d, hex: '#34b88d' },
+              { num: 0x3b8eea, hex: '#3b8eea' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = floorPal[i];
+              const x = -0.82 + i * 0.245;
+              // แกลลอนน้ำยาถูพื้น + หูหิ้วด้านข้าง + ฝาตวง
+              box(g, 0.165, 0.245, 0.125, p.num, x, y + 0.153, 0.1);
+              box(g, 0.03, 0.13, 0.032, p.num, x + 0.092, y + 0.18, 0.1);
+              box(g, 0.05, 0.025, 0.032, p.num, x + 0.075, y + 0.24, 0.1);
+              box(g, 0.05, 0.025, 0.032, p.num, x + 0.075, y + 0.12, 0.1);
+              cyl(g, 0.036, 0.048, 0xffffff, x - 0.015, y + 0.298, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.142, 0.205),
+                getHouseholdFrontMat(p.hex, 'floor'),
+                x,
+                y + 0.153,
+                0.166
+              );
+            }
+            const toiletPal = [
+              { num: 0x6d28d9, hex: '#6d28d9', cap: 0xfacc15 },
+              { num: 0xdb2777, hex: '#db2777', cap: 0xffffff },
+              { num: 0x1d4ed8, hex: '#1d4ed8', cap: 0xfacc15 },
+              { num: 0x0d9488, hex: '#0d9488', cap: 0xffffff },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = toiletPal[i];
+              const x = 0.15 + i * 0.235;
+              // ขวดน้ำยาล้างห้องน้ำคอเป็ดเอียงอันเป็นเอกลักษณ์
+              box(g, 0.145, 0.215, 0.105, p.num, x, y + 0.138, 0.1);
+              const neck = cyl(g, 0.022, 0.095, p.num, x + 0.02, y + 0.28, 0.1, 0.034);
+              neck.rotation.z = -0.45;
+              const cap = cyl(g, 0.024, 0.042, p.cap, x + 0.045, y + 0.328, 0.1);
+              cap.rotation.z = -0.45;
+              mesh(
+                g,
+                new T.PlaneGeometry(0.122, 0.175),
+                getHouseholdFrontMat(p.hex, 'toilet'),
+                x,
+                y + 0.138,
+                0.156
+              );
+            }
+          }
+          continue;
+        }
+        if (/^(E[1-3]|D[4-6])$/.test(it.code)) {
+          // โซนขนมห่อทั้งหมด (E1-E3, D4-D6):
+          // ชั้น 1 (บนสุด l=3) ห่อใหญ่, ชั้น 2 (l=2) ห่อขนาดกลาง, ชั้น 3 (l=1) ขนาดห่อเล็ก, ชั้น 4 (ล่างสุด l=0) ขนาดเล็กซองยาว
+          const snackPal: Array<{
+            num: number;
+            hex: string;
+            acc: string;
+            kind: 'chips' | 'rings' | 'seaweed' | 'prawn' | 'wafer';
+          }> = [
+            { num: 0xf2c230, hex: '#f2c230', acc: '#d9383a', kind: 'chips' },
+            { num: 0x2ea861, hex: '#2ea861', acc: '#fde047', kind: 'seaweed' },
+            { num: 0xe5484d, hex: '#e5484d', acc: '#fff3b0', kind: 'prawn' },
+            { num: 0xf27c2c, hex: '#f27c2c', acc: '#fef08a', kind: 'rings' },
+            { num: 0x3b82f6, hex: '#3b82f6', acc: '#fde047', kind: 'chips' },
+            { num: 0xec5f94, hex: '#ec5f94', acc: '#fce7f3', kind: 'wafer' },
+            { num: 0x8b5cf6, hex: '#8b5cf6', acc: '#fde68a', kind: 'rings' },
+            { num: 0x16a34a, hex: '#16a34a', acc: '#ffffff', kind: 'chips' },
+          ];
+          const shelfSeed = ['D4', 'D5', 'D6', 'E1', 'E2', 'E3'].indexOf(it.code);
+
+          if (l === 3) {
+            // ชั้น 1: ห่อใหญ่ (5 ห่อใหญ่ทรงอวบ)
+            for (let i = 0; i < 5; i++) {
+              const p = snackPal[(i + shelfSeed * 2) % snackPal.length];
+              const bx = -0.74 + i * 0.37;
+              box(g, 0.33, 0.31, 0.19, p.num, bx, y + 0.185, 0.09);
+              box(g, 0.33, 0.028, 0.04, p.num, bx, y + 0.352, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.295, 0.278),
+                getSnackBagFrontMat(p.hex, p.acc, p.kind, false),
+                bx,
+                y + 0.185,
+                0.188
+              );
+            }
+          } else if (l === 2) {
+            // ชั้น 2: ห่อขนาดกลาง (7 ห่อขนาดกลาง)
+            for (let i = 0; i < 7; i++) {
+              const p = snackPal[(i + shelfSeed + 1) % snackPal.length];
+              const bx = -0.78 + i * 0.26;
+              box(g, 0.23, 0.255, 0.14, p.num, bx, y + 0.16, 0.1);
+              box(g, 0.23, 0.024, 0.032, p.num, bx, y + 0.298, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.205, 0.228),
+                getSnackBagFrontMat(p.hex, p.acc, p.kind, false),
+                bx,
+                y + 0.16,
+                0.173
+              );
+            }
+          } else if (l === 1) {
+            // ชั้น 3: ขนาดห่อเล็ก (9 ห่อเล็กกะทัดรัด)
+            for (let i = 0; i < 9; i++) {
+              const p = snackPal[(i + shelfSeed * 3 + 2) % snackPal.length];
+              const bx = -0.84 + i * 0.21;
+              box(g, 0.18, 0.2, 0.105, p.num, bx, y + 0.132, 0.11);
+              box(g, 0.18, 0.02, 0.026, p.num, bx, y + 0.24, 0.11);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.158, 0.176),
+                getSnackBagFrontMat(p.hex, p.acc, p.kind, false),
+                bx,
+                y + 0.132,
+                0.166
+              );
+            }
+          } else {
+            // ชั้น 4 (ล่างสุด): ขนาดเล็กซองยาว (10 ซองทรงผอมสูง)
+            for (let i = 0; i < 10; i++) {
+              const p = snackPal[(i + shelfSeed * 2 + 3) % snackPal.length];
+              const bx = -0.855 + i * 0.19;
+              const longKind = i % 2 === 0 ? 'wafer' : p.kind;
+              box(g, 0.145, 0.295, 0.085, p.num, bx, y + 0.18, 0.11);
+              box(g, 0.145, 0.022, 0.024, p.num, bx, y + 0.338, 0.11);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.125, 0.268),
+                getSnackBagFrontMat(p.hex, p.acc, longKind, true),
+                bx,
+                y + 0.18,
+                0.156
+              );
+            }
+          }
+          continue;
+        }
+        if (it.code === 'C6') {
+          // C6: แถว 1 (l=3) ปลากระป๋อง, แถว 2 (l=2) คนอร์ รสดี, แถว 3 (l=1) ผงชูรส, แถว 4 (l=0) น้ำตาลทราย
+          if (l === 3) {
+            // แถว 1: ปลากระป๋องวางซ้อน 2 ชั้น เรียง 7 แถว
+            const fishCanPal = [
+              { num: 0xd92626, hex: '#d92626' },
+              { num: 0xe6482e, hex: '#e6482e' },
+              { num: 0xb91c1c, hex: '#b91c1c' },
+            ];
+            for (let i = 0; i < 7; i++) {
+              const p = fishCanPal[i % fishCanPal.length];
+              const x = -0.78 + i * 0.26;
+              for (let s = 0; s < 2; s++) {
+                const cy = y + 0.098 + s * 0.14;
+                cyl(g, 0.088, 0.132, p.num, x, cy, 0.1);
+                cyl(g, 0.09, 0.012, 0xd8e0e6, x, cy + 0.068, 0.1);
+                box(g, 0.036, 0.008, 0.018, 0x94a3b8, x, cy + 0.075, 0.1);
+                mesh(
+                  g,
+                  new T.CylinderGeometry(
+                    0.09,
+                    0.09,
+                    0.115,
+                    14,
+                    1,
+                    true,
+                    -Math.PI * 0.45,
+                    Math.PI * 0.9
+                  ),
+                  getPantryFrontMat(p.hex, 'cannedFish'),
+                  x,
+                  cy,
+                  0.1
+                );
+              }
+            }
+          } else if (l === 2) {
+            // แถว 2 ครึ่งซ้าย: กล่องคนอร์ซุปก้อน (วางซ้อน 2 ชั้น 4 แถว)
+            for (let i = 0; i < 4; i++) {
+              const bx = -0.82 + i * 0.24;
+              for (let s = 0; s < 2; s++) {
+                const by = y + 0.095 + s * 0.13;
+                box(g, 0.2, 0.118, 0.095, 0x228b3c, bx, by, 0.1);
+                mesh(
+                  g,
+                  new T.PlaneGeometry(0.18, 0.104),
+                  getPantryFrontMat('#228b3c', 'knorr'),
+                  bx,
+                  by,
+                  0.15
+                );
+              }
+            }
+            // แถว 2 ครึ่งขวา: ซองรสดี 4 ซองตั้ง (หมูแดง, ไก่ส้ม, ต้มยำ)
+            const rosPal = [
+              { num: 0xdc2626, hex: '#dc2626' },
+              { num: 0xe11d48, hex: '#e11d48' },
+              { num: 0xea580c, hex: '#ea580c' },
+              { num: 0xdc2626, hex: '#dc2626' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = rosPal[i];
+              const bx = 0.14 + i * 0.235;
+              box(g, 0.205, 0.255, 0.095, p.num, bx, y + 0.16, 0.1);
+              box(g, 0.205, 0.022, 0.028, p.num, bx, y + 0.298, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.182, 0.228),
+                getPantryFrontMat(p.hex, 'rosdee'),
+                bx,
+                y + 0.16,
+                0.15
+              );
+            }
+          } else if (l === 1) {
+            // แถว 3: ผงชูรส (ถุงแดง-ขาว อายิโนะโมะโต๊ะ เรียง 7 ถุง)
+            for (let i = 0; i < 7; i++) {
+              const bx = -0.78 + i * 0.26;
+              box(g, 0.23, 0.255, 0.125, 0xffffff, bx, y + 0.16, 0.1);
+              box(g, 0.23, 0.03, 0.035, 0xd92626, bx, y + 0.3, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.205, 0.23),
+                getPantryFrontMat('#d92626', 'msg'),
+                bx,
+                y + 0.16,
+                0.165
+              );
+            }
+          } else {
+            // แถว 4 (ล่างสุด): น้ำตาลทรายถุง 1 กก. (สลับน้ำตาลทรายขาว & น้ำตาลทรายแดง 6 ถุง)
+            for (let i = 0; i < 6; i++) {
+              const isBrown = i >= 3;
+              const num = isBrown ? 0xd49a5a : 0xe8f4fc;
+              const hex = isBrown ? '#c88d55' : '#2563eb';
+              const bx = -0.77 + i * 0.308;
+              box(g, 0.27, 0.28, 0.17, num, bx, y + 0.175, 0.09);
+              box(g, 0.27, 0.025, 0.04, isBrown ? 0x92400e : 0x2563eb, bx, y + 0.326, 0.09);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.242, 0.25),
+                getPantryFrontMat(hex, 'sugar'),
+                bx,
+                y + 0.175,
+                0.178
+              );
+            }
+          }
+          continue;
+        }
+        if (it.code === 'C5') {
+          // C5: แถว 1 (l=3) น้ำจิ้มสุกี้, แถว 2 (l=2) เครื่องปรุงซอสขวดเล็ก, แถว 3 (l=1) ซอสขวดใหญ่, แถว 4 (l=0) ซอสขวดใหญ่ น้ำปลา ปลาร้า
+          if (l === 3) {
+            // แถว 1: น้ำจิ้มสุกี้ (ขวดแก้วซอสสีส้มแดง 8 ขวด)
+            const sukiPal = [
+              { cap: 0xdc2626, hex: '#dc2626' },
+              { cap: 0xfacc15, hex: '#ea580c' },
+              { cap: 0x16a34a, hex: '#b91c1c' },
+              { cap: 0xdc2626, hex: '#dc2626' },
+            ];
+            for (let i = 0; i < 8; i++) {
+              const p = sukiPal[i % sukiPal.length];
+              const x = -0.84 + i * 0.24;
+              cyl(g, 0.068, 0.185, 0xc83226, x, y + 0.123, 0.1);
+              cyl(g, 0.025, 0.08, 0xc83226, x, y + 0.255, 0.1, 0.062);
+              cyl(g, 0.028, 0.032, p.cap, x, y + 0.31, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.071,
+                  0.071,
+                  0.135,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.44,
+                  Math.PI * 0.88
+                ),
+                getSauceFrontMat(p.hex, 'suki'),
+                x,
+                y + 0.123,
+                0.1
+              );
+            }
+          } else if (l === 2) {
+            // แถว 2: เครื่องปรุงซอสขวดเล็ก (9 ขวดเล็กหลากฝา: ฝาเขียว ฝาเหลือง ฝาแดง ซอสหอย ซอสพริก)
+            const smSaucePal = [
+              { body: 0x3b1f14, cap: 0x16a34a, hex: '#16a34a' },
+              { body: 0x4a2511, cap: 0xeab308, hex: '#eab308' },
+              { body: 0xd92626, cap: 0xdc2626, hex: '#dc2626' },
+              { body: 0x2c160d, cap: 0x78350f, hex: '#92400e' },
+              { body: 0xea580c, cap: 0xfacc15, hex: '#ea580c' },
+            ];
+            for (let i = 0; i < 9; i++) {
+              const p = smSaucePal[i % smSaucePal.length];
+              const x = -0.84 + i * 0.21;
+              cyl(g, 0.056, 0.14, p.body, x, y + 0.1, 0.11);
+              cyl(g, 0.021, 0.06, p.body, x, y + 0.198, 0.11, 0.05);
+              cyl(g, 0.024, 0.028, p.cap, x, y + 0.24, 0.11);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.059,
+                  0.059,
+                  0.105,
+                  12,
+                  1,
+                  true,
+                  -Math.PI * 0.44,
+                  Math.PI * 0.88
+                ),
+                getSauceFrontMat(p.hex, 'sauce'),
+                x,
+                y + 0.1,
+                0.11
+              );
+            }
+          } else if (l === 1) {
+            // แถว 3: เครื่องปรุงซอสขวดใหญ่ (8 ขวดใหญ่สูงเด่น)
+            const lgSaucePal = [
+              { body: 0x3b1f14, cap: 0x16a34a, hex: '#16a34a' },
+              { body: 0x4a2511, cap: 0xeab308, hex: '#eab308' },
+              { body: 0x2c160d, cap: 0xb91c1c, hex: '#92400e' },
+              { body: 0xd92626, cap: 0xdc2626, hex: '#dc2626' },
+            ];
+            for (let i = 0; i < 8; i++) {
+              const p = lgSaucePal[i % lgSaucePal.length];
+              const x = -0.84 + i * 0.24;
+              cyl(g, 0.074, 0.195, p.body, x, y + 0.128, 0.1);
+              cyl(g, 0.026, 0.082, p.body, x, y + 0.264, 0.1, 0.068);
+              cyl(g, 0.03, 0.034, p.cap, x, y + 0.32, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(
+                  0.077,
+                  0.077,
+                  0.145,
+                  14,
+                  1,
+                  true,
+                  -Math.PI * 0.44,
+                  Math.PI * 0.88
+                ),
+                getSauceFrontMat(p.hex, 'sauce'),
+                x,
+                y + 0.128,
+                0.1
+              );
+            }
+          } else {
+            // แถว 4 (ล่างสุด): ซอสขวดใหญ่ (ซ้าย 2), น้ำปลา (กลาง 3), น้ำปลาร้าปรุงสุก (ขวา 3)
+            for (let i = 0; i < 8; i++) {
+              const x = -0.84 + i * 0.24;
+              if (i < 2) {
+                // ซอสปรุงรสขวดใหญ่
+                cyl(g, 0.074, 0.195, 0x3b1f14, x, y + 0.128, 0.1);
+                cyl(g, 0.026, 0.082, 0x3b1f14, x, y + 0.264, 0.1, 0.068);
+                cyl(g, 0.03, 0.034, 0x16a34a, x, y + 0.32, 0.1);
+                mesh(
+                  g,
+                  new T.CylinderGeometry(0.077, 0.077, 0.145, 14, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
+                  getSauceFrontMat('#16a34a', 'sauce'),
+                  x,
+                  y + 0.128,
+                  0.1
+                );
+              } else if (i < 5) {
+                // น้ำปลาขวดใหญ่ (สีอำพัน + ฝาฟ้า/แดง/เขียว + ฉลากปลากระโดด)
+                const fishCaps = [0x0284c7, 0xdc2626, 0x16a34a];
+                const fishHex = ['#0284c7', '#dc2626', '#16a34a'][i - 2];
+                cyl(g, 0.072, 0.2, 0x9a4a16, x, y + 0.13, 0.1);
+                cyl(g, 0.025, 0.082, 0x9a4a16, x, y + 0.268, 0.1, 0.066);
+                cyl(g, 0.029, 0.034, fishCaps[i - 2], x, y + 0.324, 0.1);
+                mesh(
+                  g,
+                  new T.CylinderGeometry(0.075, 0.075, 0.15, 14, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
+                  getSauceFrontMat(fishHex, 'fishSauce'),
+                  x,
+                  y + 0.13,
+                  0.1
+                );
+              } else {
+                // น้ำปลาร้าปรุงสุก (ขวดน้ำตาลเข้ม + ฝาเหลือง/แดง/ส้ม + ฉลากพริกมะนาวแซ่บๆ)
+                const plaraCaps = [0xfacc15, 0xdc2626, 0xf97316];
+                const plaraHex = ['#dc2626', '#b91c1c', '#ea580c'][i - 5];
+                cyl(g, 0.074, 0.195, 0x5c341d, x, y + 0.128, 0.1);
+                cyl(g, 0.026, 0.08, 0x5c341d, x, y + 0.264, 0.1, 0.068);
+                cyl(g, 0.032, 0.035, plaraCaps[i - 5], x, y + 0.32, 0.1);
+                mesh(
+                  g,
+                  new T.CylinderGeometry(0.077, 0.077, 0.145, 14, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
+                  getSauceFrontMat(plaraHex, 'plara'),
+                  x,
+                  y + 0.128,
+                  0.1
+                );
+              }
+            }
+          }
+          continue;
+        }
+        if (it.code === 'C4') {
+          // C4: แถว 1 (l=3) น้ำมันพืชขวดเล็กขวดใหญ่, แถว 2 (l=2) กะทิกล่องเล็กกล่องใหญ่, แถว 3 (l=1) แป้งทำขนม, แถว 4 (l=0) ถั่วลิสง น้ำตาลกรวด น้ำซุปก๋วยเตี๋ยวสำเร็จรูป
+          if (l === 3) {
+            // แถว 1: น้ำมันพืชขวดเล็ก (4 ขวดซ้าย) & น้ำมันพืชขวดใหญ่ 1 ลิตร (4 ขวดขวา)
+            const oilCaps = [
+              { cap: 0x16a34a, hex: '#16a34a' },
+              { cap: 0xdc2626, hex: '#dc2626' },
+              { cap: 0x7c3aed, hex: '#7c3aed' },
+              { cap: 0x2563eb, hex: '#2563eb' },
+            ];
+            for (let i = 0; i < 4; i++) {
+              const p = oilCaps[i];
+              const x = -0.84 + i * 0.22;
+              // น้ำมันพืชขวดเล็ก
+              cyl(g, 0.06, 0.16, 0xf6c938, x, y + 0.11, 0.1);
+              cyl(g, 0.024, 0.052, 0xf6c938, x, y + 0.215, 0.1, 0.054);
+              cyl(g, 0.028, 0.028, p.cap, x, y + 0.252, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(0.063, 0.063, 0.115, 14, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
+                getCookingFrontMat(p.hex, 'oil'),
+                x,
+                y + 0.11,
+                0.1
+              );
+            }
+            for (let i = 0; i < 4; i++) {
+              const p = oilCaps[i];
+              const x = 0.08 + i * 0.255;
+              // น้ำมันพืชขวดใหญ่ 1 ลิตร
+              cyl(g, 0.082, 0.225, 0xf7cf3c, x, y + 0.143, 0.1);
+              cyl(g, 0.03, 0.062, 0xf7cf3c, x, y + 0.285, 0.1, 0.075);
+              cyl(g, 0.034, 0.032, p.cap, x, y + 0.33, 0.1);
+              mesh(
+                g,
+                new T.CylinderGeometry(0.085, 0.085, 0.16, 14, 1, true, -Math.PI * 0.44, Math.PI * 0.88),
+                getCookingFrontMat(p.hex, 'oil'),
+                x,
+                y + 0.143,
+                0.1
+              );
+            }
+          } else if (l === 2) {
+            // แถว 2: กะทิกล่องเล็ก 250ml (ซ้าย 5 กล่อง) & กะทิกล่องใหญ่ 1000ml (ขวา 3 กล่อง)
+            const cocoHex = ['#16a34a', '#2563eb', '#dc2626'];
+            for (let i = 0; i < 5; i++) {
+              const hex = cocoHex[i % cocoHex.length];
+              const bx = -0.84 + i * 0.195;
+              box(g, 0.145, 0.175, 0.1, 0xffffff, bx, y + 0.118, 0.1);
+              cyl(g, 0.018, 0.02, 0xffffff, bx + 0.03, y + 0.215, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.128, 0.155),
+                getCookingFrontMat(hex, 'coconut'),
+                bx,
+                y + 0.118,
+                0.153
+              );
+            }
+            for (let i = 0; i < 3; i++) {
+              const hex = cocoHex[i % cocoHex.length];
+              const bx = 0.24 + i * 0.285;
+              box(g, 0.225, 0.295, 0.145, 0xffffff, bx, y + 0.178, 0.095);
+              cyl(g, 0.024, 0.026, 0xffffff, bx + 0.045, y + 0.338, 0.095);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.2, 0.265),
+                getCookingFrontMat(hex, 'coconut'),
+                bx,
+                y + 0.178,
+                0.171
+              );
+            }
+          } else if (l === 1) {
+            // แถว 3: แป้งทำขนม (6 ถุงแป้งสาลี/แป้งเค้ก/แป้งทอดกรอบ)
+            const flourPal = ['#dc2626', '#2563eb', '#16a34a', '#ea580c', '#db2777', '#0284c7'];
+            for (let i = 0; i < 6; i++) {
+              const hex = flourPal[i % flourPal.length];
+              const bx = -0.77 + i * 0.308;
+              box(g, 0.265, 0.28, 0.155, 0xfffbf2, bx, y + 0.172, 0.095);
+              box(g, 0.265, 0.026, 0.04, 0xfffbf2, bx, y + 0.324, 0.095);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.238, 0.25),
+                getCookingFrontMat(hex, 'flour'),
+                bx,
+                y + 0.172,
+                0.176
+              );
+            }
+          } else {
+            // แถว 4 (ล่างสุด): ถั่วลิสง (ซ้าย 3 ถุง), น้ำตาลกรวด (กลาง 2 ถุง), น้ำซุปก๋วยเตี๋ยวสำเร็จรูป (ขวา 3 ชิ้น)
+            for (let i = 0; i < 3; i++) {
+              const bx = -0.82 + i * 0.245;
+              box(g, 0.215, 0.25, 0.135, 0xfef3c7, bx, y + 0.158, 0.1);
+              box(g, 0.215, 0.022, 0.032, 0xd97706, bx, y + 0.294, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.19, 0.224),
+                getCookingFrontMat('#d97706', 'peanut'),
+                bx,
+                y + 0.158,
+                0.17
+              );
+            }
+            for (let i = 0; i < 2; i++) {
+              const bx = -0.06 + i * 0.245;
+              box(g, 0.215, 0.25, 0.135, 0xe0f2fe, bx, y + 0.158, 0.1);
+              box(g, 0.215, 0.022, 0.032, 0x0284c7, bx, y + 0.294, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.19, 0.224),
+                getCookingFrontMat('#0284c7', 'rockSugar'),
+                bx,
+                y + 0.158,
+                0.17
+              );
+            }
+            const soupPal = [
+              { num: 0x9a3412, hex: '#9a3412' },
+              { num: 0xb45309, hex: '#b45309' },
+              { num: 0xb91c1c, hex: '#b91c1c' },
+            ];
+            for (let i = 0; i < 3; i++) {
+              const p = soupPal[i];
+              const bx = 0.42 + i * 0.235;
+              box(g, 0.195, 0.265, 0.115, p.num, bx, y + 0.165, 0.1);
+              cyl(g, 0.022, 0.032, 0xfacc15, bx + 0.055, y + 0.312, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.174, 0.238),
+                getCookingFrontMat(p.hex, 'soupBase'),
+                bx,
+                y + 0.165,
+                0.16
+              );
+            }
+          }
+          continue;
+        }
+        if (/^D[1-3]$/.test(it.code)) {
+          // D1, D2, D3: แถว 1 (l=3) เส้นหมี่แห้ง, แถว 2 (l=2) วุ้นเส้นแห้ง, แถว 3-4 (l=1,0) มาม่าแบบลัง
+          const dSeed = ['D1', 'D2', 'D3'].indexOf(it.code);
+          if (l === 3) {
+            // แถว 1: เส้นหมี่แห้ง (6 ห่อใสเห็นแพเส้นหมี่ขาวเรียงละเอียด)
+            const meePal = ['#dc2626', '#ea580c', '#2563eb', '#16a34a', '#d97706', '#dc2626'];
+            for (let i = 0; i < 6; i++) {
+              const hex = meePal[(i + dSeed) % meePal.length];
+              const bx = -0.77 + i * 0.308;
+              box(g, 0.265, 0.265, 0.14, 0xf8fafc, bx, y + 0.165, 0.095);
+              box(g, 0.265, 0.024, 0.036, 0xf1f5f9, bx, y + 0.308, 0.095);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.24, 0.24),
+                getDryNoodleFrontMat(hex, 'senmee'),
+                bx,
+                y + 0.165,
+                0.168
+              );
+            }
+          } else if (l === 2) {
+            // แถว 2: วุ้นเส้นแห้ง (7 ห่อใสเห็นมัดวุ้นเส้นขดขาวเงิน ป้ายเขียว/แดง/ฟ้า)
+            const wunPal = ['#16a34a', '#15803d', '#dc2626', '#0284c7', '#16a34a', '#ea580c', '#2563eb'];
+            for (let i = 0; i < 7; i++) {
+              const hex = wunPal[(i + dSeed * 2) % wunPal.length];
+              const bx = -0.78 + i * 0.26;
+              box(g, 0.225, 0.275, 0.13, 0xf4f8fb, bx, y + 0.17, 0.1);
+              box(g, 0.225, 0.024, 0.034, 0xe2e8f0, bx, y + 0.318, 0.1);
+              mesh(
+                g,
+                new T.PlaneGeometry(0.205, 0.248),
+                getDryNoodleFrontMat(hex, 'wunsen'),
+                bx,
+                y + 0.17,
+                0.168
+              );
+            }
+          } else {
+            // แถว 3 (ลังกลาง x15) และ แถว 4 ล่างสุด (ลังใหญ่ x30): มาม่าแบบลังกระดาษลูกฟูกสีน้ำตาล
+            const cartonPal = [
+              { hex: '#e85d26', count: l === 0 ? 'x30' : 'x15' },
+              { hex: '#f2b929', count: l === 0 ? 'x30' : 'x15' },
+              { hex: '#c92a2a', count: l === 0 ? 'x30' : 'x15' },
+              { hex: '#e65c8a', count: l === 0 ? 'x30' : 'x15' },
+              { hex: '#38a169', count: l === 0 ? 'x30' : 'x15' },
+            ];
+            const cw = l === 0 ? 0.58 : 0.55;
+            const ch = l === 0 ? 0.31 : 0.275;
+            const cd = l === 0 ? 0.38 : 0.34;
+            for (let i = 0; i < 3; i++) {
+              const p = cartonPal[(i + dSeed + (l === 0 ? 0 : 2)) % cartonPal.length];
+              const bx = -0.62 + i * 0.62;
+              const cy = y + 0.03 + ch / 2;
+              // ตัวลังกระดาษสีน้ำตาลคราฟท์ + เทปใสคาดกลางด้านบน
+              box(g, cw, ch, cd, 0xd3a572, bx, cy, 0.06);
+              box(g, cw * 0.96, 0.008, 0.055, 0xead4b4, bx, y + 0.03 + ch + 0.004, 0.06);
+              mesh(
+                g,
+                new T.PlaneGeometry(cw * 0.94, ch * 0.9),
+                getNoodleCartonFrontMat(p.hex, p.count),
+                bx,
+                cy,
+                0.06 + cd / 2 + 0.004
+              );
+            }
+          }
+          continue;
+        }
+        for (let i = 0; i < 8; i++) {
+          const c = PAS[(i + l * 2) % 6];
+          const x = -0.84 + i * 0.24;
+          if (/^[MNPQ]\d/.test(it.code)) {
+            const k = (i + l * 3) % 4;
+            if (k === 0) {
+              cyl(g, 0.1, 0.1, c, x, y + 0.08, 0.12, 0.06);
+              cyl(g, 0.1, 0.1, c, x, y + 0.19, 0.12, 0.06);
+            } else if (k === 1) {
+              ball(g, 0.1, c, x, y + 0.13, 0.12);
+            } else if (k === 2) {
+              box(g, 0.2, 0.16, 0.24, c, x, y + 0.11, 0.1);
+              box(g, 0.22, 0.04, 0.26, 0xffffff, x, y + 0.21, 0.1);
+            } else {
+              cyl(g, 0.07, 0.28, c, x, y + 0.17, 0.12);
+              cyl(g, 0.03, 0.06, 0xffffff, x, y + 0.34, 0.12);
+            }
+          } else if (/^(H\d|G3)$/.test(it.code)) {
+            const k = (i + l) % 4;
+            if (k === 0) {
+              for (let j = 0; j < 3; j++) {
+                box(g, 0.05, 0.27, 0.22, PAS[(i + j + l) % 6], x - 0.06 + j * 0.06, y + 0.17, 0.1);
+              }
+            } else if (k === 1) {
+              cyl(g, 0.08, 0.12, c, x, y + 0.09, 0.12);
+              for (let j = -1; j < 2; j++) {
+                cyl(g, 0.015, 0.2, [0xffd21f, 0xe0262f, 0x2f6fd0][j + 1], x + j * 0.04, y + 0.23, 0.12).rotation.z =
+                  -j * 0.18;
+                ball(g, 0.018, 0xf2c9a0, x + j * 0.058, y + 0.33, 0.12);
+              }
+            } else if (k === 2) {
+              for (let j = 0; j < 4; j++) {
+                box(g, 0.2, 0.045, 0.24, PAS[(i + j) % 6], x, y + 0.06 + j * 0.052, 0.1);
+                box(g, 0.03, 0.047, 0.242, 0xffffff, x - 0.07, y + 0.06 + j * 0.052, 0.1);
+              }
+            } else {
+              box(g, 0.05, 0.3, 0.02, 0xffd86b, x - 0.05, y + 0.18, 0.16).rotation.z = 0.25;
+              cyl(g, 0.05, 0.15, 0xffffff, x + 0.04, y + 0.11, 0.1);
+              cyl(g, 0.025, 0.06, 0xe0262f, x + 0.04, y + 0.21, 0.1);
+            }
+          } else if (it.code === 'G4') {
+            // ถุงเท้านักเรียน (ขาวพื้นเทา, ขาวล้วน, น้ำตาลลูกเสือ, ดำ/กรมท่า)
+            const sockColor = l === 0 ? 0x8b5a3c : l === 1 ? 0x3b424c : 0xffffff;
+            const soleColor = l === 0 ? 0x6f452d : l === 1 ? 0x2a2f36 : i % 2 ? 0x737a82 : 0xf2f2f0;
+            const bandColor = [0x2f6fd0, 0xd96b43, 0x5fb894, 0xe0262f][(i + l) % 4];
+            // คู่ถุงเท้าพับทรงตัว L พร้อมแถบกระดาษคาดและป้ายแขวน
+            box(g, 0.15, 0.22, 0.08, sockColor, x, y + 0.16, 0.07);
+            box(g, 0.15, 0.065, 0.17, soleColor, x, y + 0.065, 0.12);
+            box(g, 0.16, 0.055, 0.095, bandColor, x, y + 0.19, 0.07);
+            box(g, 0.11, 0.05, 0.02, 0xfaf6f0, x, y + 0.29, 0.07);
+          } else if (String(it.code).startsWith('MK')) {
+            box(g, 0.17, 0.24, 0.2, i % 2 ? 0xffffff : 0xbfdcf7, x, y + 0.15, 0.1);
+            box(g, 0.17, 0.06, 0.2, 0x4a7fd0, x, y + 0.3, 0.1);
+          } else if (((l + i) >> 1) % 2) {
+            cyl(g, 0.08, 0.26, c, x, y + 0.16, 0.1);
+            cyl(g, 0.035, 0.07, 0xffffff, x, y + 0.32, 0.1);
+          } else {
+            box(g, 0.18, 0.22, 0.22, c, x, y + 0.14, 0.1);
+          }
+        }
+      }
+    },
+    fridge(g) {
+      box(g, 1.4, 2, 0.1, MI, 0, 1, -0.35);
+      for (const x of [-0.7, 0.7]) box(g, 0.1, 2, 0.8, MI, x, 1, 0);
+      for (const y of [0.08, 2]) box(g, 1.5, 0.16, 0.8, MI, 0, y, 0);
+      box(g, 1.3, 1.8, 0.02, mat(0xe8f8ff, { emissive: 0x9fd8ff, emissiveIntensity: 0.5 }), 0, 1.05, -0.28);
+      for (let l = 0; l < 4; l++) {
+        box(g, 1.3, 0.03, 0.6, 0xffffff, 0, 0.22 + l * 0.44, 0);
+        for (let i = 0; i < 6; i++) {
+          cyl(g, 0.075, 0.28, PAS[(i + l) % 6], -0.53 + i * 0.21, 0.38 + l * 0.44, 0.1);
+        }
+      }
+      box(g, 1.3, 1.8, 0.02, glass, 0, 1.05, 0.38);
+    },
+    counter(g) {
+      for (const [w, d, x, z] of [
+        [2.4, 0.7, 0, 0],
+        [0.7, 1, -0.85, -0.8],
+      ]) {
+        box(g, w, 0.85, d, OAK, x, 0.43, z);
+        box(g, w + 0.1, 0.08, d + 0.1, CR, x, 0.9, z);
+      }
+      for (let i = 0; i < 12; i++) box(g, 0.08, 0.7, 0.05, OR, -1.05 + i * 0.19, 0.43, 0.37);
+      box(g, 0.45, 0.3, 0.06, DK, 0.4, 1.2, 0);
+      box(g, 0.06, 0.15, 0.06, DK, 0.4, 1, 0);
+      box(g, 0.14, 0.1, 0.2, DK, -0.05, 1, 0.1);
+      box(g, 0.22, 0.28, 0.03, 0xffffff, -0.4, 1.08, 0.15);
+      box(g, 0.12, 0.12, 0.01, DK, -0.4, 1.1, 0.17);
+      box(g, 0.24, 0.14, 0.18, 0xa9c8f5, 0.9, 1, 0.05);
+      box(g, 0.4, 0.18, 0.3, OR, -0.85, 1.02, -0.9);
+      cyl(g, 0.1, 0.16, OR, -0.85, 1.02, 0);
+      ball(g, 0.15, MI, -0.85, 1.22, 0);
+    },
+    candy(g) {
+      for (let l = 0; l < 2; l++) {
+        box(g, 1.6, 0.05, 0.4, OAK, 0, 0.2 + l * 0.3, -l * 0.08);
+        for (let i = 0; i < 7; i++) {
+          cyl(
+            g,
+            0.09,
+            0.17,
+            [0xf6a5b8, 0xffd86b, 0x8fd6c0, 0xf4a261][(i + l) % 4],
+            -0.66 + i * 0.22,
+            0.32 + l * 0.3,
+            -l * 0.08
+          );
+        }
+      }
+      for (const x of [-0.82, 0.82]) box(g, 0.05, 0.65, 0.4, DK, x, 0.33, 0);
+    },
+    liquor(g) {
+      box(g, 1.4, 2.1, 0.08, DK, 0, 1.05, -0.22);
+      for (const x of [-0.7, 0.7]) box(g, 0.08, 2.1, 0.5, DK, x, 1.05, 0);
+      box(g, 1.3, 0.04, 0.04, bulb, 0, 2, -0.15);
+      for (let l = 0; l < 4; l++) {
+        box(g, 1.4, 0.05, 0.5, DK, 0, 0.2 + l * 0.5, 0);
+        for (let i = 0; i < 6; i++) {
+          const c = [0x4c8c5a, 0x7a4a2a, 0xd69a3a, 0xcfe8ee][(i + l) % 4];
+          const h = i % 2 ? 0.22 : 0.3;
+          const x = -0.53 + i * 0.21;
+          const y = 0.22 + l * 0.5;
+          cyl(g, 0.07, h, c, x, y + h / 2, 0);
+          cyl(g, 0.025, 0.1, c, x, y + h + 0.05, 0);
+        }
+      }
+    },
+    chest(g, it) {
+      box(g, 1.6, 0.75, 0.85, 0xffffff, 0, 0.4, 0);
+      box(g, 1.66, 0.1, 0.9, MI, 0, 0.82, 0);
+      for (let i = 0; i < 10; i++) {
+        const x = -0.58 + (i % 5) * 0.29;
+        const z = i < 5 ? -0.2 : 0.18;
+        if (String(it.name).includes('ไอศ')) {
+          box(g, 0.13, 0.09, 0.26, [0xf6a5b8, 0x8b5a3c, 0xfff1c9, 0x8fd6c0, 0xc7b0ea][i % 5], x, 0.91, z);
+          box(g, 0.04, 0.05, 0.12, OAK, x, 0.91, z + 0.17);
+        } else if (i % 3 === 0) {
+          box(g, 0.24, 0.1, 0.28, 0xd9534f, x, 0.9, z);
+          box(g, 0.18, 0.02, 0.06, 0xffffff, x, 0.96, z);
+        } else if (i % 3 === 1) {
+          ball(g, 0.11, 0x57a84a, x, 0.91, z);
+        } else {
+          box(g, 0.24, 0.1, 0.28, 0xa9c8f5, x, 0.9, z);
+          ball(g, 0.07, 0xf4845f, x, 0.96, z).scale.set(1.5, 0.6, 1);
+        }
+      }
+      if (String(it.name).includes('ไอศ')) {
+        cyl(g, 0.16, 0.45, 0xd9a05b, 0, 1.3, -0.35, 0.02);
+        ball(g, 0.18, 0xf6a5b8, 0, 1.6, -0.35);
+        ball(g, 0.14, 0xfff1c9, 0, 1.83, -0.35);
+      }
+      box(g, 1.5, 0.03, 0.78, glass, 0, 1.02, 0);
+      box(g, 1, 0.1, 0.02, OR, 0, 0.45, 0.44);
+    },
+    plant(g) {
+      cyl(g, 0.28, 0.45, OR, 0, 0.23, 0, 0.2);
+      cyl(g, 0.03, 0.5, DK, 0, 0.65, 0);
+      for (let i = 0; i < 9; i++) {
+        ball(g, 0.2, i % 2 ? MI : 0x3f9672, Math.sin(i * 2.4) * 0.25, 0.75 + i * 0.07, Math.cos(i * 2.4) * 0.25).scale.y =
+          0.55;
+      }
+    },
+    baskets(g) {
+      for (let i = 0; i < 5; i++) box(g, 0.55, 0.16, 0.4, i % 2 ? MI : OR, 0, 0.1 + i * 0.14, 0);
+      box(g, 0.4, 0.04, 0.04, DK, 0, 0.85, 0);
+    },
+    futureboard(g, it) {
+      // โครงชั้นวางฟิวเจอร์บอร์ดแบบช่องเสียบแนวตั้ง
+      box(g, 1.32, 0.14, 0.64, OAK, 0, 0.07, 0);
+      for (const x of [-0.63, 0.63]) box(g, 0.06, 1.56, 0.6, OAK, x, 0.84, 0);
+      box(g, 1.28, 1.48, 0.05, 0xcfa982, 0, 0.82, -0.28);
+      for (const y of [0.46, 1.04]) {
+        box(g, 1.32, 0.055, 0.04, it.color || MI, 0, y, 0.28);
+      }
+      // แผ่นฟิวเจอร์บอร์ดหลากสีเรียงในช่อง
+      const boardColors = [
+        0xffffff,
+        0xffd84d,
+        0xf692b0,
+        0x5db7f5,
+        0x5fb894,
+        0xf48c42,
+        0xe5484d,
+        0xa88be0,
+        0x333840,
+      ];
+      for (let i = 0; i < boardColors.length; i++) {
+        const bx = -0.52 + i * 0.13;
+        const sheet = box(g, 0.045, 1.42, 0.46, boardColors[i], bx, 0.85, -0.02);
+        sheet.rotation.x = -0.06;
+        if (i > 0 && i % 3 === 0) {
+          box(g, 0.025, 1.12, 0.52, OAK, bx - 0.065, 0.66, 0);
+        }
+      }
+    },
+  };
+
+  const F = (
+    type: keyof typeof NAMES,
+    x: number,
+    z: number,
+    rot = 0,
+    code = '',
+    name = '',
+    color = '#5FB894'
+  ): ShopItem => ({
+    id: Math.random().toString(36).slice(2),
+    type,
+    x,
+    z,
+    rot,
+    sx: 1,
+    sz: 1,
+    code,
+    name,
+    color,
+  });
+
+  const layout = (): ShopItem[] => {
+    const H = Math.PI / 2;
+    const a: ShopItem[] = [];
+    const put = (
+      t: keyof typeof NAMES,
+      x: number,
+      z: number,
+      rot: number,
+      sx: number,
+      c: string,
+      n: string
+    ) => {
+      const o = F(t, x, z, rot, c, n, '#D8B899');
+      o.sx = sx;
+      a.push(o);
+    };
+    const row = (
+      c: string,
+      n: number,
+      x: number,
+      z: number,
+      dx: number,
+      dz: number,
+      rot: number,
+      sx: number,
+      name: string,
+      k = 1
+    ) => {
+      for (let i = 0; i < n; i++) put('shelf', x + dx * i, z + dz * i, rot, sx, c + (i + k), name);
+    };
+    row('A', 3, -10.55, -3.2, 0, 2.7, H, 1.2, 'ฝั่งซ้าย');
+    row('B', 2, -9.7, -6.6, 2, 0, 0, 1, 'ผนังหลัง');
+    row('B', 4, -1.7, -6.6, 2, 0, 0, 1, 'ผนังหลัง', 5);
+    [-8.2, -5.7, -3.2, -0.7, 1.8].forEach((x, i) => {
+      const c = 'CDEFG'[i];
+      const n = i < 3 ? 3 : 2;
+      row(c, n, x - 0.31, -3.45, 0, 2.5, -H, 1.25, 'แถวกลาง');
+      row(c, n, x + 0.31, -3.45, 0, 2.5, H, 1.25, 'แถวกลาง', n + 1);
+    });
+    row('H', 2, 5.55, -3.3, 0, 2.8, -H, 1.4, 'ติดผนังกั้น');
+    put('futureboard', 5.52, -5.55, -H, 1, 'H3', 'ชั้นวางฟิวเจอร์บอร์ด');
+    row('M', 2, 7.4, -6.6, 2.2, 0, 0, 1.1, 'ห้อง 2 ผนังหลัง');
+    row('N', 3, 8.19, -3.45, 0, 2.5, -H, 1.25, 'ห้อง 2 แถวกลาง');
+    row('N', 3, 8.81, -3.45, 0, 2.5, H, 1.25, 'ห้อง 2 แถวกลาง', 4);
+    row('Q', 3, 6.45, -3.45, 0, 2.5, H, 1.25, 'สินค้า 20 บาทขึ้นไป');
+    row('P', 3, 10.55, -3.45, 0, 2.5, -H, 1.25, 'ห้อง 2 ฝั่งขวา');
+    [1.35, 3.05, 4.75].forEach((x, i) => put('liquor', x, 4.68, 2 * H, 1.2, 'L' + (i + 1), 'เครื่องดื่มแอลกอฮอล์'));
+    [-9.95, -8.2, -6.45].forEach((x, i) => put('shelf', x, 4.65, 2 * H, 0.85, 'MK' + (i + 1), 'นม'));
+    put('counter', -0.8, 3, -H, 1, '', '');
+    put('candy', -1.45, 3, -H, 1, '', '');
+    put('plant', -10.4, 3.9, 0, 1, '', '');
+    put('fridge', -7, 5.6, 0, 1.4, 'K1', 'ตู้แช่เครื่องดื่ม');
+    for (let i = 0; i < 4; i++) put('chest', -1.9 + i * 1.9, 5.7, 0, 1.1, '', 'ตู้แช่ของสด');
+    return a;
+  };
+
+  interface ShopData {
+    v: number;
+    base: string;
+    items: ShopItem[];
+    products: ShopProduct[];
+  }
+
+  let data: ShopData = {
+    v: 6,
+    base: '',
+    items: layout(),
+    products: [
+      {
+        id: 'prod-ingon-soap',
+        name: 'สบู่ก้อนอิงอร (ทุกสูตร)',
+        size: '160 กรัม',
+        price: 35,
+        zone: 'A1',
+        shelf_level: 2,
+        barcode: '',
+        image_url: '',
+      },
+    ],
+  };
+
+  try {
+    const s = JSON.parse(localStorage.getItem('kookkik') || 'null');
+    if (s && s.items) data = s;
+  } catch {
+    // ignore
+  }
+  if (data.v === 4) {
+    data.items = data.items
+      .filter((i) => i.code !== 'B3' && i.code !== 'B4' && i.type !== 'liquor')
+      .concat(layout().filter((i) => i.type === 'liquor'));
+    data.v = 5;
+  }
+  if (data.v === 5) {
+    data.items.push(...layout().filter((i) => String(i.code).startsWith('MK')));
+    data.items.forEach((i) => {
+      if (i.type === 'plant' && i.z === 4.4) i.z = 3.9;
+    });
+    data.v = 6;
+  }
+  if (data.v !== 6) {
+    data.v = 6;
+    data.items = layout();
+  }
+  data.items.forEach((i) => {
+    if (/^A[1-3]$/.test(i.code) && i.name === 'ฝั่งซ้าย') i.name = 'น้ำอัดลม';
+  });
+  data.items.forEach((i) => {
+    if (/^H\d/.test(i.code) && i.name === 'ติดผนังกั้น') i.name = 'เครื่องเขียน';
+    if (/^C[1-3]$/.test(i.code) && i.name === 'แถวกลาง') {
+      i.name = 'เครื่องดื่มชูกำลัง น้ำหวาน เครื่องดื่มต่างๆ';
+    }
+    if (i.code === 'C4' && (i.name === 'แถวกลาง' || i.name === 'ปลากระป๋อง คนอร์ รสดี ผงชูรส น้ำตาลทราย')) {
+      i.name = 'น้ำมันพืช กะทิ แป้งทำขนม ถั่วลิสง น้ำตาลกรวด น้ำซุป';
+    }
+    if (i.code === 'C5' && i.name === 'แถวกลาง') i.name = 'น้ำจิ้มสุกี้ ซอสปรุงรส น้ำปลา ปลาร้า';
+    if (
+      i.code === 'C6' &&
+      (i.name === 'แถวกลาง' || i.name === 'น้ำมันพืช กะทิ แป้งทำขนม ถั่วลิสง น้ำตาลกรวด น้ำซุป')
+    ) {
+      i.name = 'ปลากระป๋อง คนอร์ รสดี ผงชูรส น้ำตาลทราย';
+    }
+    if (/^D[1-3]$/.test(i.code) && i.name === 'แถวกลาง') i.name = 'เส้นหมี่ วุ้นเส้นแห้ง มาม่าแบบลัง';
+    if (/^(E[1-3]|D[4-6])$/.test(i.code) && i.name === 'แถวกลาง') i.name = 'ขนมห่อ';
+    if (i.code === 'E4' && i.name === 'แถวกลาง') i.name = 'กาแฟห่อใหญ่ ไมโล โอวัลติน อาหารแมว น้ำยาทำความสะอาด';
+    if (i.code === 'E5' && i.name === 'แถวกลาง') i.name = 'นมผง ซีรีแล็ค กาแฟซอง ซันไลต์';
+    if (i.code === 'E6' && i.name === 'แถวกลาง') i.name = 'มาม่าคัพ โจ๊กคัพ มาม่าซอง กระดาษทิชชู่';
+    if (i.code === 'F1' && i.name === 'แถวกลาง') i.name = 'แปรงสีฟัน ยาสีฟัน ล้างหน้า ผ้าอนามัย';
+    if (i.code === 'F2' && i.name === 'แถวกลาง') i.name = 'โรลออน ครีมทาผิว ครีมอาบน้ำ สบู่ ผ้าอนามัย';
+    if (i.code === 'F3' && i.name === 'แถวกลาง') i.name = 'แพมเพิสเด็กและผู้ใหญ่';
+    if (i.code === 'F4' && i.name === 'แถวกลาง') i.name = 'แป้งเด็ก แป้งเย็น แป้งฝุ่น';
+    if (i.code === 'G1' && i.name === 'แถวกลาง') i.name = 'ครีมย้อมผม';
+    if (i.code === 'G2' && i.name === 'แถวกลาง') i.name = 'แชมพูและครีมนวด';
+    if (i.code === 'G3' && i.name === 'แถวกลาง') i.name = 'อุปกรณ์เครื่องเขียน';
+    if (i.code === 'G4' && i.name === 'แถวกลาง') i.name = 'ถุงเท้านักเรียน';
+    if ((i.code === 'B1' || i.code === 'B2') && i.name === 'ผนังหลัง') {
+      i.name = 'เครื่องใช้ไฟฟ้า (พัดลม หม้อหุงข้าว กระติกน้ำ หม้อไฟฟ้า)';
+    }
+    if (i.code === 'B5' && i.name === 'ผนังหลัง') i.name = 'ผงซักฟอก';
+    if (i.code === 'B6' && i.name === 'ผนังหลัง') i.name = 'น้ำยาปรับผ้านุ่ม';
+    if ((i.code === 'B7' || i.code === 'B8') && i.name === 'ผนังหลัง') {
+      i.name = 'ผ้านวม ผ้าเช็ดตัว และผ้าต่างๆ';
+    }
+  });
+  data.items.forEach((i) => {
+    if (/^[MNP]\d/.test(i.code) && String(i.name).startsWith('ห้อง 2')) i.name = 'สินค้า 20 บาทขึ้นไป';
+  });
+  if (!data.items.some((i) => i.type === 'chest' && String(i.name).includes('ไอศ'))) {
+    const f = data.items.filter((i) => i.type === 'chest').sort((a, b) => a.x - b.x)[0];
+    if (f) f.name = 'ตู้แช่ไอศกรีม';
+  }
+  if (!data.items.some((i) => /^Q\d/.test(i.code))) {
+    data.items.forEach((i) => {
+      if (/^N\d/.test(i.code) && (i.x === 7.89 || i.x === 8.51)) i.x += 0.3;
+    });
+    data.items.push(...layout().filter((i) => /^Q\d/.test(i.code)));
+  }
+  if (!data.items.some((i) => i.type === 'futureboard')) {
+    data.items.push(...layout().filter((i) => i.type === 'futureboard'));
+  }
+
+  data.products.forEach((p) => {
+    p.id = p.id || Math.random().toString(36).slice(2);
+  });
+
+  const save = () => {
+    putJson('kookkik', data);
+    opts.onProductsChanged?.();
+  };
+  save();
+
+  let steam: THREE.Object3D[] = [];
+  let groups: THREE.Group[] = [];
+  let sel: ShopItem | null = null;
+  let edit = false;
+  let fly: { p: THREE.Vector3; t: THREE.Vector3; it?: ShopItem } | null = null;
+
+  function place(g: THREE.Group) {
+    const i = g.userData.it as ShopItem;
+    g.position.set(i.x, 0, i.z);
+    g.rotation.y = i.rot;
+    g.scale.set(i.sx, 1, i.sz);
+  }
+
+  function draw() {
+    groups.forEach((g) => S.remove(g));
+    steam = [];
+    groups = data.items.map((it) => {
+      const g = new T.Group();
+      g.userData.it = it;
+      B[it.type](g, it);
+      place(g);
+      S.add(g);
+      return g;
+    });
+  }
+  draw();
+
+  /* ตัวละคร */
+  interface ChibiGroup extends THREE.Group {
+    legs: THREE.Group[];
+    n?: number;
+    wait?: number;
+  }
+
+  function chibi(shirt: number, isBear = false): ChibiGroup {
+    const g = new T.Group() as ChibiGroup;
+    const skin = isBear ? 0xb98560 : 0xffd7b0;
+    const legs: THREE.Group[] = [];
+    for (const x of [-0.13, 0.13]) {
+      const p = new T.Group();
+      p.position.set(x, 0.4, 0);
+      box(p, 0.18, 0.4, 0.2, isBear ? skin : 0x55729a, 0, -0.2, 0);
+      g.add(p);
+      legs.push(p);
+    }
+    box(g, 0.5, 0.5, 0.32, shirt, 0, 0.65, 0);
+    box(g, 0.55, 0.5, 0.48, skin, 0, 1.18, 0);
+    for (const x of [-0.13, 0.13]) ball(g, 0.04, 0x332018, x, 1.22, 0.25);
+    if (isBear) {
+      for (const x of [-0.22, 0.22]) ball(g, 0.11, skin, x, 1.45, 0);
+      ball(g, 0.1, CR, 0, 1.08, 0.24);
+      cyl(g, 0.18, 0.2, 0xffffff, 0, 1.55, 0);
+      ball(g, 0.24, 0xffffff, 0, 1.72, 0).scale.y = 0.6;
+      box(g, 0.4, 0.42, 0.04, MI, 0, 0.62, 0.18);
+    } else {
+      box(g, 0.6, 0.2, 0.54, DK, 0, 1.46, 0);
+    }
+    for (const x of [-0.34, 0.34]) box(g, 0.14, 0.4, 0.18, skin, x, 0.68, 0);
+    g.legs = legs;
+    S.add(g);
+    return g;
+  }
+
+  const bear = chibi(CR, true);
+  bear.position.set(0.2, 0, 3);
+  bear.rotation.y = -Math.PI / 2;
+
+  const PATH: Array<[number, number]> = [
+    [-4.4, 9],
+    [-4.4, 4],
+    [-6.95, 3.8],
+    [-9.4, 3.5],
+    [-9.4, -5.4],
+    [-6.95, -5.4],
+    [-6.95, 3.8],
+    [-4.4, 3.8],
+    [-4.4, 4.2],
+  ];
+  const folks: ChibiGroup[] = [0xf6a5b8, 0xa9c8f5, 0xffd86b].map((c, i) => {
+    const g = chibi(c);
+    g.n = i * 3 + 1;
+    g.position.set(PATH[i * 3][0], 0, PATH[i * 3][1]);
+    g.wait = 0;
+    return g;
+  });
+
+  function syncMemberAvatar(member: { name: string; appearance: ChibiAppearance } | null) {
+    const prev = folks[0];
+    if (!prev) return;
+    const savedPos = prev.position.clone();
+    const savedRotY = prev.rotation.y;
+    const savedN = prev.n ?? 1;
+    const savedWait = prev.wait ?? 0;
+
+    S.remove(prev);
+    prev.traverse((obj) => {
+      if (obj instanceof T.Sprite && obj.material instanceof T.SpriteMaterial) {
+        obj.material.map?.dispose();
+        obj.material.dispose();
+      }
+    });
+
+    let next: ChibiGroup;
+    if (member) {
+      next = buildChibiModel(member.appearance, { castShadow: true });
+      next.add(createMemberNameSprite(member.name));
+      S.add(next);
+    } else {
+      next = chibi(0xf6a5b8);
+    }
+
+    next.position.copy(savedPos);
+    next.rotation.y = savedRotY;
+    next.n = savedN;
+    next.wait = savedWait;
+    folks[0] = next;
+  }
+
+  function focusMemberAvatar() {
+    const meAvatar = folks[0];
+    if (!meAvatar) return;
+    setDoor(false);
+    if (dlg.open) dlg.close();
+    const t = new T.Vector3(meAvatar.position.x, 1.0, meAvatar.position.z);
+    const p = new T.Vector3(meAvatar.position.x - 2.6, 3.6, meAvatar.position.z + 4.4);
+    fly = { t, p };
+  }
+
+  /* UI Dialogs (Shelf, Editor, Add, Settings) */
+  const dlg = opts.dlgEl;
+  let onDialogOpening: (() => void) | null = null;
+  const openDialog = (h: string) => {
+    onDialogOpening?.();
+    dlg.innerHTML = h + '<div class="row"><button data-x>ปิด</button></div>';
+    if (!dlg.open) dlg.showModal();
+    const closeBtn = dlg.querySelector<HTMLButtonElement>('[data-x]');
+    if (closeBtn) closeBtn.onclick = () => dlg.close();
+  };
+
+  function shelf(it: ShopItem, lv = 2) {
+    data.products.forEach((p) => {
+      p.id = p.id || Math.random().toString(36).slice(2);
+    });
+    const P = data.products.filter((p) => p.zone === it.code);
+    const at = (n: number) => P.filter((p) => p.shelf_level === n);
+    openDialog(
+      `<h3>${esc(it.code)} ${esc(it.name)}</h3>` +
+        [1, 2, 3, 4]
+          .map(
+            (n) =>
+              `<button class="lv ${n === lv ? 'on' : ''}" data-l="${n}"><b>ชั้น ${n}</b>${at(n)
+                .map((_, i) => `<i style="background:#${PAS[i % 6].toString(16)}"></i>`)
+                .join('')}</button>`
+          )
+          .join('') +
+        `<div class="cards">${
+          at(lv)
+            .map(
+              (p) =>
+                `<div class="card">${
+                  p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : '<div class="ic">🧺</div>'
+                }<div>${esc(p.name)}</div><small>${esc(p.size)}</small><h3>${esc(p.price)} บาท</h3>${
+                  p.barcode ? `<small>บาร์โค้ด ${esc(p.barcode)}</small>` : ''
+                }</div>`
+            )
+            .join('') || 'ชั้นนี้ยังไม่มีสินค้า'
+        }</div>`
+    );
+
+    dlg.querySelectorAll<HTMLButtonElement>('[data-l]').forEach((b) => {
+      b.onclick = () => shelf(it, Number(b.dataset.l));
+    });
+    dlg.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+      img.onerror = () => {
+        img.outerHTML = '<div class="ic">🧺</div>';
+      };
+    });
+
+    const favs = opts.getCurrentMemberFavs();
+    if (!favs) return;
+    const levelProducts = at(lv);
+    dlg.querySelectorAll('.card').forEach((c, i) => {
+      const p = levelProducts[i];
+      if (!p || !p.id) return;
+      const pid = p.id;
+      const b = document.createElement('button');
+      const syncBtn = () => {
+        const curFavs = opts.getCurrentMemberFavs() || [];
+        b.textContent = curFavs.includes(pid) ? '❤️ บันทึกแล้ว' : '🤍 บันทึก';
+      };
+      syncBtn();
+      b.onclick = () => {
+        save();
+        opts.onToggleMemberFav(pid);
+        syncBtn();
+      };
+      c.append(b);
+    });
+  }
+
+  const alertMsg = (e: HTMLInputElement) => {
+    e.setCustomValidity('รหัสนี้มีแล้ว');
+    e.reportValidity();
+    e.setCustomValidity('');
+  };
+
+  function editor(it: ShopItem) {
+    const P = data.products.filter((p) => p.zone === it.code && it.code);
+    const link = (data.base || '') + '#zone-' + it.code;
+    openDialog(
+      `<h3>แก้ไข${NAMES[it.type]}</h3><div class="row"><input id="code" placeholder="รหัสโซน เช่น A1" value="${esc(
+        it.code
+      )}"><input id="nm" placeholder="ชื่อโซน" value="${esc(
+        it.name
+      )}"><input id="col" type="color" value="${it.color}"></div>
+<div class="row"><button id="rot">หมุน 90°</button><button id="del">ลบชิ้นนี้</button></div>` +
+        (it.code
+          ? `${P.map(
+              (p, i) =>
+                `<fieldset data-i="${i}">${KEYS.map(
+                  ([k, l]) =>
+                    `<div class="row"><input data-k="${k}" ${
+                      k === 'price' ? 'type="number" min="0" step="1"' : ''
+                    } placeholder="${l}" value="${esc(p[k])}"></div>`
+                ).join('')}<div class="row"><select data-k="shelf_level">${[1, 2, 3, 4]
+                  .map(
+                    (n) =>
+                      `<option value="${n}" ${n === p.shelf_level ? 'selected' : ''}>ชั้น ${n}</option>`
+                  )
+                  .join('')}</select><button data-rm>ลบสินค้า</button></div></fieldset>`
+            ).join('')}
+<button class="p" id="np">+ เพิ่มสินค้า</button><p>ลิงก์ร้าน (วางลิงก์เว็บครั้งเดียว ใช้ได้ทุกโซน)</p><div class="row"><input id="base" value="${esc(
+              data.base
+            )}" placeholder="https://..."></div><div class="row"><input id="lk" readonly value="${esc(
+              link
+            )}"><button id="cp">คัดลอกลิงก์</button></div>`
+          : '')
+    );
+
+    const q = <T extends HTMLElement>(s: string) => dlg.querySelector<T>(s);
+    const re = () => {
+      save();
+      draw();
+      editor(it);
+    };
+
+    const codeInput = q<HTMLInputElement>('#code');
+    if (codeInput) {
+      codeInput.onchange = () => {
+        const v = codeInput.value.toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        if (v && data.items.some((o) => o !== it && o.code === v)) {
+          codeInput.value = it.code;
+          alertMsg(codeInput);
+          return;
+        }
+        P.forEach((p) => {
+          p.zone = v;
+        });
+        it.code = v;
+        re();
+      };
+    }
+
+    const nmInput = q<HTMLInputElement>('#nm');
+    if (nmInput) {
+      nmInput.onchange = () => {
+        it.name = nmInput.value;
+        save();
+      };
+    }
+
+    const colInput = q<HTMLInputElement>('#col');
+    if (colInput) {
+      colInput.onchange = () => {
+        it.color = colInput.value;
+        re();
+      };
+    }
+
+    const rotBtn = q<HTMLButtonElement>('#rot');
+    if (rotBtn) {
+      rotBtn.onclick = () => {
+        it.rot += Math.PI / 2;
+        save();
+        draw();
+      };
+    }
+
+    const delBtn = q<HTMLButtonElement>('#del');
+    if (delBtn) {
+      delBtn.onclick = () => {
+        if (!delBtn.dataset.ok) {
+          delBtn.dataset.ok = '1';
+          delBtn.textContent = 'กดอีกครั้งเพื่อลบ';
+          return;
+        }
+        data.items = data.items.filter((o) => o !== it);
+        data.products = data.products.filter((p) => !P.includes(p));
+        select(null);
+        save();
+        draw();
+        dlg.close();
+      };
+    }
+
+    if (!it.code) return;
+
+    const npBtn = q<HTMLButtonElement>('#np');
+    if (npBtn) {
+      npBtn.onclick = () => {
+        data.products.push({
+          id: Math.random().toString(36).slice(2),
+          name: 'สินค้าใหม่',
+          size: '',
+          price: 0,
+          zone: it.code,
+          shelf_level: 1,
+          barcode: '',
+          image_url: '',
+        });
+        re();
+      };
+    }
+
+    dlg.querySelectorAll<HTMLFieldSetElement>('fieldset').forEach((f) => {
+      const p = P[Number(f.dataset.i)];
+      if (!p) return;
+      f.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]').forEach((el) => {
+        el.onchange = () => {
+          const k = el.dataset.k as keyof ShopProduct;
+          if (k === 'price') {
+            p.price = Math.max(0, Math.round(Number(el.value)) || 0);
+          } else if (k === 'shelf_level') {
+            p.shelf_level = Number(el.value);
+          } else if (k === 'name' || k === 'size' || k === 'barcode' || k === 'image_url') {
+            p[k] = el.value;
+          }
+          save();
+        };
+      });
+      const rmBtn = f.querySelector<HTMLButtonElement>('[data-rm]');
+      if (rmBtn) {
+        rmBtn.onclick = () => {
+          data.products.splice(data.products.indexOf(p), 1);
+          re();
+        };
+      }
+    });
+
+    const baseInput = q<HTMLInputElement>('#base');
+    if (baseInput) {
+      baseInput.onchange = () => {
+        data.base = baseInput.value.split('#')[0].trim();
+        re();
+      };
+    }
+
+    const cpBtn = q<HTMLButtonElement>('#cp');
+    const lkInput = q<HTMLInputElement>('#lk');
+    if (cpBtn && lkInput) {
+      cpBtn.onclick = () => {
+        lkInput.select();
+        const ok = () => {
+          cpBtn.textContent = 'คัดลอกแล้ว';
+        };
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(lkInput.value).then(ok, () => {});
+        } else if (document.execCommand('copy')) {
+          ok();
+        }
+      };
+    }
+  }
+
+  function select(g: THREE.Object3D | null) {
+    sel = g ? (g.userData.it as ShopItem) : null;
+  }
+
+  /* Camera & Pointer Interaction */
+  const ray = new T.Raycaster();
+  const floor = new T.Plane(new T.Vector3(0, 1, 0), 0);
+  const el = R.domElement;
+
+  /* Instant hover / touch shelf highlight & preview */
+  const hoverBox = new T.Box3();
+  const hoverSize = new T.Vector3();
+  const hoverCenter = new T.Vector3();
+  const hoverHelper = new T.Box3Helper(hoverBox, new T.Color(MI));
+  hoverHelper.visible = false;
+  hoverHelper.raycast = () => {};
+  S.add(hoverHelper);
+
+  const hoverGlowGeo = new T.BoxGeometry(1, 1, 1);
+  const hoverGlowMat = new T.MeshBasicMaterial({
+    color: MI,
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false,
+  });
+  const hoverGlow = new T.Mesh(hoverGlowGeo, hoverGlowMat);
+  hoverGlow.visible = false;
+  hoverGlow.raycast = () => {};
+  S.add(hoverGlow);
+
+  let activeHoverId: string | null = null;
+  let lastHoverCheck = 0;
+  let touchPinned = false;
+
+  function clearHover() {
+    hoverHelper.visible = false;
+    hoverGlow.visible = false;
+    el.style.cursor = '';
+    touchPinned = false;
+    if (activeHoverId !== null) {
+      activeHoverId = null;
+      opts.onHoverShelf?.(null);
+    }
+  }
+  onDialogOpening = clearHover;
+
+  function inspectShelfAt(e: PointerEvent, force = false): boolean {
+    if (edit || drag || isAnyModalOpen()) {
+      clearHover();
+      return false;
+    }
+    const now = performance.now();
+    if (!force && now - lastHoverCheck < 24) {
+      return activeHoverId !== null;
+    }
+    lastHoverCheck = now;
+
+    aim(e);
+
+    // ตรวจจับการชี้/สัมผัสประตูหลังร้านและชั้นสต็อค
+    const backTargets: THREE.Object3D[] = stockUnlocked
+      ? [backDoorInteract, ...stockRackGroups]
+      : [backDoorInteract];
+    const backHit = ray.intersectObjects(backTargets, true)[0];
+    const shelfHits = ray.intersectObjects(groups, true);
+    const firstShelfDist = shelfHits[0]?.distance ?? Infinity;
+
+    if (backHit && backHit.distance < firstShelfDist) {
+      if (!stockUnlocked) {
+        // ไม่แสดงข้อความอธิบายใดๆ ให้ลูกค้า แค่เปลี่ยนเคอร์เซอร์เมื่อชี้โดนประตูหลัง
+        clearHover();
+        el.style.cursor = 'pointer';
+        return false;
+      }
+
+      // เมื่อพนักงานปลดล็อกแล้ว ชี้โดนชั้นสต็อค ST1-ST8 ให้แสดงรายละเอียดสต็อค
+      let sr: THREE.Object3D | null = backHit.object;
+      while (sr && !sr.userData.stockRack) sr = sr.parent;
+      if (sr && sr.userData.stockRack) {
+        const rack = sr.userData.stockRack as StockRackSpec;
+        const count = stockCounts[rack.code] ?? rack.defaultCartons;
+        hoverBox.setFromObject(sr);
+        hoverBox.expandByScalar(0.04);
+        hoverHelper.visible = true;
+        hoverBox.getSize(hoverSize);
+        hoverBox.getCenter(hoverCenter);
+        hoverGlow.position.copy(hoverCenter);
+        hoverGlow.scale.copy(hoverSize);
+        hoverGlow.visible = true;
+        el.style.cursor = 'pointer';
+        activeHoverId = `stock-${rack.code}`;
+        opts.onHoverShelf?.({
+          id: activeHoverId,
+          code: rack.code,
+          title: rack.name,
+          categoryLabel: `📦 ห้องสต็อค • คงเหลือ ${count} ${rack.unitLabel}`,
+          itemType: 'shelf',
+          hoveredLevel: null,
+          rows: rack.items.map((label, idx) => ({ level: idx + 1, label })),
+          summary: `${rack.targetZones} • คงเหลือ ${count} ${rack.unitLabel}`,
+          products: [],
+          x: e.clientX,
+          y: e.clientY,
+          canOpenModal: true,
+          isTouch: e.pointerType !== 'mouse',
+        });
+        return true;
+      }
+
+      clearHover();
+      el.style.cursor = 'pointer';
+      return false;
+    }
+
+    const hits = shelfHits;
+    let hitGroup: THREE.Object3D | null = null;
+    let hitPointY = 0;
+    for (const h of hits) {
+      let o: THREE.Object3D | null = h.object;
+      while (o && !o.userData.it) o = o.parent;
+      if (o && o.userData.it) {
+        const candidate = o.userData.it as ShopItem;
+        if (candidate.type === 'plant') continue;
+        hitGroup = o;
+        hitPointY = h.point.y;
+        break;
+      }
+    }
+
+    if (!hitGroup) {
+      clearHover();
+      return false;
+    }
+
+    const it = hitGroup.userData.it as ShopItem;
+    let hoveredLevel: number | null = null;
+    if (it.type === 'shelf') {
+      if (hitPointY >= 1.32) hoveredLevel = 1;
+      else if (hitPointY >= 0.9) hoveredLevel = 2;
+      else if (hitPointY >= 0.48) hoveredLevel = 3;
+      else hoveredLevel = 4;
+    }
+
+    hoverBox.setFromObject(hitGroup);
+    hoverBox.expandByScalar(0.035);
+    hoverHelper.visible = true;
+    hoverBox.getSize(hoverSize);
+    hoverBox.getCenter(hoverCenter);
+    hoverGlow.position.copy(hoverCenter);
+    hoverGlow.scale.copy(hoverSize);
+    hoverGlow.visible = true;
+    el.style.cursor = it.code ? 'pointer' : '';
+
+    const details = getShelfDetails(it);
+    const matchingProducts = it.code
+      ? data.products.filter((p) => p.zone.toUpperCase() === it.code.toUpperCase())
+      : [];
+
+    activeHoverId = it.id;
+    opts.onHoverShelf?.({
+      id: it.id,
+      code: it.code,
+      title: details.title,
+      categoryLabel: details.categoryLabel,
+      itemType: it.type,
+      hoveredLevel,
+      rows: details.rows,
+      summary: details.summary,
+      products: matchingProducts,
+      x: e.clientX,
+      y: e.clientY,
+      canOpenModal: Boolean(it.code),
+      isTouch: e.pointerType !== 'mouse',
+    });
+    return true;
+  }
+
+  function aim(e: PointerEvent) {
+    ray.setFromCamera(
+      { x: (e.clientX / window.innerWidth) * 2 - 1, y: 1 - (e.clientY / window.innerHeight) * 2 },
+      cam
+    );
+  }
+  const onFloor = (e: PointerEvent) => {
+    aim(e);
+    return ray.ray.intersectPlane(floor, new T.Vector3());
+  };
+
+  interface DownState {
+    x: number;
+    y: number;
+    t: number;
+    pointerType: string;
+    door?: number;
+    g?: THREE.Object3D;
+    backDoorHit?: boolean;
+    stockRack?: StockRackSpec;
+  }
+
+  let down: DownState | null = null;
+  let drag: { g: THREE.Group; dx?: number; dz?: number; axis?: 'x' | 'z' } | null = null;
+  let door = false;
+  let lastX = 0;
+  let lastY = 0;
+  const DIR = 1;
+  const tp = new T.Vector3();
+  const sight = () =>
+    new T.Vector3(
+      Math.sin(yaw) * Math.cos(pitch),
+      Math.sin(pitch),
+      -Math.cos(yaw) * Math.cos(pitch)
+    );
+  let yaw = 0;
+  let pitch = 0;
+  let wy = 0;
+  let wp = 0;
+  let edge = 0;
+  let room = 0;
+  let next: THREE.Vector3 | null = null;
+
+  const isAnyModalOpen = () => dlg.open || opts.isExternalModalOpen();
+
+  const clampIn = () => {
+    if (room) {
+      tp.x = Math.min(10.5, Math.max(6.5, tp.x));
+      tp.z = Math.min(4.4, Math.max(-6, tp.z));
+    } else if (!stockUnlocked) {
+      // ลูกค้าถูกจำกัดพื้นที่ไม่ให้ข้ามประตูหลังเข้าไปห้องสต็อค
+      tp.x = Math.min(5.3, Math.max(-10, tp.x));
+      tp.z = Math.min(4.4, Math.max(-6, tp.z));
+    } else {
+      // พนักงานปลดล็อกแล้ว สามารถเดินผ่านช่องประตูหลัง (x = -5.3 ถึง -4.1) เข้าห้องสต็อคได้
+      if (tp.z < -7.35) {
+        tp.x = Math.min(1.6, Math.max(-9.4, tp.x));
+        tp.z = Math.max(-13.2, tp.z);
+      } else if (tp.z < -6.1) {
+        tp.x = Math.min(-4.1, Math.max(-5.3, tp.x));
+      } else {
+        tp.x = Math.min(5.3, Math.max(-10, tp.x));
+        tp.z = Math.min(4.4, tp.z);
+      }
+    }
+    tp.y = 1.7;
+    wp = Math.min(0.6, Math.max(-0.8, wp));
+  };
+
+  function openStockRackDialog(rack: StockRackSpec) {
+    const count = stockCounts[rack.code] ?? rack.defaultCartons;
+    openDialog(
+      `<h3>📦 ${esc(rack.code)} ${esc(rack.name)}</h3>` +
+        `<p style="margin:6px 0;color:#6b4f3f;font-size:13px">${esc(rack.targetZones)}</p>` +
+        `<div class="row" style="justify-content:center;gap:10px;margin:10px 0">` +
+        `<button id="st-minus">− 1 ${esc(rack.unitLabel)}</button>` +
+        `<b style="font-size:18px;color:#5FB894;min-width:96px;text-align:center">${count} ${esc(rack.unitLabel)}</b>` +
+        `<button id="st-plus" class="p">+ 1 ${esc(rack.unitLabel)}</button>` +
+        `</div>` +
+        `<div style="background:#fff;border:2px solid #eadbc8;border-radius:14px;padding:10px 12px;margin:8px 0;font-size:13px;line-height:1.6">` +
+        rack.items.map((item) => `<div>• ${esc(item)}</div>`).join('') +
+        `</div>`
+    );
+    const minus = dlg.querySelector<HTMLButtonElement>('#st-minus');
+    const plus = dlg.querySelector<HTMLButtonElement>('#st-plus');
+    if (minus) {
+      minus.onclick = () => {
+        stockCounts[rack.code] = Math.max(0, (stockCounts[rack.code] ?? rack.defaultCartons) - 1);
+        saveStockCounts(stockCounts);
+        openStockRackDialog(rack);
+      };
+    }
+    if (plus) {
+      plus.onclick = () => {
+        stockCounts[rack.code] = (stockCounts[rack.code] ?? rack.defaultCartons) + 1;
+        saveStockCounts(stockCounts);
+        openStockRackDialog(rack);
+      };
+    }
+  }
+
+  function focusStockRoom() {
+    if (!stockUnlocked) {
+      opts.onRequestStaffPin?.();
+      return;
+    }
+    clearHover();
+    setDoor(false);
+    fly = {
+      t: new T.Vector3(-4.0, 1.0, -10.8),
+      p: new T.Vector3(-4.0, 9.2, -3.2),
+    };
+  }
+
+  function unlockStockRoom() {
+    stockUnlocked = true;
+    stockLockCover.visible = false;
+    keypadLedMat.color.setHex(0x2ecc71);
+    keypadLedMat.emissive.setHex(0x2ecc71);
+    opts.onStockLockChanged?.(true);
+    focusStockRoom();
+  }
+
+  function lockStockRoom() {
+    stockUnlocked = false;
+    stockLockCover.visible = true;
+    keypadLedMat.color.setHex(0xff3b30);
+    keypadLedMat.emissive.setHex(0xff3b30);
+    clearHover();
+    if (dlg.open) dlg.close();
+    if (door && tp.z < -6) {
+      tp.set(-4.7, 1.7, -5.2);
+      wy = yaw = Math.PI;
+    } else if (!door && oc.target.z < -6.8) {
+      const p = new T.Vector3(-13, 18, 23).multiplyScalar(
+        window.innerWidth < window.innerHeight ? 1.6 : 1
+      );
+      fly = { p, t: new T.Vector3() };
+    }
+    opts.onStockLockChanged?.(false);
+  }
+
+  function setDoor(on: boolean, move?: boolean, x?: number) {
+    next = null;
+    if (door && !on) oc.target.copy(cam.position).addScaledVector(sight(), 3);
+    door = on;
+    edge = 0;
+    oc.enabled = !on;
+    opts.doorBtn.textContent = on ? '🏠 ทั้งร้าน' : '🚪 หน้าประตู';
+    if (on) {
+      fly = null;
+      room = (x ?? 0) > 5 ? 1 : 0;
+      const X = room ? 8.2 : -4.4;
+      tp.set(X, 1.7, 8.5);
+      next = new T.Vector3(X, 1.7, 4);
+      yaw = wy = 0;
+      pitch = wp = -0.15;
+    } else if (move) {
+      const p = new T.Vector3(-13, 18, 23).multiplyScalar(window.innerWidth < window.innerHeight ? 1.6 : 1);
+      fly = { p, t: new T.Vector3() };
+    }
+  }
+
+  function look(dt: number) {
+    const k = 1 - Math.exp((next || cam.position.distanceTo(tp) > 1 ? -3.5 : -10) * dt);
+    if (next && cam.position.distanceTo(tp) < 0.4) {
+      tp.copy(next);
+      next = null;
+    }
+    if (!isAnyModalOpen()) wy += edge * 0.5 * dt;
+    yaw += (wy - yaw) * k;
+    pitch += (wp - pitch) * k;
+    cam.position.lerp(tp, k);
+    cam.lookAt(sight().add(cam.position));
+  }
+
+  function walk(d: number) {
+    tp.x += Math.sin(wy) * d;
+    tp.z -= Math.cos(wy) * d;
+    clampIn();
+  }
+
+  function walkTo(e: PointerEvent) {
+    aim(e);
+    const h = ray
+      .intersectObjects(S.children, true)
+      .find((hit) => !(hit.object as THREE.Mesh).material || !((hit.object as THREE.Mesh).material as THREE.Material).transparent);
+    if (!h) return;
+    const dx = h.point.x - tp.x;
+    const dz = h.point.z - tp.z;
+    wy = yaw + Math.atan2(Math.sin(Math.atan2(dx, -dz) - yaw), Math.cos(Math.atan2(dx, -dz) - yaw));
+    walk(Math.max(0, Math.hypot(dx, dz) - 1.8));
+  }
+
+  function zoom(e: PointerEvent) {
+    aim(e);
+    const h = ray
+      .intersectObjects(S.children, true)
+      .find((hit) => !((hit.object as THREE.Mesh).material as THREE.Material)?.transparent);
+    if (!h) return;
+    setDoor(false);
+    const t = h.point.clone();
+    t.y = Math.min(1.6, Math.max(0.4, t.y));
+    const v = cam.position.clone().sub(t);
+    const d = Math.max(4, v.length() * 0.5);
+    const p = t.clone().add(v.setLength(d));
+    p.y = Math.max(p.y, t.y + d * 0.35);
+    fly = { t, p };
+  }
+
+  function go(it: ShopItem) {
+    setDoor(false);
+    const n = new T.Vector3(Math.sin(it.rot), 0, Math.cos(it.rot));
+    const t = new T.Vector3(it.x, 0.9, it.z);
+    fly = { t, p: t.clone().addScaledVector(n, 5).setY(4.5), it };
+  }
+
+  function route() {
+    const c = decodeURIComponent(
+      window.location.hash.startsWith('#zone-')
+        ? window.location.hash.slice(6)
+        : new URLSearchParams(window.location.search).get('zone') || ''
+    ).toUpperCase();
+    const it = data.items.find((i) => i.code && i.code === c);
+    if (it) {
+      if (dlg.open) dlg.close();
+      go(it);
+    }
+  }
+
+  /* Toolbar handlers */
+  opts.doorBtn.onclick = () => setDoor(!door, true);
+  opts.homeBtn.onclick = () => setDoor(false, true);
+  opts.penBtn.onclick = () => {
+    if (sel) editor(sel);
+  };
+  opts.modeBtn.onclick = () => {
+    if (door) setDoor(false, true);
+    edit = !edit;
+    clearHover();
+    select(null);
+    opts.modeBtn.textContent = edit ? '🚶 เดินเล่น' : '🛠️ จัดร้าน';
+    opts.addBtn.hidden = !edit;
+  };
+  opts.addBtn.onclick = () => {
+    openDialog(
+      '<h3>เพิ่มของ</h3><div class="row">' +
+        Object.entries(NAMES)
+          .map(([k, v]) => `<button data-a="${k}">${v}</button>`)
+          .join('') +
+        '</div>'
+    );
+    dlg.querySelectorAll<HTMLButtonElement>('[data-a]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.a as keyof typeof NAMES;
+        let n = 1;
+        while (data.items.some((i) => i.code === 'N' + n)) n++;
+        const it = F(
+          k,
+          0,
+          0,
+          0,
+          k === 'shelf' || k === 'fridge' || k === 'futureboard' ? 'N' + n : '',
+          NAMES[k]
+        );
+        data.items.push(it);
+        sel = it;
+        save();
+        draw();
+        dlg.close();
+      };
+    });
+  };
+
+  let night = false;
+  let lightMode: 'auto' | 'day' | 'night' = 'auto';
+  const dayColor = new T.Color(0xdcf0f5);
+  const dawnColor = new T.Color(0xd9c8e6);
+  const sunsetColor = new T.Color(0xf2bfa2);
+  const darkColor = new T.Color(0x1b2450);
+  S.background = dayColor.clone();
+
+  const getThailandTime = () => {
+    const now = new Date();
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Bangkok',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(now);
+      const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '12') % 24;
+      const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+      return { h, m, mins: h * 60 + m, label: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` };
+    } catch {
+      const bkk = new Date(now.getTime() + 7 * 3600 * 1000);
+      const h = bkk.getUTCHours();
+      const m = bkk.getUTCMinutes();
+      return { h, m, mins: h * 60 + m, label: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` };
+    }
+  };
+
+  const applyLighting = () => {
+    const th = getThailandTime();
+    let phase: 'day' | 'dawn' | 'sunset' | 'night';
+
+    if (lightMode === 'day') {
+      phase = 'day';
+    } else if (lightMode === 'night') {
+      phase = 'night';
+    } else {
+      // เวลาจริงประเทศไทย (Asia/Bangkok)
+      // 05:30–06:14 รุ่งเช้า | 06:15–17:29 กลางวัน | 17:30–18:44 ยามเย็น | 18:45–05:29 กลางคืน
+      if (th.mins >= 330 && th.mins < 375) phase = 'dawn';
+      else if (th.mins >= 375 && th.mins < 1050) phase = 'day';
+      else if (th.mins >= 1050 && th.mins < 1125) phase = 'sunset';
+      else phase = 'night';
+    }
+
+    night = phase === 'night';
+
+    if (phase === 'day') {
+      (S.background as THREE.Color).copy(dayColor);
+      hemi.intensity = 0.75;
+      sun.intensity = 0.6;
+      lamps.forEach((l) => {
+        l.intensity = 0;
+      });
+      signM.emissiveIntensity = 0;
+      bulb.emissiveIntensity = 0.2;
+    } else if (phase === 'dawn' || phase === 'sunset') {
+      (S.background as THREE.Color).copy(phase === 'dawn' ? dawnColor : sunsetColor);
+      hemi.intensity = 0.52;
+      sun.intensity = 0.34;
+      lamps.forEach((l) => {
+        l.intensity = 0.55;
+      });
+      signM.emissiveIntensity = 0.45;
+      bulb.emissiveIntensity = 0.65;
+    } else {
+      (S.background as THREE.Color).copy(darkColor);
+      hemi.intensity = 0.3;
+      sun.intensity = 0.12;
+      lamps.forEach((l) => {
+        l.intensity = 1.1;
+      });
+      signM.emissiveIntensity = 0.75;
+      bulb.emissiveIntensity = 1;
+    }
+
+    if (lightMode === 'auto') {
+      const icon = phase === 'night' ? '🌙' : phase === 'day' ? '☀️' : '🌅';
+      opts.dayBtn.textContent = `${icon} ${th.label}`;
+      opts.dayBtn.title = `อัตโนมัติตามเวลาไทย (${th.label} น.) — คลิกเพื่อสลับทดลองดู${night ? 'กลางวัน' : 'กลางคืน'}`;
+    } else if (lightMode === 'day') {
+      opts.dayBtn.textContent = '☀️ กลางวัน';
+      opts.dayBtn.title = `โหมดกลางวัน (คลิกเพื่อกลับเป็นอัตโนมัติเวลาไทย ${th.label} น.)`;
+    } else {
+      opts.dayBtn.textContent = '🌙 กลางคืน';
+      opts.dayBtn.title = `โหมดกลางคืน (คลิกเพื่อกลับเป็นอัตโนมัติเวลาไทย ${th.label} น.)`;
+    }
+  };
+
+  const toggleDayNight = () => {
+    if (lightMode === 'auto') {
+      lightMode = night ? 'day' : 'night';
+    } else {
+      lightMode = 'auto';
+    }
+    applyLighting();
+  };
+  opts.dayBtn.onclick = toggleDayNight;
+  applyLighting();
+  const thailandClockTimer = setInterval(() => {
+    if (lightMode === 'auto') applyLighting();
+  }, 30000);
+
+  /* Resize handles */
+  const setupHandle = (btn: HTMLButtonElement, axis: 'x' | 'z') => {
+    btn.onpointerdown = (e) => {
+      e.preventDefault();
+      const g = groups.find((gr) => gr.userData.it === sel);
+      if (g) {
+        drag = { g, axis };
+        oc.enabled = false;
+      }
+    };
+  };
+  setupHandle(opts.hxBtn, 'x');
+  setupHandle(opts.hzBtn, 'z');
+
+  /* Event listeners */
+  const onWinPointerMoveDoor = (e: PointerEvent) => {
+    if (!door || !down || !e.isPrimary) return;
+    wy += DIR * (e.clientX - lastX) * 0.004;
+    wp -= DIR * (e.clientY - lastY) * 0.003;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    clampIn();
+  };
+
+  const onCanvasPointerMoveEdge = (e: PointerEvent) => {
+    const x = e.clientX / window.innerWidth;
+    edge = door && !down && e.pointerType === 'mouse' ? (x < 0.08 ? -1 : x > 0.92 ? 1 : 0) : 0;
+
+    if (edit || drag || isAnyModalOpen()) {
+      clearHover();
+      return;
+    }
+    if (down) {
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) {
+        clearHover();
+      } else if (e.pointerType !== 'mouse') {
+        inspectShelfAt(e);
+      }
+      return;
+    }
+    if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
+      inspectShelfAt(e);
+    }
+  };
+
+  const onCanvasPointerLeave = (e: PointerEvent) => {
+    edge = 0;
+    if (e.pointerType === 'mouse') {
+      clearHover();
+    }
+  };
+  const onWinBlur = () => {
+    edge = 0;
+    clearHover();
+  };
+
+  const onWheel = (e: WheelEvent) => {
+    const target = e.target as Node | null;
+    if ((target && dlg.contains(target)) || opts.isExternalModalOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearHover();
+    const u = e.deltaMode === 1 ? 16 : 1;
+    const c = (v: number) => Math.max(-100, Math.min(100, v * u));
+    const dx = c(e.deltaX);
+    const dy = c(e.deltaY);
+    fly = null;
+    if (door) {
+      if (!e.ctrlKey) wy += dx * 0.0025;
+      walk(-dy * (e.ctrlKey ? 0.03 : 0.006));
+    } else {
+      const v = cam.position.clone().sub(oc.target);
+      if (!e.ctrlKey) v.applyAxisAngle(floor.normal, dx * 0.0025);
+      v.setLength(Math.min(80, Math.max(3, v.length() * Math.exp(dy * (e.ctrlKey ? 0.01 : 0.0015)))));
+      cam.position.copy(oc.target).add(v);
+    }
+  };
+
+  const onPreventGesture = (e: Event) => e.preventDefault();
+
+  const onCanvasPointerDown = (e: PointerEvent) => {
+    if (!e.isPrimary || isAnyModalOpen()) return;
+    fly = null;
+    down = {
+      x: e.clientX,
+      y: e.clientY,
+      t: performance.now(),
+      pointerType: e.pointerType,
+    };
+    lastX = e.clientX;
+    lastY = e.clientY;
+    edge = 0;
+    aim(e);
+    down.door = ray.intersectObject(doors, true)[0]?.point.x;
+    const backClickTargets: THREE.Object3D[] = stockUnlocked
+      ? [backDoorInteract, ...stockRackGroups]
+      : [backDoorInteract];
+    const backClickHit = ray.intersectObjects(backClickTargets, true)[0];
+    const shelfClickHit = ray.intersectObjects(groups, true)[0];
+    if (backClickHit && (!shelfClickHit || backClickHit.distance < shelfClickHit.distance)) {
+      let sr: THREE.Object3D | null = backClickHit.object;
+      while (sr && !sr.userData.stockRack) sr = sr.parent;
+      if (sr && sr.userData.stockRack && stockUnlocked) {
+        down.stockRack = sr.userData.stockRack as StockRackSpec;
+      } else {
+        down.backDoorHit = true;
+      }
+    }
+    let o: THREE.Object3D | null = shelfClickHit?.object || null;
+    while (o && !o.userData.it) o = o.parent;
+    down.g = o || undefined;
+    if (edit) {
+      clearHover();
+      select(o);
+      const p = o && onFloor(e);
+      if (o && p) {
+        drag = { g: o as THREE.Group, dx: o.position.x - p.x, dz: o.position.z - p.z };
+        oc.enabled = false;
+      }
+    } else if (e.pointerType !== 'mouse') {
+      const hitShelf = inspectShelfAt(e, true);
+      touchPinned = hitShelf;
+    }
+  };
+
+  const onWinPointerMoveDrag = (e: PointerEvent) => {
+    if (!drag) return;
+    const p = onFloor(e);
+    if (!p) return;
+    const i = drag.g.userData.it as ShopItem;
+    if (drag.axis) {
+      const d = p.sub(drag.g.position).applyAxisAngle(floor.normal, -i.rot);
+      const val = Math.min(3, Math.max(0.5, Math.abs(d[drag.axis]) / (drag.axis === 'x' ? 1.1 : 0.55)));
+      if (drag.axis === 'x') i.sx = val;
+      else i.sz = val;
+    } else {
+      i.x = Math.min(12.5, Math.max(-12.5, p.x + (drag.dx || 0)));
+      i.z = Math.min(9, Math.max(-8, p.z + (drag.dz || 0)));
+    }
+    place(drag.g);
+  };
+
+  const onWinPointerEnd = (e: PointerEvent) => {
+    if (drag) {
+      drag = null;
+      oc.enabled = !door;
+      save();
+    } else if (
+      e.type === 'pointerup' &&
+      !edit &&
+      down &&
+      Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6
+    ) {
+      const heldMs = performance.now() - down.t;
+      if (down.pointerType !== 'mouse' && touchPinned && heldMs >= 300) {
+        // Touch-and-hold keeps the instant floating shelf card visible without flying/opening modal
+        down = null;
+        return;
+      }
+      if (down.stockRack && stockUnlocked) {
+        clearHover();
+        openStockRackDialog(down.stockRack);
+      } else if (down.backDoorHit) {
+        clearHover();
+        if (!stockUnlocked) {
+          opts.onRequestStaffPin?.();
+        } else if (door) {
+          // ในโหมดเดินเล่น พนักงานคลิกประตูหลังเพื่อเดินเข้าห้องสต็อคทันที
+          tp.set(-4.7, 1.7, -9.2);
+          wy = yaw = 0;
+          wp = pitch = -0.1;
+        } else {
+          focusStockRoom();
+        }
+      } else {
+        const it = down.g?.userData.it as ShopItem | undefined;
+        if (it?.code) {
+          clearHover();
+          if (door) shelf(it);
+          else go(it);
+        } else if (door) {
+          clearHover();
+          walkTo(e);
+        } else if (down.door != null) {
+          clearHover();
+          setDoor(true, true, down.door);
+        } else {
+          clearHover();
+          zoom(e);
+        }
+      }
+    }
+    down = null;
+  };
+
+  const onResize = () => {
+    cam.aspect = window.innerWidth / window.innerHeight;
+    cam.updateProjectionMatrix();
+    R.setSize(window.innerWidth, window.innerHeight);
+  };
+
+  window.addEventListener('pointermove', onWinPointerMoveDoor);
+  el.addEventListener('pointermove', onCanvasPointerMoveEdge);
+  el.addEventListener('pointerleave', onCanvasPointerLeave);
+  window.addEventListener('blur', onWinBlur);
+  window.addEventListener('wheel', onWheel, { passive: false, capture: true });
+  window.addEventListener('gesturestart', onPreventGesture);
+  window.addEventListener('gesturechange', onPreventGesture);
+  el.addEventListener('pointerdown', onCanvasPointerDown, true);
+  window.addEventListener('pointermove', onWinPointerMoveDrag);
+  window.addEventListener('pointerup', onWinPointerEnd);
+  window.addEventListener('pointercancel', onWinPointerEnd);
+  window.addEventListener('hashchange', route);
+  window.addEventListener('resize', onResize);
+
+  route();
+
+  /* เทศกาล & เสียงบรรยากาศ */
+  const cfg = loadJson<{ fest: string; sound: boolean }>('kookkik-set', { fest: 'normal', sound: false });
+  let fg = new T.Group();
+  let drops: THREE.Mesh[] = [];
+  let blink: THREE.MeshStandardMaterial[] = [];
+  S.add(fg);
+  const hat = new T.Group();
+  bear.add(hat);
+
+  const glow = (c: number) => mat(c, { emissive: c, emissiveIntensity: 0.7 });
+  const cone = (p: THREE.Object3D, r: number, h: number, c: number | string | THREE.Material, x: number, y: number, z: number) =>
+    mesh(p, new T.ConeGeometry(r, h, 14), c, x, y, z);
+  const ring = (p: THREE.Object3D, c: number | string | THREE.Material, x: number, y: number, z: number) =>
+    mesh(p, new T.TorusGeometry(0.32, 0.09, 8, 20), c, x, y, z);
+
+  function rain(n: number, c: number, r: number, speed: number) {
+    const m = mat(c);
+    for (let i = 0; i < n; i++) {
+      const d = ball(fg, r, m, Math.random() * 24 - 12, Math.random() * 5, 5.6 + Math.random() * 5);
+      d.castShadow = false;
+      d.userData.v = speed * (0.7 + Math.random() * 0.6);
+      drops.push(d);
+    }
+  }
+
+  function fest(k: string) {
+    S.remove(fg);
+    fg = new T.Group();
+    S.add(fg);
+    hat.clear();
+    drops = [];
+    blink = [];
+    const doorsX = [-4.4, 8.2];
+    if (k === 'xmas') {
+      const C = [0xff3b3b, 0xffd23f, 0x3bd16f, 0x4aa8ff].map(glow);
+      blink = C;
+      for (let i = 0; i < 70; i++) {
+        const x = -11 + i * 0.245;
+        ball(fg, 0.07, C[i % 4], x, 3.05 - Math.abs(Math.sin(i * 0.4)) * 0.22, 5.22);
+        ball(fg, 0.09, i % 2 ? 0xd9a520 : 0xc0c8d0, x, 3.1, 5.14);
+      }
+      for (let i = 0; i < 3; i++) cone(fg, 0.75 - i * 0.17, 0.8, 0x2f7d4f, -9.8, 0.7 + i * 0.45, 7);
+      ball(fg, 0.14, C[1], -9.8, 2.15, 7);
+      for (let i = 0; i < 9; i++) {
+        ball(fg, 0.08, C[i % 4], -9.8 + Math.sin(i * 2) * 0.45, 0.6 + i * 0.14, 7 + Math.cos(i * 2) * 0.45);
+      }
+      [0xd9534f, 0x4a7fd0, 0xffd23f].forEach((c, i) => {
+        box(fg, 0.4, 0.35, 0.4, c, -9 + i * 0.5, 0.18, 7.3);
+        box(fg, 0.42, 0.36, 0.08, 0xffffff, -9 + i * 0.5, 0.18, 7.3);
+      });
+      doorsX.forEach((x) => {
+        ring(fg, 0x2f7d4f, x, 1.8, 5.16);
+        ball(fg, 0.1, 0xd9302c, x, 1.5, 5.26);
+      });
+      cone(hat, 0.32, 0.7, 0xd9302c, 0, 1.82, 0);
+      cyl(hat, 0.33, 0.12, 0xffffff, 0, 1.48, 0);
+      ball(hat, 0.1, 0xffffff, 0, 2.18, 0);
+      rain(160, 0xffffff, 0.045, 0.8);
+    }
+    if (k === 'cny') {
+      const red = glow(0xc81e1e);
+      [-9.5, -7.2, -6.1, -2.7, -0.5, 1.7, 3.9, 6.6, 9.8].forEach((x) => {
+        ball(fg, 0.27, red, x, 2.3, 5.5).scale.y = 0.8;
+        cyl(fg, 0.12, 0.06, 0xe0b23c, x, 2.53, 5.5);
+        cyl(fg, 0.12, 0.06, 0xe0b23c, x, 2.07, 5.5);
+        box(fg, 0.05, 0.25, 0.05, 0xe0b23c, x, 1.9, 5.5);
+      });
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const g = c.getContext('2d');
+      if (g) {
+        g.fillStyle = '#c81e1e';
+        g.fillRect(0, 0, 128, 128);
+        g.fillStyle = '#ffd86b';
+        g.font = '700 88px serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText('福', 64, 68);
+      }
+      const fm = mat(0xffffff, { map: new T.CanvasTexture(c) });
+      [-5.6, -3.2, 7, 9.4].forEach((x) => mesh(fg, new T.PlaneGeometry(0.5, 0.5), fm, x, 1.7, 5.24));
+      cyl(fg, 0.35, 0.5, 0xc81e1e, -9.8, 0.25, 7, 0.25);
+      ball(fg, 0.6, 0x2f7d4f, -9.8, 1.05, 7);
+      for (let i = 0; i < 16; i++) {
+        ball(fg, 0.1, 0xff8a1f, -9.8 + Math.sin(i * 2.4) * 0.55, 0.75 + i * 0.045, 7 + Math.cos(i * 2.4) * 0.55);
+      }
+      box(fg, 0.5, 0.05, 0.6, 0xe0b23c, -0.8, 0.98, 3.7);
+      for (let i = 0; i < 3; i++) {
+        ball(fg, 0.11, 0xff8a1f, -0.95 + i * 0.15, 1.1, 3.55);
+        box(fg, 0.16, 0.03, 0.25, 0xc81e1e, -0.95 + i * 0.15, 1.03, 3.9);
+      }
+      box(hat, 0.54, 0.55, 0.42, 0xc81e1e, 0, 0.65, 0);
+      box(hat, 0.3, 0.08, 0.44, 0xe0b23c, 0, 0.92, 0);
+      for (let i = 0; i < 3; i++) ball(hat, 0.035, 0xe0b23c, 0, 0.8 - i * 0.14, 0.23);
+    }
+    if (k === 'songkran') {
+      const F5 = [0xff5c8a, 0xffd23f, 0x35c46a, 0x35a7ff, 0xff8a1f];
+      for (let i = 0; i < 50; i++) {
+        const f = cone(fg, 0.17, 0.34, F5[i % 5], -10.8 + i * 0.44, 2.95 - Math.abs(Math.sin(i * 0.45)) * 0.25, 5.3);
+        f.rotation.x = Math.PI;
+        f.scale.z = 0.1;
+      }
+      [0, 1, 2].forEach((i) => {
+        cyl(fg, 0.22, 0.2, 0xc7ccd4, -9.6 + i * 0.4, 0.1, 6.6 + i * 0.3, 0.15);
+        box(fg, 0.45, 0.13, 0.1, F5[i + 1], -5.9, 0.45 + i * 0.2, 6.3);
+        box(fg, 0.1, 0.22, 0.09, F5[i], -6, 0.33 + i * 0.2, 6.3);
+      });
+      doorsX.forEach((x) => {
+        ring(fg, 0xfff6e0, x, 1.8, 5.16);
+        for (let i = 0; i < 8; i++) {
+          ball(fg, 0.08, F5[i % 2], x + Math.cos(i * 0.79) * 0.32, 1.8 + Math.sin(i * 0.79) * 0.32, 5.22);
+        }
+        box(fg, 0.1, 0.45, 0.05, 0xffd23f, x, 1.25, 5.18);
+      });
+      box(hat, 0.54, 0.55, 0.42, 0x35a7ff, 0, 0.65, 0);
+      for (let i = 0; i < 9; i++) {
+        ball(hat, 0.05, F5[i % 3], -0.17 + (i % 3) * 0.17, 0.47 + ((i / 3) | 0) * 0.18, 0.22);
+      }
+      rain(120, 0x7fd0ff, 0.04, 2.4);
+    }
+    if (k === 'loy') {
+      const a = glow(0xffc46b);
+      const b = glow(0xff8a3d);
+      for (let i = 0; i < 14; i++) {
+        const x = -10 + i * 1.55;
+        cyl(fg, 0.18, 0.4, i % 2 ? a : b, x, 2.3, 5.5, 0.14);
+        cyl(fg, 0.2, 0.05, 0x7a3b1d, x, 2.53, 5.5);
+        box(fg, 0.04, 0.3, 0.02, 0xe0b23c, x, 1.95, 5.5);
+      }
+      box(fg, 2.2, 0.1, 0.9, OAK, -9.3, 0.7, 7);
+      for (const x of [-10.3, -8.3]) box(fg, 0.1, 0.7, 0.7, DK, x, 0.35, 7);
+      for (let i = 0; i < 4; i++) {
+        const x = -10 + i * 0.48;
+        cyl(fg, 0.2, 0.12, 0x3c8c3c, x, 0.82, 7);
+        for (let j = 0; j < 7; j++) {
+          cone(fg, 0.06, 0.16, 0x57a84a, x + Math.cos(j * 0.9) * 0.18, 0.93, 7 + Math.sin(j * 0.9) * 0.18);
+        }
+        ball(fg, 0.09, 0xff8fb0, x, 0.92, 7);
+        cyl(fg, 0.012, 0.25, a, x, 1.05, 7);
+      }
+      box(hat, 0.54, 0.55, 0.42, 0x7a2f6b, 0, 0.65, 0);
+      box(hat, 0.14, 0.7, 0.45, 0xe0b23c, 0, 0.66, 0).rotation.z = 0.75;
+      cone(hat, 0.2, 0.35, 0xe0b23c, 0, 2, 0);
+      lightMode = 'night';
+      applyLighting();
+    }
+  }
+  fest(cfg.fest);
+
+  let ac: AudioContext | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+
+  function sound() {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (!cfg.sound) return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    ac = ac || new AudioCtx();
+    ac.resume().catch(() => {});
+    const notesMap: Record<string, number[]> = {
+      normal: [523, 659, 784, 880],
+      xmas: [659, 784, 988, 1319],
+      cny: [587, 659, 880, 988],
+      songkran: [523, 587, 698, 880],
+      loy: [392, 440, 523, 659],
+    };
+    const N = notesMap[cfg.fest] || [523, 659];
+    let n = 0;
+    timer = setInterval(() => {
+      if (!ac) return;
+      const o = ac.createOscillator();
+      const g = ac.createGain();
+      const t = ac.currentTime;
+      o.frequency.value = N[(n++ * 3 + ((Math.random() * 2) | 0)) % N.length];
+      g.gain.setValueAtTime(0.05, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.2);
+      o.connect(g).connect(ac.destination);
+      o.start(t);
+      o.stop(t + 1.3);
+    }, 700);
+  }
+
+  const onFirstPointer = () => {
+    if (cfg.sound) sound();
+  };
+  window.addEventListener('pointerdown', onFirstPointer, { once: true, capture: true });
+
+  function settings() {
+    openDialog(
+      '<h3>หน้าตั้งค่า</h3><p>ธีมเทศกาลของร้าน</p><div class="row">' +
+        Object.entries(FEST)
+          .map(([k, v]) => `<button data-f="${k}" class="${k === cfg.fest ? 'p' : ''}">${v}</button>`)
+          .join('') +
+        `</div><div class="row"><button id="snd">${
+          cfg.sound ? '🔊 เสียงบรรยากาศ: เปิด' : '🔇 เสียงบรรยากาศ: ปิด'
+        }</button></div>`
+    );
+    dlg.querySelectorAll<HTMLButtonElement>('[data-f]').forEach((b) => {
+      b.onclick = () => {
+        cfg.fest = b.dataset.f || 'normal';
+        putJson('kookkik-set', cfg);
+        fest(cfg.fest);
+        sound();
+        settings();
+      };
+    });
+    const sndBtn = dlg.querySelector<HTMLButtonElement>('#snd');
+    if (sndBtn) {
+      sndBtn.onclick = () => {
+        cfg.sound = !cfg.sound;
+        putJson('kookkik-set', cfg);
+        sound();
+        settings();
+      };
+    }
+  }
+  opts.settingsBtn.onclick = settings;
+
+  function putHandle(btn: HTMLButtonElement, v: THREE.Vector3) {
+    v.project(cam);
+    btn.style.display = v.z < 1 ? 'block' : 'none';
+    btn.style.left = ((v.x + 1) / 2) * window.innerWidth + 'px';
+    btn.style.top = ((1 - v.y) / 2) * window.innerHeight + 'px';
+  }
+
+  const clock = new T.Clock();
+  R.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 0.05);
+    const t = clock.elapsedTime;
+
+    for (const f of folks) {
+      const idx = f.n ?? 0;
+      const [x, z] = PATH[idx];
+      const dx = x - f.position.x;
+      const dz = z - f.position.z;
+      const d = Math.hypot(dx, dz);
+      let w = 0;
+      if ((f.wait ?? 0) > 0) {
+        f.wait = (f.wait ?? 0) - dt;
+        f.rotation.z = Math.sin(t * 2) * 0.04;
+      } else if (d < 0.05) {
+        f.n = (idx + 1) % PATH.length;
+        f.wait = [3, 5, 6].includes((f.n + 8) % 9) ? 2.5 : 0;
+      } else {
+        const s = Math.min(d, dt * 1.1);
+        f.position.x += (dx / d) * s;
+        f.position.z += (dz / d) * s;
+        f.rotation.y = Math.atan2(dx, dz);
+        w = Math.sin(t * 9) * 0.6;
+        f.rotation.z = w * 0.08;
+      }
+      f.legs[0].rotation.x = w;
+      f.legs[1].rotation.x = -w;
+    }
+
+    bear.position.y = Math.abs(Math.sin(t * 2.5)) * 0.06;
+    bear.rotation.z = Math.sin(t * 2) * 0.07;
+
+    for (const s of steam) {
+      const k = (t * 0.4 + s.userData.st) % 1;
+      s.position.y = 1.3 + k * 0.9;
+      s.position.x = -0.6 + Math.sin(k * 6) * 0.08;
+      s.scale.setScalar(0.4 + k * (1 - k) * 3);
+    }
+
+    // Festival animation (drops & blinking lights)
+    for (const d of drops) {
+      d.position.y -= (d.userData.v || 1) * dt;
+      if (d.position.y < 0) d.position.y = 5;
+    }
+    blink.forEach((m, i) => {
+      m.emissiveIntensity = Math.sin(t * 4 + i * 1.6) > 0 ? 1 : 0.15;
+    });
+
+    // แอนิเมชันหมุนเปิด/ปิดประตูหลังร้าน (ห้องสต็อค)
+    const targetBackDoorAngle = stockUnlocked ? Math.PI * 0.56 : 0;
+    backDoorPivot.rotation.y += (targetBackDoorAngle - backDoorPivot.rotation.y) * Math.min(1, dt * 7);
+
+    if (fly) {
+      cam.position.lerp(fly.p, 0.08);
+      oc.target.lerp(fly.t, 0.08);
+      if (cam.position.distanceTo(fly.p) < 0.15) {
+        const i = fly.it;
+        fly = null;
+        if (i) shelf(i);
+      }
+    }
+
+    if (door) look(dt);
+    else oc.update();
+
+    opts.penBtn.style.display = 'none';
+    opts.hxBtn.style.display = 'none';
+    opts.hzBtn.style.display = 'none';
+
+    if (edit && sel && !isAnyModalOpen()) {
+      const a = sel.rot;
+      const v = (x: number, y: number, z: number) =>
+        new T.Vector3(
+          sel!.x + x * Math.cos(a) + z * Math.sin(a),
+          y,
+          sel!.z - x * Math.sin(a) + z * Math.cos(a)
+        );
+      putHandle(opts.penBtn, v(0, 2.4, 0));
+      putHandle(opts.hxBtn, v(1.1 * sel.sx, 0.3, 0));
+      putHandle(opts.hzBtn, v(0, 0.3, 0.55 * sel.sz));
+    }
+
+    R.render(S, cam);
+  });
+
+  return {
+    destroy() {
+      R.setAnimationLoop(null);
+      clearInterval(thailandClockTimer);
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (ac) {
+        ac.close().catch(() => {});
+        ac = null;
+      }
+      window.removeEventListener('pointermove', onWinPointerMoveDoor);
+      el.removeEventListener('pointermove', onCanvasPointerMoveEdge);
+      el.removeEventListener('pointerleave', onCanvasPointerLeave);
+      window.removeEventListener('blur', onWinBlur);
+      window.removeEventListener('wheel', onWheel, true);
+      window.removeEventListener('gesturestart', onPreventGesture);
+      window.removeEventListener('gesturechange', onPreventGesture);
+      el.removeEventListener('pointerdown', onCanvasPointerDown, true);
+      window.removeEventListener('pointermove', onWinPointerMoveDrag);
+      window.removeEventListener('pointerup', onWinPointerEnd);
+      window.removeEventListener('pointercancel', onWinPointerEnd);
+      window.removeEventListener('hashchange', route);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('pointerdown', onFirstPointer, true);
+      R.domElement.removeEventListener('webglcontextlost', onContextLost);
+      clearHover();
+      hoverHelper.geometry.dispose();
+      (hoverHelper.material as THREE.Material).dispose();
+      hoverGlowGeo.dispose();
+      hoverGlowMat.dispose();
+      oc.dispose();
+      R.dispose();
+      if (R.domElement.parentElement) {
+        R.domElement.parentElement.removeChild(R.domElement);
+      }
+    },
+    getProducts() {
+      return data.products.map((p) => ({ ...p }));
+    },
+    goToZone(zoneCode: string) {
+      const code = zoneCode.toUpperCase();
+      const it = data.items.find((i) => i.code && i.code.toUpperCase() === code);
+      if (!it) return false;
+      if (dlg.open) dlg.close();
+      go(it);
+      return true;
+    },
+    syncMemberAvatar,
+    focusMemberAvatar,
+    unlockStockRoom,
+    lockStockRoom,
+    focusStockRoom,
+    closeNativeDialog() {
+      clearHover();
+      if (dlg.open) dlg.close();
+    },
+    isWebGLAvailable() {
+      return true;
+    },
+  };
+}

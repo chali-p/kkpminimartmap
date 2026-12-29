@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>kookkikminimart - 3D Interactive Game Map</title>
+<meta name="claude:search" content="A cute 3D toy-diorama map of a minimart in Thai. Visitors rotate the shop, watch chibi shoppers, and tap shelves to see products on four levels; an owner mode moves, resizes and edits furniture. Roblox-like retail tycoon style.">
+<link href="https://fonts.googleapis.com/css2?family=Mali:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--c:#FAF6F0;--m:#5FB894;--o:#D96B43;--w:#D8B899;--t:#4a3a30}
+html,body{overscroll-behavior:none;margin:0;height:100%;overflow:hidden;font-family:Mali,sans-serif;color:var(--t);background:var(--c)}
+canvas{display:block;touch-action:none}
+button,input,select{font:inherit;color:var(--t);border-radius:12px;border:2px solid var(--w);background:#fff;padding:6px 12px}
+button{cursor:pointer}button.p{background:var(--o);border-color:var(--o);color:#fff}
+#bar{position:fixed;top:0;right:0;display:flex;gap:6px;padding:calc(10px + env(safe-area-inset-top)) 10px}
+#pen,.h{position:fixed;transform:translate(-50%,-50%);display:none;z-index:2}
+.h{width:26px;height:26px;padding:0;border-radius:50%;background:var(--m);border-color:#fff;color:#fff;touch-action:none;line-height:1}
+dialog{border:4px solid var(--m);border-radius:22px;background:var(--c);color:var(--t);width:min(520px,88vw);max-height:80vh;overflow:auto;overscroll-behavior:contain}
+.lv{display:flex;gap:6px;align-items:end;width:100%;min-height:52px;margin:0;border:0;border-bottom:10px solid var(--w);border-radius:4px;background:#fff;overflow:hidden}
+.lv.on{background:#CDE8DC}.lv i{flex:none;width:22px;height:30px;border-radius:5px}.lv b{margin-right:6px;white-space:nowrap}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:10px 0}
+.card{background:#fff;border-radius:14px;padding:10px;text-align:center}
+.card img{width:64px;height:64px;object-fit:contain}.ic{font-size:44px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.row input{flex:1;min-width:80px;width:0}
+fieldset{border:2px dashed var(--w);border-radius:14px}
+</style></head><body>
+<div id="bar"><button id="door">🚪 หน้าประตู</button><button id="home" aria-label="กลับไปดูทั้งร้าน">🏠</button><button id="mode">🛠️ จัดร้าน</button><button id="day" aria-label="กลางวัน/กลางคืน">🌙</button><button id="add" hidden>+ เพิ่มของ</button></div>
+<button id="pen" aria-label="แก้ไข">✏️</button><button class="h" id="hx" aria-label="ยืดกว้าง">↔</button><button class="h" id="hz" aria-label="ยืดลึก">↕</button>
+<dialog id="dlg"></dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $=s=>document.querySelector(s),T=THREE,MI=0x5FB894,OR=0xD96B43,CR=0xFAF6F0,OAK=0xD8B899,DK=0x6b4f3f,PAS=[0xf6a5b8,0xffd86b,0x8fd6c0,0xf4a261,0xa9c8f5,0xc7b0ea];
+const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;document.body.prepend(R.domElement);
+const S=new T.Scene(),cam=new T.PerspectiveCamera(40,innerWidth/innerHeight,.1,200);cam.position.set(-13,18,23);
+if(innerWidth<innerHeight)cam.position.multiplyScalar(1.6);
+const oc=new T.OrbitControls(cam,R.domElement);oc.enableDamping=true;oc.dampingFactor=.08;oc.rotateSpeed=.6;oc.maxPolarAngle=1.45;oc.minDistance=3;oc.maxDistance=80;
+const hemi=new T.HemisphereLight(0xffffff,0xc9b8a0,.75),sun=new T.DirectionalLight(0xfff1dd,.6);sun.position.set(6,14,9);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.radius=4;Object.assign(sun.shadow.camera,{left:-17,right:17,top:17,bottom:-17});S.add(hemi,sun);
+const MC={},mat=(c,o)=>o?new T.MeshStandardMaterial({color:c,roughness:.7,...o}):MC[c]||(MC[c]=new T.MeshStandardMaterial({color:c,roughness:.7}));
+const GC={};
+function rg(w,h,d){const k=[w,h,d]+'';if(GC[k])return GC[k];const b=Math.min(.05,w/5,h/5,d/5),x=w/2-b,y=h/2-b,s=new T.Shape();s.moveTo(-x,-y);s.lineTo(x,-y);s.lineTo(x,y);s.lineTo(-x,y);
+const g=new T.ExtrudeGeometry(s,{depth:d-2*b,bevelThickness:b,bevelSize:b,bevelSegments:2});g.translate(0,0,-(d-2*b)/2);return GC[k]=g}
+function mesh(p,g,c,x,y,z){const m=new T.Mesh(g,typeof c=='object'?c:mat(c));m.position.set(x,y,z);m.castShadow=!m.material.transparent;m.receiveShadow=true;p.add(m);return m}
+const box=(p,w,h,d,c,x,y,z)=>mesh(p,rg(w,h,d),c,x,y,z),cyl=(p,r,h,c,x,y,z,r2=r)=>mesh(p,new T.CylinderGeometry(r,r2,h,16),c,x,y,z),ball=(p,r,c,x,y,z)=>mesh(p,new T.SphereGeometry(r,14,10),c,x,y,z);
+/* อาคาร */
+const CREAM=0xf3ecdd,BR=0xc4684a;
+box(S,27,.3,19,0xe6e0d5,0,-.3,1.5);box(S,27,.04,3,0x77777d,0,-.13,9.5);for(let i=0;i<9;i++)box(S,1.4,.02,.14,0xffffff,-12+i*3,-.1,9.5);
+for(let i=0;i<22;i++)for(let j=0;j<12;j++)box(S,1,.1,1,(i+j)%2?0xbfe0d2:CR,-10.5+i,-.04,-6.5+j);
+const glass=mat(0xcfefff,{transparent:true,opacity:.14,depthWrite:false}),bulb=mat(0xfff0c8,{emissive:0xffc870,emissiveIntensity:.2}),lamps=[],doors=new T.Group();S.add(doors);
+function wall(x,z,w,ry){const g=new T.Group();g.position.set(x,0,z);g.rotation.y=ry;S.add(g);box(g,w,2.2,.04,glass,0,1.55,0);box(g,w,.16,.18,MI,0,2.72,0);box(g,w,.1,.16,MI,0,.55,0);
+const n=Math.ceil(w/2.5);for(let i=0;i<=n;i++)box(g,.1,2.2,.12,MI,-w/2+i*w/n,1.6,0);
+const b=Math.round(w/.6),u=w/b;for(let r=0;r<2;r++)for(let i=0;i<b;i++)box(g,u-.05,.21,.18,BR,-w/2+(i+.5)*u,.14+r*.24,0)}
+wall(-8.25,5,5.5,0);wall(1.35,5,9.3,0);wall(6.55,5,1.1,0);wall(10.15,5,1.7,0);wall(-11,-1,12,Math.PI/2);
+for(const [w,d,x,z] of[[22,.2,0,-7],[.2,12,11,-1],[.2,12,6,-1]]){box(S,w,2.8,d,CREAM,x,1.4,z);box(S,w+.1,.18,d+.1,MI,x,2.88,z)}
+for(const x of[-11,-5.6,-3.2,6,11])box(S,.4,3,.4,CREAM,x,1.5,5);
+for(const X of[-4.4,8.2]){for(const k of[-1,1]){box(doors,1.05,2.4,.05,glass,X+k*.56,1.25,5);box(doors,.08,2.5,.12,0xe8ecec,X+k*1.12,1.3,5);box(doors,.06,.7,.08,0x999999,X+k*.14,1.2,5.09)}box(doors,2.3,.1,.14,0xe8ecec,X,2.55,5);box(doors,1.8,.04,.8,OR,X,0,5.55)}
+const cv=document.createElement('canvas');cv.width=1024;cv.height=192;const tx=new T.CanvasTexture(cv);
+function sign(){const c=cv.getContext('2d');c.fillStyle='#5FB894';c.fillRect(0,0,1024,192);c.font='700 100px Mali,sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillStyle='#fff';c.fillText('kookkikminimart',512,100,960);tx.needsUpdate=true}
+sign();document.fonts&&document.fonts.load('700 100px Mali').then(sign,sign);
+const signM=mat(0xffffff,{map:tx,emissive:0xffffff,emissiveMap:tx,emissiveIntensity:0});
+box(S,2.9,.08,1,MI,-4.4,3.12,5.4).rotation.x=.3;box(S,2.9,.55,.1,MI,-4.4,2.75,5.86);mesh(S,new T.PlaneGeometry(2.8,.52),signM,-4.4,2.75,5.92);
+const c20=document.createElement('canvas');c20.width=1024;c20.height=192;const t20=new T.CanvasTexture(c20);
+function sign20(){const c=c20.getContext('2d');c.fillStyle='#D96B43';c.fillRect(0,0,1024,192);c.font='700 90px Mali,sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillStyle='#fff';c.fillText('ทุกอย่าง 20 บาทขึ้นไป',512,100,970);t20.needsUpdate=true}
+sign20();document.fonts&&document.fonts.load('700 90px Mali','ทุก').then(sign20,sign20);
+mesh(S,new T.PlaneGeometry(2.8,.52),mat(0xffffff,{map:t20}),8.2,2.9,5.25);
+box(S,2.3,2.6,.06,MI,-4.7,1.3,-6.88);box(S,1.9,2.4,.1,OAK,-4.7,1.2,-6.84);for(const y of[.65,1.75])box(S,1.4,.8,.04,0xc9a37e,-4.7,y,-6.78);box(S,.1,.45,.1,0xd9b24c,-4.05,1.2,-6.7);ball(S,.09,0xd9b24c,-4.05,1.45,-6.68);
+box(S,27,.3,1.2,0xe6e0d5,0,-.3,11.6);
+for(const x of[-9,0,9]){cyl(S,.08,4.4,0x55606a,x,2.05,11.5,.12);box(S,.1,.1,1.5,0x55606a,x,4.25,10.8);box(S,.55,.18,.45,0x55606a,x,4.2,10);ball(S,.17,bulb,x,4.06,10);const l=new T.PointLight(0xffd58a,0,12);l.position.set(x,3.8,9.6);S.add(l);lamps.push(l)}
+for(const x of[-7,0,8]){const l=new T.PointLight(0xffc880,0,9);l.position.set(x,2.4,0);S.add(l);lamps.push(l)}
+/* เฟอร์นิเจอร์ */
+const NAMES={shelf:'ชั้นวางสินค้า',fridge:'ตู้แช่',plant:'ต้นไม้',counter:'เคาน์เตอร์',candy:'ชั้นลูกอม',liquor:'ตู้เครื่องดื่มแอลกอฮอล์',chest:'ตู้แช่ของสด',baskets:'ตะกร้า'};
+const B={
+shelf(g,it){for(const x of[-1,1])box(g,.08,1.7,.6,OAK,x,.85,0);box(g,2,1.7,.05,0xcfa982,0,.85,-.28);for(let l=0;l<4;l++){const y=.12+l*.42;box(g,2,.06,.6,OAK,0,y,0);box(g,2,.07,.03,it.color||OAK,0,y,.31);
+for(let i=0;i<8;i++){const c=PAS[(i+l*2)%6],x=-.84+i*.24;if(/^[MNPQ]\d/.test(it.code)){const k=(i+l*3)%4;if(k==0){cyl(g,.1,.1,c,x,y+.08,.12,.06);cyl(g,.1,.1,c,x,y+.19,.12,.06)}else if(k==1){ball(g,.1,c,x,y+.13,.12)}else if(k==2){box(g,.2,.16,.24,c,x,y+.11,.1);box(g,.22,.04,.26,0xffffff,x,y+.21,.1)}else{cyl(g,.07,.28,c,x,y+.17,.12);cyl(g,.03,.06,0xffffff,x,y+.34,.12)}}else if(/^H\d/.test(it.code)){const k=(i+l)%4;if(k==0){for(let j=0;j<3;j++)box(g,.05,.27,.22,PAS[(i+j+l)%6],x-.06+j*.06,y+.17,.1)}else if(k==1){cyl(g,.08,.12,c,x,y+.09,.12);for(let j=-1;j<2;j++){cyl(g,.015,.2,[0xffd21f,0xe0262f,0x2f6fd0][j+1],x+j*.04,y+.23,.12).rotation.z=-j*.18;ball(g,.018,0xf2c9a0,x+j*.058,y+.33,.12)}}else if(k==2){for(let j=0;j<4;j++){box(g,.2,.045,.24,PAS[(i+j)%6],x,y+.06+j*.052,.1);box(g,.03,.047,.242,0xffffff,x-.07,y+.06+j*.052,.1)}}else{box(g,.05,.3,.02,0xffd86b,x-.05,y+.18,.16).rotation.z=.25;cyl(g,.05,.15,0xffffff,x+.04,y+.11,.1);cyl(g,.025,.06,0xe0262f,x+.04,y+.21,.1)}}else if(/^A[1-3]$/.test(it.code)){const d=[0x5a2416,0xff8a1f,0x2faa4a,0xe0262f,0x8a3fbf,0xffd21f][(i+l)%6];if(l%2){cyl(g,.085,.22,d,x,y+.14,.12);cyl(g,.088,.07,0xffffff,x,y+.14,.12);cyl(g,.075,.02,0xcfd6da,x,y+.26,.12)}else{cyl(g,.08,.22,d,x,y+.14,.12);cyl(g,.083,.07,0xffffff,x,y+.13,.12);cyl(g,.03,.09,d,x,y+.29,.12,.08);cyl(g,.035,.04,0xe0262f,x,y+.35,.12)}}else if(String(it.code).startsWith('MK')){box(g,.17,.24,.2,i%2?0xffffff:0xbfdcf7,x,y+.15,.1);box(g,.17,.06,.2,0x4a7fd0,x,y+.3,.1)}else if((l+i>>1)%2){cyl(g,.08,.26,c,x,y+.16,.1);cyl(g,.035,.07,0xffffff,x,y+.32,.1)}else box(g,.18,.22,.22,c,x,y+.14,.1)}}},
+fridge(g){box(g,1.4,2,.1,MI,0,1,-.35);for(const x of[-.7,.7])box(g,.1,2,.8,MI,x,1,0);for(const y of[.08,2])box(g,1.5,.16,.8,MI,0,y,0);
+box(g,1.3,1.8,.02,mat(0xe8f8ff,{emissive:0x9fd8ff,emissiveIntensity:.5}),0,1.05,-.28);for(let l=0;l<4;l++){box(g,1.3,.03,.6,0xffffff,0,.22+l*.44,0);for(let i=0;i<6;i++)cyl(g,.075,.28,PAS[(i+l)%6],-.53+i*.21,.38+l*.44,.1)}box(g,1.3,1.8,.02,glass,0,1.05,.38)},
+counter(g){for(const [w,d,x,z] of[[2.4,.7,0,0],[.7,1,-.85,-.8]]){box(g,w,.85,d,OAK,x,.43,z);box(g,w+.1,.08,d+.1,CR,x,.9,z)}for(let i=0;i<12;i++)box(g,.08,.7,.05,OR,-1.05+i*.19,.43,.37);
+box(g,.45,.3,.06,DK,.4,1.2,0);box(g,.06,.15,.06,DK,.4,1,0);box(g,.14,.1,.2,DK,-.05,1,.1);box(g,.22,.28,.03,0xffffff,-.4,1.08,.15);box(g,.12,.12,.01,DK,-.4,1.1,.17);box(g,.24,.14,.18,0xa9c8f5,.9,1,.05);box(g,.4,.18,.3,OR,-.85,1.02,-.9);cyl(g,.1,.16,OR,-.85,1.02,0);ball(g,.15,MI,-.85,1.22,0)},
+candy(g){for(let l=0;l<2;l++){box(g,1.6,.05,.4,OAK,0,.2+l*.3,-l*.08);for(let i=0;i<7;i++)cyl(g,.09,.17,[0xf6a5b8,0xffd86b,0x8fd6c0,0xf4a261][(i+l)%4],-.66+i*.22,.32+l*.3,-l*.08)}for(const x of[-.82,.82])box(g,.05,.65,.4,DK,x,.33,0)},
+liquor(g){box(g,1.4,2.1,.08,DK,0,1.05,-.22);for(const x of[-.7,.7])box(g,.08,2.1,.5,DK,x,1.05,0);box(g,1.3,.04,.04,bulb,0,2,-.15);for(let l=0;l<4;l++){box(g,1.4,.05,.5,DK,0,.2+l*.5,0);for(let i=0;i<6;i++){const c=[0x4c8c5a,0x7a4a2a,0xd69a3a,0xcfe8ee][(i+l)%4],h=i%2?.22:.3,x=-.53+i*.21,y=.22+l*.5;cyl(g,.07,h,c,x,y+h/2,0);cyl(g,.025,.1,c,x,y+h+.05,0)}}},
+chest(g,it){box(g,1.6,.75,.85,0xffffff,0,.4,0);box(g,1.66,.1,.9,MI,0,.82,0);for(let i=0;i<10;i++){const x=-.58+(i%5)*.29,z=i<5?-.2:.18;if(String(it.name).includes('ไอศ')){box(g,.13,.09,.26,[0xf6a5b8,0x8b5a3c,0xfff1c9,0x8fd6c0,0xc7b0ea][i%5],x,.91,z);box(g,.04,.05,.12,OAK,x,.91,z+.17)}else if(i%3==0){box(g,.24,.1,.28,0xd9534f,x,.9,z);box(g,.18,.02,.06,0xffffff,x,.96,z)}else if(i%3==1){ball(g,.11,0x57a84a,x,.91,z)}else{box(g,.24,.1,.28,0xa9c8f5,x,.9,z);ball(g,.07,0xf4845f,x,.96,z).scale.set(1.5,.6,1)}}
+if(String(it.name).includes('ไอศ')){cyl(g,.16,.45,0xd9a05b,0,1.3,-.35,.02);ball(g,.18,0xf6a5b8,0,1.6,-.35);ball(g,.14,0xfff1c9,0,1.83,-.35)}box(g,1.5,.03,.78,glass,0,1.02,0);box(g,1,.1,.02,OR,0,.45,.44)},
+plant(g){cyl(g,.28,.45,OR,0,.23,0,.2);cyl(g,.03,.5,DK,0,.65,0);for(let i=0;i<9;i++)ball(g,.2,i%2?MI:0x3f9672,Math.sin(i*2.4)*.25,.75+i*.07,Math.cos(i*2.4)*.25).scale.y=.55},
+baskets(g){for(let i=0;i<5;i++){box(g,.55,.16,.4,i%2?MI:OR,0,.1+i*.14,0)}box(g,.4,.04,.04,DK,0,.85,0)}};
+const F=(type,x,z,rot=0,code='',name='',color='#5FB894')=>({id:Math.random().toString(36).slice(2),type,x,z,rot,sx:1,sz:1,code,name,color});
+const layout=()=>{const H=Math.PI/2,a=[];
+const put=(t,x,z,rot,sx,c,n)=>{const o=F(t,x,z,rot,c,n,'#D8B899');o.sx=sx;a.push(o)};
+const row=(c,n,x,z,dx,dz,rot,sx,name,k=1)=>{for(let i=0;i<n;i++)put('shelf',x+dx*i,z+dz*i,rot,sx,c+(i+k),name)};
+row('A',3,-10.55,-3.2,0,2.7,H,1.2,'ฝั่งซ้าย');row('B',2,-9.7,-6.6,2,0,0,1,'ผนังหลัง');row('B',4,-1.7,-6.6,2,0,0,1,'ผนังหลัง',5);
+[-8.2,-5.7,-3.2,-.7,1.8].forEach((x,i)=>{const c='CDEFG'[i],n=i<3?3:2;row(c,n,x-.31,-3.45,0,2.5,-H,1.25,'แถวกลาง');row(c,n,x+.31,-3.45,0,2.5,H,1.25,'แถวกลาง',n+1)});
+row('H',2,5.55,-3.3,0,2.8,-H,1.4,'ติดผนังกั้น');
+row('M',2,7.4,-6.6,2.2,0,0,1.1,'ห้อง 2 ผนังหลัง');row('N',3,8.19,-3.45,0,2.5,-H,1.25,'ห้อง 2 แถวกลาง');row('N',3,8.81,-3.45,0,2.5,H,1.25,'ห้อง 2 แถวกลาง',4);row('Q',3,6.45,-3.45,0,2.5,H,1.25,'สินค้า 20 บาทขึ้นไป');row('P',3,10.55,-3.45,0,2.5,-H,1.25,'ห้อง 2 ฝั่งขวา');
+[1.35,3.05,4.75].forEach((x,i)=>put('liquor',x,4.68,2*H,1.2,'L'+(i+1),'เครื่องดื่มแอลกอฮอล์'));
+[-9.95,-8.2,-6.45].forEach((x,i)=>put('shelf',x,4.65,2*H,.85,'MK'+(i+1),'นม'));
+put('counter',-.8,3,-H,1,'','');put('candy',-1.45,3,-H,1,'','');put('plant',-10.4,3.9,0,1,'','');
+put('fridge',-7,5.6,0,1.4,'K1','ตู้แช่เครื่องดื่ม');for(let i=0;i<4;i++)put('chest',-1.9+i*1.9,5.7,0,1.1,'','ตู้แช่ของสด');return a};
+let data={v:6,base:'',items:layout(),products:[{name:'สบู่ก้อนอิงอร (ทุกสูตร)',size:'160 กรัม',price:35,zone:'A1',shelf_level:2,barcode:'',image_url:''}]};
+try{const s=JSON.parse(localStorage.getItem('kookkik'));if(s&&s.items)data=s}catch(e){}
+if(data.v===4){data.items=data.items.filter(i=>i.code!='B3'&&i.code!='B4'&&i.type!='liquor').concat(layout().filter(i=>i.type=='liquor'));data.v=5}
+if(data.v===5){data.items.push(...layout().filter(i=>String(i.code).startsWith('MK')));data.items.forEach(i=>{if(i.type=='plant'&&i.z==4.4)i.z=3.9});data.v=6}
+if(data.v!==6){data.v=6;data.items=layout()}
+data.items.forEach(i=>{if(/^A[1-3]$/.test(i.code)&&i.name=='ฝั่งซ้าย')i.name='น้ำอัดลม'});
+data.items.forEach(i=>{if(/^H\d/.test(i.code)&&i.name=='ติดผนังกั้น')i.name='เครื่องเขียน'});
+data.items.forEach(i=>{if(/^[MNP]\d/.test(i.code)&&String(i.name).startsWith('ห้อง 2'))i.name='สินค้า 20 บาทขึ้นไป'});
+if(!data.items.some(i=>i.type=='chest'&&String(i.name).includes('ไอศ'))){const f=data.items.filter(i=>i.type=='chest').sort((a,b)=>a.x-b.x)[0];if(f)f.name='ตู้แช่ไอศกรีม'}
+if(!data.items.some(i=>/^Q\d/.test(i.code))){data.items.forEach(i=>{if(/^N\d/.test(i.code)&&(i.x==7.89||i.x==8.51))i.x+=.3});data.items.push(...layout().filter(i=>/^Q\d/.test(i.code)))}
+const save=()=>{try{localStorage.setItem('kookkik',JSON.stringify(data))}catch(e){}};
+let steam=[],groups=[],sel=null,edit=false,fly=null;
+function draw(){groups.forEach(g=>S.remove(g));steam=[];groups=data.items.map(it=>{const g=new T.Group();g.userData.it=it;B[it.type](g,it);place(g);S.add(g);return g})}
+function place(g){const i=g.userData.it;g.position.set(i.x,0,i.z);g.rotation.y=i.rot;g.scale.set(i.sx,1,i.sz)}
+draw();
+/* ตัวละคร */
+function chibi(shirt,bear){const g=new T.Group(),skin=bear?0xb98560:0xffd7b0,legs=[];for(const x of[-.13,.13]){const p=new T.Group();p.position.set(x,.4,0);box(p,.18,.4,.2,bear?skin:0x55729a,0,-.2,0);g.add(p);legs.push(p)}
+box(g,.5,.5,.32,shirt,0,.65,0);box(g,.55,.5,.48,skin,0,1.18,0);for(const x of[-.13,.13])ball(g,.04,0x332018,x,1.22,.25);
+if(bear){for(const x of[-.22,.22])ball(g,.11,skin,x,1.45,0);ball(g,.1,CR,0,1.08,.24);cyl(g,.18,.2,0xffffff,0,1.55,0);ball(g,.24,0xffffff,0,1.72,0).scale.y=.6;box(g,.4,.42,.04,MI,0,.62,.18)}else box(g,.6,.2,.54,DK,0,1.46,0);
+for(const x of[-.34,.34])box(g,.14,.4,.18,skin,x,.68,0);g.legs=legs;S.add(g);return g}
+const bear=chibi(CR,true);bear.position.set(.2,0,3);bear.rotation.y=-Math.PI/2;
+const PATH=[[-4.4,9],[-4.4,4],[-6.95,3.8],[-9.4,3.5],[-9.4,-5.4],[-6.95,-5.4],[-6.95,3.8],[-4.4,3.8],[-4.4,4.2]];
+const folks=[0xf6a5b8,0xa9c8f5,0xffd86b].map((c,i)=>{const g=chibi(c);g.n=i*3+1;g.position.set(PATH[i*3][0],0,PATH[i*3][1]);g.wait=0;return g});
+/* UI */
+const dlg=$('#dlg'),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const open=h=>{dlg.innerHTML=h+'<div class="row"><button data-x>ปิด</button></div>';dlg.open||dlg.showModal();dlg.querySelector('[data-x]').onclick=()=>dlg.close()};
+function shelf(it,lv=2){const P=data.products.filter(p=>p.zone==it.code),at=n=>P.filter(p=>p.shelf_level==n);
+open(`<h3>${esc(it.code)} ${esc(it.name)}</h3>`+[1,2,3,4].map(n=>`<button class="lv ${n==lv?'on':''}" data-l="${n}"><b>ชั้น ${n}</b>${at(n).map((p,i)=>`<i style="background:#${PAS[i%6].toString(16)}"></i>`).join('')}</button>`).join('')+
+`<div class="cards">${at(lv).map(p=>`<div class="card">${p.image_url?`<img src="${esc(p.image_url)}" alt="">`:'<div class="ic">🧺</div>'}<div>${esc(p.name)}</div><small>${esc(p.size)}</small><h3>${esc(p.price)} บาท</h3>${p.barcode?`<small>บาร์โค้ด ${esc(p.barcode)}</small>`:''}</div>`).join('')||'ชั้นนี้ยังไม่มีสินค้า'}</div>`);
+dlg.querySelectorAll('[data-l]').forEach(b=>b.onclick=()=>shelf(it,+b.dataset.l));dlg.querySelectorAll('img').forEach(i=>i.onerror=()=>i.outerHTML='<div class="ic">🧺</div>')}
+const KEYS=[['name','ชื่อสินค้า'],['size','ขนาด'],['price','ราคา'],['barcode','บาร์โค้ด'],['image_url','ลิงก์รูป']];
+function editor(it){const P=data.products.filter(p=>p.zone==it.code&&it.code),link=(data.base||'')+'#zone-'+it.code;
+open(`<h3>แก้ไข${NAMES[it.type]}</h3><div class="row"><input id="code" placeholder="รหัสโซน เช่น A1" value="${esc(it.code)}"><input id="nm" placeholder="ชื่อโซน" value="${esc(it.name)}"><input id="col" type="color" value="${it.color}"></div>
+<div class="row"><button id="rot">หมุน 90°</button><button id="del">ลบชิ้นนี้</button></div>`+(it.code?`${P.map((p,i)=>`<fieldset data-i="${i}">${KEYS.map(([k,l])=>`<div class="row"><input data-k="${k}" ${k=='price'?'type="number" min="0" step="1"':''} placeholder="${l}" value="${esc(p[k])}"></div>`).join('')}<div class="row"><select data-k="shelf_level">${[1,2,3,4].map(n=>`<option value="${n}" ${n==p.shelf_level?'selected':''}>ชั้น ${n}</option>`).join('')}</select><button data-rm>ลบสินค้า</button></div></fieldset>`).join('')}
+<button class="p" id="np">+ เพิ่มสินค้า</button><p>ลิงก์ร้าน (วางลิงก์เว็บครั้งเดียว ใช้ได้ทุกโซน)</p><div class="row"><input id="base" value="${esc(data.base)}" placeholder="https://..."></div><div class="row"><input id="lk" readonly value="${esc(link)}"><button id="cp">คัดลอกลิงก์</button></div>`:''));
+const q=s=>dlg.querySelector(s),re=()=>{save();draw();editor(it)};
+q('#code').onchange=e=>{const v=e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g,'');if(v&&data.items.some(o=>o!=it&&o.code==v)){e.target.value=it.code;return alertMsg(e.target)}P.forEach(p=>p.zone=v);it.code=v;re()};
+q('#nm').onchange=e=>{it.name=e.target.value;save()};q('#col').onchange=e=>{it.color=e.target.value;re()};
+q('#rot').onclick=()=>{it.rot+=Math.PI/2;save();draw()};
+q('#del').onclick=e=>{if(!e.target.dataset.ok){e.target.dataset.ok=1;e.target.textContent='กดอีกครั้งเพื่อลบ';return}data.items=data.items.filter(o=>o!=it);data.products=data.products.filter(p=>!P.includes(p));select(null);save();draw();dlg.close()};
+if(!it.code)return;
+q('#np').onclick=()=>{data.products.push({name:'สินค้าใหม่',size:'',price:0,zone:it.code,shelf_level:1,barcode:'',image_url:''});re()};
+dlg.querySelectorAll('fieldset').forEach(f=>{const p=P[f.dataset.i];f.querySelectorAll('[data-k]').forEach(e=>e.onchange=()=>{const k=e.dataset.k;p[k]=k=='price'?Math.max(0,Math.round(e.value)||0):k=='shelf_level'?+e.value:e.value;save()});f.querySelector('[data-rm]').onclick=()=>{data.products.splice(data.products.indexOf(p),1);re()}});
+q('#base').onchange=e=>{data.base=e.target.value.split('#')[0].trim();re()};
+q('#cp').onclick=e=>{q('#lk').select();const ok=()=>e.target.textContent='คัดลอกแล้ว';navigator.clipboard?navigator.clipboard.writeText(q('#lk').value).then(ok,()=>{}):document.execCommand('copy')&&ok()}}
+const alertMsg=e=>{e.setCustomValidity('รหัสนี้มีแล้ว');e.reportValidity();e.setCustomValidity('')};
+function select(g){sel=g?g.userData.it:null}
+const ray=new T.Raycaster(),floor=new T.Plane(new T.Vector3(0,1,0),0),el=R.domElement;
+function aim(e){ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:1-e.clientY/innerHeight*2},cam)}
+const onFloor=e=>{aim(e);return ray.ray.intersectPlane(floor,new T.Vector3())};
+let down=null,drag=null,door=false,lastX=0;
+const DIR=1,tp=new T.Vector3(),sight=()=>new T.Vector3(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch));
+let yaw=0,pitch=0,wy=0,wp=0,edge=0,lastY=0;
+let room=0,next=null;
+const clampIn=()=>{const [a,b]=room?[6.5,10.5]:[-10,5.3];tp.x=Math.min(b,Math.max(a,tp.x));tp.z=Math.min(4.4,Math.max(-6,tp.z));tp.y=1.7;wp=Math.min(.6,Math.max(-.8,wp))};
+function setDoor(on,move,x){next=null;if(door&&!on)oc.target.copy(cam.position).addScaledVector(sight(),3);door=on;edge=0;oc.enabled=!on;$('#door').textContent=on?'🏠 ทั้งร้าน':'🚪 หน้าประตู';if(on){fly=null;room=x>5?1:0;const X=room?8.2:-4.4;tp.set(X,1.7,8.5);next=new T.Vector3(X,1.7,4);yaw=wy=0;pitch=wp=-.15}else if(move){const p=new T.Vector3(-13,18,23).multiplyScalar(innerWidth<innerHeight?1.6:1);fly={p,t:new T.Vector3()}}}
+function look(dt){const k=1-Math.exp((next||cam.position.distanceTo(tp)>1?-3.5:-10)*dt);if(next&&cam.position.distanceTo(tp)<.4){tp.copy(next);next=null}if(!dlg.open)wy+=edge*.5*dt;yaw+=(wy-yaw)*k;pitch+=(wp-pitch)*k;cam.position.lerp(tp,k);cam.lookAt(sight().add(cam.position))}
+function walk(d){tp.x+=Math.sin(wy)*d;tp.z-=Math.cos(wy)*d;clampIn()}
+function walkTo(e){aim(e);const h=ray.intersectObjects(S.children,true).find(h=>!h.object.material.transparent);if(!h)return;const dx=h.point.x-tp.x,dz=h.point.z-tp.z;wy=yaw+Math.atan2(Math.sin(Math.atan2(dx,-dz)-yaw),Math.cos(Math.atan2(dx,-dz)-yaw));walk(Math.max(0,Math.hypot(dx,dz)-1.8))}
+$('#door').onclick=()=>setDoor(!door,true);
+addEventListener('pointermove',e=>{if(!door||!down||!e.isPrimary)return;wy+=DIR*(e.clientX-lastX)*.004;wp-=DIR*(e.clientY-lastY)*.003;lastX=e.clientX;lastY=e.clientY;clampIn()});
+el.addEventListener('pointermove',e=>{const x=e.clientX/innerWidth;edge=door&&!down&&e.pointerType=='mouse'?x<.08?-1:x>.92?1:0:0});el.addEventListener('pointerleave',()=>edge=0);addEventListener('blur',()=>edge=0);
+addEventListener('wheel',e=>{if(dlg.contains(e.target))return;e.preventDefault();e.stopPropagation();const u=e.deltaMode==1?16:1,c=v=>Math.max(-100,Math.min(100,v*u)),dx=c(e.deltaX),dy=c(e.deltaY);fly=null;if(door){if(!e.ctrlKey)wy+=dx*.0025;walk(-dy*(e.ctrlKey?.03:.006))}else{const v=cam.position.clone().sub(oc.target);if(!e.ctrlKey)v.applyAxisAngle(floor.normal,dx*.0025);v.setLength(Math.min(80,Math.max(3,v.length()*Math.exp(dy*(e.ctrlKey?.01:.0015)))));cam.position.copy(oc.target).add(v)}},{passive:false,capture:true});
+for(const n of['gesturestart','gesturechange'])addEventListener(n,e=>e.preventDefault());
+el.addEventListener('pointerdown',e=>{if(!e.isPrimary)return;fly=null;down=[e.clientX,e.clientY];lastX=e.clientX;lastY=e.clientY;edge=0;aim(e);down.door=ray.intersectObject(doors,true)[0]?.point.x;let o=ray.intersectObjects(groups,true)[0]?.object;while(o&&!o.userData.it)o=o.parent;down.g=o;
+if(edit){select(o);const p=o&&onFloor(e);if(p){drag={g:o,dx:o.position.x-p.x,dz:o.position.z-p.z};oc.enabled=false}}},true);
+addEventListener('pointermove',e=>{if(!drag)return;const p=onFloor(e);if(!p)return;const i=drag.g.userData.it;if(drag.axis){const d=p.sub(drag.g.position).applyAxisAngle(floor.normal,-i.rot);i['s'+drag.axis]=Math.min(3,Math.max(.5,Math.abs(d[drag.axis])/(drag.axis=='x'?1.1:.55)))}else{i.x=Math.min(12.5,Math.max(-12.5,p.x+drag.dx));i.z=Math.min(9,Math.max(-8,p.z+drag.dz))}place(drag.g)});
+for(const ev of['pointerup','pointercancel'])addEventListener(ev,e=>{if(drag){drag=null;oc.enabled=!door;save()}else if(ev=='pointerup'&&!edit&&down&&Math.hypot(e.clientX-down[0],e.clientY-down[1])<6){const it=down.g?.userData.it;if(it?.code)door?shelf(it):go(it);else if(door)walkTo(e);else if(down.door!=null)setDoor(true,true,down.door);else zoom(e)}down=null});
+for(const a of['x','z'])$('#h'+a).onpointerdown=e=>{e.preventDefault();const g=groups.find(g=>g.userData.it==sel);if(g){drag={g,axis:a};oc.enabled=false}};
+function zoom(e){aim(e);const h=ray.intersectObjects(S.children,true).find(h=>!h.object.material.transparent);if(!h)return;setDoor(false);const t=h.point.clone();t.y=Math.min(1.6,Math.max(.4,t.y));const v=cam.position.clone().sub(t),d=Math.max(4,v.length()*.5),p=t.clone().add(v.setLength(d));p.y=Math.max(p.y,t.y+d*.35);fly={t,p}}
+$('#home').onclick=()=>setDoor(false,true);
+function go(it){setDoor(false);const n=new T.Vector3(Math.sin(it.rot),0,Math.cos(it.rot)),t=new T.Vector3(it.x,.9,it.z);fly={t,p:t.clone().addScaledVector(n,5).setY(4.5),it}}
+function route(){const c=decodeURIComponent(location.hash.startsWith('#zone-')?location.hash.slice(6):new URLSearchParams(location.search).get('zone')||'').toUpperCase(),it=data.items.find(i=>i.code&&i.code==c);if(it){dlg.close();go(it)}}
+addEventListener('hashchange',route);route();
+$('#pen').onclick=()=>sel&&editor(sel);
+$('#mode').onclick=e=>{if(door)setDoor(false,true);edit=!edit;select(null);e.target.textContent=edit?'🚶 เดินเล่น':'🛠️ จัดร้าน';$('#add').hidden=!edit};
+$('#add').onclick=()=>{open('<h3>เพิ่มของ</h3><div class="row">'+Object.entries(NAMES).map(([k,v])=>`<button data-a="${k}">${v}</button>`).join('')+'</div>');dlg.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{const k=b.dataset.a;let n=1;while(data.items.some(i=>i.code=='N'+n))n++;const it=F(k,0,0,0,k=='shelf'||k=='fridge'?'N'+n:'',NAMES[k]);data.items.push(it);sel=it;save();draw();dlg.close()})};
+let night=false;const day=new T.Color(0xdcf0f5),dark=new T.Color(0x1b2450);S.background=day.clone();
+$('#day').onclick=e=>{night=!night;e.target.textContent=night?'☀️':'🌙';S.background.copy(night?dark:day);hemi.intensity=night?.3:.75;sun.intensity=night?.12:.6;lamps.forEach(l=>l.intensity=night?1.1:0);signM.emissiveIntensity=night?.75:0;bulb.emissiveIntensity=night?1:.2};
+function put(id,v){const b=$(id);v.project(cam);b.style.display=v.z<1?'block':'none';b.style.left=(v.x+1)/2*innerWidth+'px';b.style.top=(1-v.y)/2*innerHeight+'px'}
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
+const clock=new T.Clock();
+R.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),.05),t=clock.elapsedTime;
+for(const f of folks){const [x,z]=PATH[f.n],dx=x-f.position.x,dz=z-f.position.z,d=Math.hypot(dx,dz);let w=0;if(f.wait>0){f.wait-=dt;f.rotation.z=Math.sin(t*2)*.04}else if(d<.05){f.n=(f.n+1)%PATH.length;f.wait=[3,5,6].includes((f.n+8)%9)?2.5:0}else{const s=Math.min(d,dt*1.1);f.position.x+=dx/d*s;f.position.z+=dz/d*s;f.rotation.y=Math.atan2(dx,dz);w=Math.sin(t*9)*.6;f.rotation.z=w*.08}f.legs[0].rotation.x=w;f.legs[1].rotation.x=-w}
+bear.position.y=Math.abs(Math.sin(t*2.5))*.06;bear.rotation.z=Math.sin(t*2)*.07;
+for(const s of steam){const k=(t*.4+s.userData.st)%1;s.position.y=1.3+k*.9;s.position.x=-.6+Math.sin(k*6)*.08;s.scale.setScalar(.4+k*(1-k)*3)}
+if(fly){cam.position.lerp(fly.p,.08);oc.target.lerp(fly.t,.08);if(cam.position.distanceTo(fly.p)<.15){const i=fly.it;fly=null;if(i)shelf(i)}}
+if(door)look(dt);else oc.update();
+for(const id of['#pen','#hx','#hz'])$(id).style.display='none';
+if(edit&&sel&&!dlg.open){const a=sel.rot,v=(x,y,z)=>new T.Vector3(sel.x+x*Math.cos(a)+z*Math.sin(a),y,sel.z-x*Math.sin(a)+z*Math.cos(a));put('#pen',v(0,2.4,0));put('#hx',v(1.1*sel.sx,.3,0));put('#hz',v(0,.3,.55*sel.sz))}
+R.render(S,cam)});
+</script><script>
+/* สมาชิก + ธีมเทศกาล */
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}},put2=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const mem=load('kookkik-mem',{list:[],cur:null}),cfg=load('kookkik-set',{fest:'normal',sound:false});
+const me=()=>mem.list.find(m=>m.pin===mem.cur),mb=document.createElement('button'),sb=document.createElement('button');
+sb.textContent='⚙️';sb.setAttribute('aria-label','ตั้งค่า');$('#bar').append(sb,mb);$('#bar').style.cssText='flex-wrap:wrap;justify-content:flex-end;left:0;pointer-events:none';$('#bar').querySelectorAll('button').forEach(b=>b.style.pointerEvents='auto');
+const label=()=>mb.textContent=me()?'👤 '+me().name:'เข้าสู่ระบบ / สมัครสมาชิก';label();
+data.products.forEach(p=>p.id=p.id||Math.random().toString(36).slice(2));save();
+function member(tab='in',msg=''){const m=me();if(m){const f=data.products.filter(p=>m.favs.includes(p.id));
+open(`<h3>สวัสดีคุณ ${esc(m.name)}</h3><p>รายการอยากซื้อ</p>${f.map(p=>`<div class="row"><span>${esc(p.name)} ${esc(p.price)} บาท (โซน ${esc(p.zone)})</span><button data-r="${p.id}">เอาออก</button></div>`).join('')||'ยังไม่มีรายการ แตะ 🤍 ที่สินค้าในเชลฟ์เพื่อบันทึก'}<div class="row"><button id="out">ออกจากระบบ</button></div>`);
+dlg.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{m.favs=m.favs.filter(i=>i!=b.dataset.r);put2('kookkik-mem',mem);member()});$('#out').onclick=()=>{mem.cur=null;put2('kookkik-mem',mem);label();dlg.close()};return}
+const up=tab=='up',pin='inputmode="numeric" maxlength="4" type="password" autocomplete="off"';
+open(`<div class="row"><button id="t1" class="${up?'':'p'}">เข้าสู่ระบบ</button><button id="t2" class="${up?'p':''}">สมัครสมาชิกใหม่</button></div>${up?'<div class="row"><input id="nn" placeholder="ชื่อเล่น" maxlength="20"></div>':''}<div class="row"><input id="pin" ${pin} placeholder="PIN 4 หลัก"><button class="p" id="go">${up?'สมัคร':'เข้าสู่ระบบ'}</button></div><p>${msg}</p><small>ข้อมูลเก็บในเครื่องนี้เท่านั้น อย่าใช้รหัสเดียวกับบัตรธนาคาร</small>`);
+$('#t1').onclick=()=>member('in');$('#t2').onclick=()=>member('up');
+$('#go').onclick=()=>{const v=$('#pin').value,n=up?$('#nn').value.trim():'',u=mem.list.find(x=>x.pin===v);
+if(!/^\d{4}$/.test(v))return member(tab,'กรอกตัวเลขให้ครบ 4 หลัก');if(up&&!n)return member(tab,'กรอกชื่อเล่นก่อน');if(up&&u)return member(tab,'รหัสนี้มีคนใช้แล้ว ลองรหัสอื่น');if(!up&&!u)return member(tab,'ไม่พบรหัสนี้ ลองใหม่หรือสมัครสมาชิก');
+if(up)mem.list.push({name:n,pin:v,favs:[]});mem.cur=v;put2('kookkik-mem',mem);label();member()}}
+mb.onclick=()=>member();
+const shelf0=shelf;shelf=function(it,lv=2){data.products.forEach(p=>p.id=p.id||Math.random().toString(36).slice(2));shelf0(it,lv);const m=me();if(!m)return;const P=data.products.filter(p=>p.zone==it.code&&p.shelf_level==lv);
+dlg.querySelectorAll('.card').forEach((c,i)=>{const p=P[i],b=document.createElement('button'),t=()=>b.textContent=m.favs.includes(p.id)?'❤️ บันทึกแล้ว':'🤍 บันทึก';t();b.onclick=()=>{m.favs=m.favs.includes(p.id)?m.favs.filter(x=>x!=p.id):[...m.favs,p.id];save();put2('kookkik-mem',mem);t()};c.append(b)})};
+/* เทศกาล */
+const FEST={normal:'🌸 ปกติ',xmas:'🎄 ปีใหม่ & คริสต์มาส',cny:'🏮 ตรุษจีน',songkran:'💦 สงกรานต์',loy:'🪷 ลอยกระทง'};
+let fg=new T.Group(),drops=[],blink=[];S.add(fg);const hat=new T.Group();bear.add(hat);
+const glow=c=>mat(c,{emissive:c,emissiveIntensity:.7}),cone=(p,r,h,c,x,y,z)=>mesh(p,new T.ConeGeometry(r,h,14),c,x,y,z),ring=(p,c,x,y,z)=>mesh(p,new T.TorusGeometry(.32,.09,8,20),c,x,y,z);
+function rain(n,c,r,speed){const m=mat(c);for(let i=0;i<n;i++){const d=ball(fg,r,m,Math.random()*24-12,Math.random()*5,5.6+Math.random()*5);d.castShadow=false;d.userData.v=speed*(.7+Math.random()*.6);drops.push(d)}}
+function fest(k){S.remove(fg);fg=new T.Group();S.add(fg);hat.clear();drops=[];blink=[];const doorsX=[-4.4,8.2];
+if(k=='xmas'){const C=[0xff3b3b,0xffd23f,0x3bd16f,0x4aa8ff].map(glow);blink=C;for(let i=0;i<70;i++){const x=-11+i*.245;ball(fg,.07,C[i%4],x,3.05-Math.abs(Math.sin(i*.4))*.22,5.22);ball(fg,.09,i%2?0xd9a520:0xc0c8d0,x,3.1,5.14)}
+for(let i=0;i<3;i++)cone(fg,.75-i*.17,.8,0x2f7d4f,-9.8,.7+i*.45,7);ball(fg,.14,C[1],-9.8,2.15,7);for(let i=0;i<9;i++)ball(fg,.08,C[i%4],-9.8+Math.sin(i*2)*.45,.6+i*.14,7+Math.cos(i*2)*.45);
+[0xd9534f,0x4a7fd0,0xffd23f].forEach((c,i)=>{box(fg,.4,.35,.4,c,-9+i*.5,.18,7.3);box(fg,.42,.36,.08,0xffffff,-9+i*.5,.18,7.3)});
+doorsX.forEach(x=>{ring(fg,0x2f7d4f,x,1.8,5.16);ball(fg,.1,0xd9302c,x,1.5,5.26)});cone(hat,.32,.7,0xd9302c,0,1.82,0);cyl(hat,.33,.12,0xffffff,0,1.48,0);ball(hat,.1,0xffffff,0,2.18,0);rain(160,0xffffff,.045,.8)}
+if(k=='cny'){const red=glow(0xc81e1e);[-9.5,-7.2,-6.1,-2.7,-.5,1.7,3.9,6.6,9.8].forEach(x=>{ball(fg,.27,red,x,2.3,5.5).scale.y=.8;cyl(fg,.12,.06,0xe0b23c,x,2.53,5.5);cyl(fg,.12,.06,0xe0b23c,x,2.07,5.5);box(fg,.05,.25,.05,0xe0b23c,x,1.9,5.5)});
+const c=document.createElement('canvas');c.width=c.height=128;const g=c.getContext('2d');g.fillStyle='#c81e1e';g.fillRect(0,0,128,128);g.fillStyle='#ffd86b';g.font='700 88px serif';g.textAlign='center';g.textBaseline='middle';g.fillText('福',64,68);const fm=mat(0xffffff,{map:new T.CanvasTexture(c)});
+[-5.6,-3.2,7,9.4].forEach(x=>mesh(fg,new T.PlaneGeometry(.5,.5),fm,x,1.7,5.24));
+cyl(fg,.35,.5,0xc81e1e,-9.8,.25,7,.25);ball(fg,.6,0x2f7d4f,-9.8,1.05,7);for(let i=0;i<16;i++)ball(fg,.1,0xff8a1f,-9.8+Math.sin(i*2.4)*.55,.75+i*.045,7+Math.cos(i*2.4)*.55);
+box(fg,.5,.05,.6,0xe0b23c,-.8,.98,3.7);for(let i=0;i<3;i++){ball(fg,.11,0xff8a1f,-.95+i*.15,1.1,3.55);box(fg,.16,.03,.25,0xc81e1e,-.95+i*.15,1.03,3.9)}
+box(hat,.54,.55,.42,0xc81e1e,0,.65,0);box(hat,.3,.08,.44,0xe0b23c,0,.92,0);for(let i=0;i<3;i++)ball(hat,.035,0xe0b23c,0,.8-i*.14,.23)}
+if(k=='songkran'){const F5=[0xff5c8a,0xffd23f,0x35c46a,0x35a7ff,0xff8a1f];for(let i=0;i<50;i++){const f=cone(fg,.17,.34,F5[i%5],-10.8+i*.44,2.95-Math.abs(Math.sin(i*.45))*.25,5.3);f.rotation.x=Math.PI;f.scale.z=.1}
+[0,1,2].forEach(i=>{cyl(fg,.22,.2,0xc7ccd4,-9.6+i*.4,.1,6.6+i*.3,.15);box(fg,.45,.13,.1,F5[i+1],-5.9,.45+i*.2,6.3);box(fg,.1,.22,.09,F5[i],-6,.33+i*.2,6.3)});
+doorsX.forEach(x=>{ring(fg,0xfff6e0,x,1.8,5.16);for(let i=0;i<8;i++)ball(fg,.08,F5[i%2],x+Math.cos(i*.79)*.32,1.8+Math.sin(i*.79)*.32,5.22);box(fg,.1,.45,.05,0xffd23f,x,1.25,5.18)});
+box(hat,.54,.55,.42,0x35a7ff,0,.65,0);for(let i=0;i<9;i++)ball(hat,.05,F5[i%3],-.17+(i%3)*.17,.47+(i/3|0)*.18,.22);rain(120,0x7fd0ff,.04,2.4)}
+if(k=='loy'){const a=glow(0xffc46b),b=glow(0xff8a3d);for(let i=0;i<14;i++){const x=-10+i*1.55;cyl(fg,.18,.4,i%2?a:b,x,2.3,5.5,.14);cyl(fg,.2,.05,0x7a3b1d,x,2.53,5.5);box(fg,.04,.3,.02,0xe0b23c,x,1.95,5.5)}
+box(fg,2.2,.1,.9,OAK,-9.3,.7,7);for(const x of[-10.3,-8.3])box(fg,.1,.7,.7,DK,x,.35,7);for(let i=0;i<4;i++){const x=-10+i*.48;cyl(fg,.2,.12,0x3c8c3c,x,.82,7);for(let j=0;j<7;j++)cone(fg,.06,.16,0x57a84a,x+Math.cos(j*.9)*.18,.93,7+Math.sin(j*.9)*.18);ball(fg,.09,0xff8fb0,x,.92,7);cyl(fg,.012,.25,a,x,1.05,7)}
+box(hat,.54,.55,.42,0x7a2f6b,0,.65,0);box(hat,.14,.7,.45,0xe0b23c,0,.66,0).rotation.z=.75;cone(hat,.2,.35,0xe0b23c,0,2,0);if(!night)$('#day').click()}}
+function frame(){requestAnimationFrame(frame);const t=performance.now()/1000;for(const d of drops){d.position.y-=d.userData.v/60;if(d.position.y<0)d.position.y=5}blink.forEach((m,i)=>m.emissiveIntensity=Math.sin(t*4+i*1.6)>0?1:.15)}frame();fest(cfg.fest);
+let ac,timer;function sound(){clearInterval(timer);if(!cfg.sound)return;ac=ac||new(window.AudioContext||window.webkitAudioContext)();ac.resume();
+const N={normal:[523,659,784,880],xmas:[659,784,988,1319],cny:[587,659,880,988],songkran:[523,587,698,880],loy:[392,440,523,659]}[cfg.fest]||[523,659];let n=0;
+timer=setInterval(()=>{const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;o.frequency.value=N[(n++*3+(Math.random()*2|0))%N.length];g.gain.setValueAtTime(.05,t);g.gain.exponentialRampToValueAtTime(.001,t+1.2);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+1.3)},700)}
+addEventListener('pointerdown',()=>cfg.sound&&sound(),{once:true,capture:true});
+function settings(){open('<h3>หน้าตั้งค่า</h3><p>ธีมเทศกาลของร้าน</p><div class="row">'+Object.entries(FEST).map(([k,v])=>`<button data-f="${k}" class="${k==cfg.fest?'p':''}">${v}</button>`).join('')+`</div><div class="row"><button id="snd">${cfg.sound?'🔊 เสียงบรรยากาศ: เปิด':'🔇 เสียงบรรยากาศ: ปิด'}</button></div>`);
+dlg.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{cfg.fest=b.dataset.f;put2('kookkik-set',cfg);fest(cfg.fest);sound();settings()});$('#snd').onclick=()=>{cfg.sound=!cfg.sound;put2('kookkik-set',cfg);sound();settings()}}
+sb.onclick=settings;
+</script>
+</body></html>
