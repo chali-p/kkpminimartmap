@@ -93,6 +93,10 @@
   transform: scale(0.96);
 }
 
+#bar button[hidden] {
+  display: none !important;
+}
+
 #pen,
 .h {
   position: fixed;

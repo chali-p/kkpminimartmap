@@ -283,7 +283,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Exact preserved top-right toolbar */}
+      {/* Top-right toolbar: customers see only navigation & member card signup; all settings unlock via the back stock door */}
       <div id="bar" ref={barRef}>
         <button id="door" ref={doorBtnRef} type="button">
           🚪 หน้าประตู
@@ -291,39 +291,6 @@ export default function App() {
         <button id="home" ref={homeBtnRef} type="button" aria-label="กลับไปดูทั้งร้าน">
           🏠
         </button>
-        <button id="mode" ref={modeBtnRef} type="button">
-          🛠️ จัดร้าน
-        </button>
-        <button id="day" ref={dayBtnRef} type="button" aria-label="กลางวัน/กลางคืน">
-          🌙
-        </button>
-        <button id="add" ref={addBtnRef} type="button" hidden>
-          + เพิ่มของ
-        </button>
-        <button id="settings" ref={settingsBtnRef} type="button" aria-label="ตั้งค่า">
-          ⚙️
-        </button>
-        {stockUnlocked && (
-          <>
-            <button
-              id="stock-btn"
-              type="button"
-              onClick={handleStockButtonClick}
-              className="border-[#5FB894]!"
-              aria-label="เข้าชมห้องสต็อคสินค้า"
-            >
-              📦 ห้องสต็อค
-            </button>
-            <button
-              id="stock-lock-btn"
-              type="button"
-              onClick={handleLockStockRoom}
-              aria-label="ล็อกประตูห้องสต็อค"
-            >
-              🔒 ล็อกสต็อค
-            </button>
-          </>
-        )}
         <button
           id="member-btn"
           type="button"
@@ -347,6 +314,40 @@ export default function App() {
             '🪪 สมาชิก / บัตรสมาชิก'
           )}
         </button>
+
+        {/* Staff-only store settings & stock controls (hidden until unlocked at the back stock door) */}
+        <div className={stockUnlocked ? 'contents' : 'hidden'}>
+          <button id="mode" ref={modeBtnRef} type="button">
+            🛠️ จัดร้าน
+          </button>
+          <button id="add" ref={addBtnRef} type="button" hidden>
+            + เพิ่มของ
+          </button>
+          <button id="day" ref={dayBtnRef} type="button" aria-label="กลางวัน/กลางคืน">
+            🌙
+          </button>
+          <button id="settings" ref={settingsBtnRef} type="button" aria-label="ตั้งค่า">
+            ⚙️
+          </button>
+          <button
+            id="stock-btn"
+            type="button"
+            onClick={handleStockButtonClick}
+            className="border-[#5FB894]!"
+            aria-label="เข้าชมห้องสต็อคสินค้า"
+          >
+            📦 ห้องสต็อค
+          </button>
+          <button
+            id="stock-lock-btn"
+            type="button"
+            onClick={handleLockStockRoom}
+            className="border-[#D96B43]!"
+            aria-label="ล็อกประตูห้องสต็อค"
+          >
+            🔒 ล็อกสต็อค
+          </button>
+        </div>
       </div>
 
       {/* Exact preserved 3D edit handles */}

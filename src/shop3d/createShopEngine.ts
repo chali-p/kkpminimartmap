@@ -314,11 +314,65 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     box(S, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
   }
   for (const x of [-11, -5.6, -3.2, 6, 11]) box(S, 0.4, 3, 0.4, CREAM, x, 1.5, 5);
+  const makeDoorBadgeMat = (text: string, bg: string) => {
+    const dc = document.createElement('canvas');
+    dc.width = 256;
+    dc.height = 128;
+    const dtx = new T.CanvasTexture(dc);
+    const drawBadge = () => {
+      const ctx = dc.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, 256, 128);
+      const r = 28;
+      ctx.beginPath();
+      ctx.moveTo(16 + r, 16);
+      ctx.lineTo(240 - r, 16);
+      ctx.quadraticCurveTo(240, 16, 240, 16 + r);
+      ctx.lineTo(240, 112 - r);
+      ctx.quadraticCurveTo(240, 112, 240 - r, 112);
+      ctx.lineTo(16 + r, 112);
+      ctx.quadraticCurveTo(16, 112, 16, 112 - r);
+      ctx.lineTo(16, 16 + r);
+      ctx.quadraticCurveTo(16, 16, 16 + r, 16);
+      ctx.closePath();
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      ctx.font = '700 58px Mali,sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(text, 128, 66);
+      dtx.needsUpdate = true;
+    };
+    drawBadge();
+    if (document.fonts) document.fonts.load('700 58px Mali').then(drawBadge, drawBadge);
+    return mat(0xffffff, {
+      map: dtx,
+      transparent: true,
+      roughness: 0.35,
+      side: T.DoubleSide,
+    });
+  };
+  const doorInMat = makeDoorBadgeMat('IN', '#5FB894');
+  const doorOutMat = makeDoorBadgeMat('OUT', '#D96B43');
+
   for (const X of [-4.4, 8.2]) {
     for (const k of [-1, 1]) {
       box(doors, 1.05, 2.4, 0.05, glass, X + k * 0.56, 1.25, 5);
       box(doors, 0.08, 2.5, 0.12, 0xe8ecec, X + k * 1.12, 1.3, 5);
       box(doors, 0.06, 0.7, 0.08, 0x999999, X + k * 0.14, 1.2, 5.09);
+      mesh(
+        doors,
+        new T.PlaneGeometry(0.56, 0.28),
+        k === -1 ? doorInMat : doorOutMat,
+        X + k * 0.6,
+        1.52,
+        5.045
+      );
     }
     box(doors, 2.3, 0.1, 0.14, 0xe8ecec, X, 2.55, 5);
     box(doors, 1.8, 0.04, 0.8, OR, X, 0, 5.55);
@@ -6144,6 +6198,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     stockLockCover.visible = true;
     keypadLedMat.color.setHex(0xff3b30);
     keypadLedMat.emissive.setHex(0xff3b30);
+    if (edit) {
+      edit = false;
+      select(null);
+      opts.modeBtn.textContent = '🛠️ จัดร้าน';
+      opts.addBtn.hidden = true;
+    }
     clearHover();
     if (dlg.open) dlg.close();
     if (door && tp.z < -6) {
