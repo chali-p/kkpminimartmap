@@ -39,6 +39,8 @@ interface StockRoomShelfModalProps {
   onAddCategory: (zoneCode: string, categoryName: string) => void;
   onSaveProducts: (nextProducts: ShopProduct[]) => void;
   onOpenAllShopSheet?: () => void;
+  backToModeLabel?: string;
+  onBackToMode?: () => void;
   onClose: () => void;
 }
 
@@ -60,6 +62,8 @@ export function StockRoomShelfModal({
   onAddCategory,
   onSaveProducts,
   onOpenAllShopSheet,
+  backToModeLabel,
+  onBackToMode,
   onClose,
 }: StockRoomShelfModalProps) {
   const [tab, setTab] = useState<ModalTab>('categories');
@@ -339,14 +343,26 @@ export function StockRoomShelfModal({
             </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl border border-[#e2d2be] bg-[#FAF6F0] flex items-center justify-center text-[#6b4f3f] hover:bg-[#efe5d8] shrink-0 cursor-pointer"
-            aria-label="ปิดหน้าต่างจัดการเชลฟ์"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToMode && (
+              <button
+                type="button"
+                onClick={onBackToMode}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FAF6F0] border-2 border-[#D96B43] text-[#b84c25] text-xs font-bold hover:bg-[#fdeee9] active:scale-95 transition whitespace-nowrap cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {backToModeLabel || 'กลับหน้าเลือกโหมด'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onBackToMode || onClose}
+              className="w-9 h-9 rounded-xl border border-[#e2d2be] bg-[#FAF6F0] flex items-center justify-center text-[#6b4f3f] hover:bg-[#efe5d8] shrink-0 cursor-pointer"
+              aria-label="ปิดหน้าต่างจัดการเชลฟ์"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Sub-navigation bar */}

@@ -29,7 +29,7 @@ export function CartModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-4 bg-[#2d221b]/45"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-[#2d221b]/45"
       role="dialog"
       aria-modal="true"
       aria-label="ตะกร้าจำลองทดราคา"

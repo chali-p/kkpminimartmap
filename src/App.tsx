@@ -11,7 +11,9 @@ import { CartModal } from './components/CartModal';
 import { ChibiPortrait } from './components/ChibiPortrait';
 import { CustomerShelfModal } from './components/CustomerShelfModal';
 import { MemberModal } from './components/MemberModal';
+import { QrHangTagPrintModal } from './components/QrHangTagPrintModal';
 import { ShelfHoverCard } from './components/ShelfHoverCard';
+import { ShelfQrMode, ShelfQrPortal } from './components/ShelfQrPortal';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
 import { ShopSpreadsheetModal } from './components/ShopSpreadsheetModal';
 import { StaffPinModal } from './components/StaffPinModal';
@@ -35,6 +37,13 @@ import {
   createShopEngine,
 } from './shop3d/createShopEngine';
 import type { K1DoorNumber } from './shop3d/k1FridgeProducts';
+
+function readShelfParamFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  const raw = new URLSearchParams(window.location.search).get('shelf');
+  const clean = (raw || '').trim().toUpperCase();
+  return clean || null;
+}
 
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -70,6 +79,10 @@ export default function App() {
   const [cart, setCart] = useState<CartItem[]>(() => loadCart());
   const [cartOpen, setCartOpen] = useState(false);
   const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
+  const [qrPrintModalOpen, setQrPrintModalOpen] = useState(false);
+  const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
+  const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
+  const [staffPinTarget, setStaffPinTarget] = useState<'backroom' | 'qrShelf'>('backroom');
   const [activeShelfPanel, setActiveShelfPanel] = useState<OpenShelfPayload | null>(null);
 
   const [webglError, setWebglError] = useState(false);
@@ -101,6 +114,12 @@ export default function App() {
 
   const spreadsheetModalOpenRef = useRef(spreadsheetModalOpen);
   spreadsheetModalOpenRef.current = spreadsheetModalOpen;
+
+  const qrPrintModalOpenRef = useRef(qrPrintModalOpen);
+  qrPrintModalOpenRef.current = qrPrintModalOpen;
+
+  const qrShelfCodeRef = useRef(qrShelfCode);
+  qrShelfCodeRef.current = qrShelfCode;
 
   const updateMemberStore = useCallback((updater: (prev: MemberStoreState) => MemberStoreState) => {
     setMemberStore((prev) => {
@@ -235,6 +254,8 @@ export default function App() {
         staffPinModalOpenRef.current ||
         cartOpenRef.current ||
         spreadsheetModalOpenRef.current ||
+        qrPrintModalOpenRef.current ||
+        Boolean(qrShelfCodeRef.current) ||
         Boolean(activeShelfPanelRef.current?.isStockRoomMode),
       isStockRoomMode: () => stockRoomModeRef.current,
       getCurrentMemberFavs: () => {
@@ -275,6 +296,7 @@ export default function App() {
       onRequestStaffPin: () => {
         setHoveredShelf(null);
         setActiveShelfPanel(null);
+        setStaffPinTarget('backroom');
         setStaffPinModalOpen(true);
       },
       onStockLockChanged: (unlocked) => {
@@ -342,6 +364,17 @@ export default function App() {
     };
   }, [ownerMenuOpen]);
 
+  // Sync URL ?shelf= changes on browser Back/Forward navigation
+  useEffect(() => {
+    const onPopState = () => {
+      const nextCode = readShelfParamFromUrl();
+      setQrShelfCode(nextCode);
+      setQrShelfMode('welcome');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Automatically sync logged-in member's 3D chibi outfit into the walking 3D shop character
   useEffect(() => {
     if (!engineRef.current) return;
@@ -387,9 +420,64 @@ export default function App() {
     setSpreadsheetModalOpen(true);
   };
 
+  const handleOpenQrPrintModal = () => {
+    setOwnerMenuOpen(false);
+    setHoveredShelf(null);
+    setActiveShelfPanel(null);
+    engineRef.current?.closeNativeDialog();
+    if (engineRef.current) {
+      setShopItems(engineRef.current.getItems());
+      setProducts(engineRef.current.getProducts());
+    }
+    setQrPrintModalOpen(true);
+  };
+
+  const handlePreviewShelfUrl = (code: string) => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return;
+    setQrPrintModalOpen(false);
+    setOwnerMenuOpen(false);
+    setStockRoomMode(false);
+    setActiveShelfPanel(null);
+    setHoveredShelf(null);
+    engineRef.current?.exitEditMode();
+    try {
+      const nextUrl = `${window.location.pathname}?shelf=${encodeURIComponent(clean)}`;
+      window.history.pushState({}, '', nextUrl);
+    } catch {
+      // ignore history errors in restricted frames
+    }
+    setQrShelfCode(clean);
+    setQrShelfMode('welcome');
+  };
+
+  const handleGoTo3DOverviewFromQr = () => {
+    setQrShelfCode(null);
+    setQrShelfMode('welcome');
+    setActiveShelfPanel(null);
+    setHoveredShelf(null);
+    try {
+      if (window.location.search) {
+        window.history.pushState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore history errors
+    }
+  };
+
+  const handleRequestQrStaffPin = () => {
+    setStaffPinTarget('qrShelf');
+    setStaffPinModalOpen(true);
+  };
+
+  const handleExitQrStaffToWelcome = () => {
+    setQrShelfMode('welcome');
+  };
+
   const handleExitStockRoomMode = () => {
     setOwnerMenuOpen(false);
     setSpreadsheetModalOpen(false);
+    setQrPrintModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     setHoveredShelf(null);
@@ -398,6 +486,10 @@ export default function App() {
 
   const handleStaffPinSuccess = () => {
     setStaffPinModalOpen(false);
+    if (staffPinTarget === 'qrShelf') {
+      setQrShelfMode('staff');
+      return;
+    }
     setOwnerMenuOpen(false);
     engineRef.current?.unlockStockRoom();
   };
@@ -405,6 +497,7 @@ export default function App() {
   const handleLockStockRoom = () => {
     setOwnerMenuOpen(false);
     setSpreadsheetModalOpen(false);
+    setQrPrintModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     engineRef.current?.lockStockRoom();
@@ -484,6 +577,17 @@ export default function App() {
     (zoneCode: string, category?: string, productId?: string) => {
       setCartOpen(false);
       setActiveShelfPanel(null);
+      if (qrShelfCodeRef.current) {
+        setQrShelfCode(null);
+        setQrShelfMode('welcome');
+        try {
+          if (window.location.search) {
+            window.history.pushState({}, '', window.location.pathname);
+          }
+        } catch {
+          // ignore
+        }
+      }
       engineRef.current?.navigateCharacterToShelf(zoneCode, {
         category,
         productId,
@@ -611,6 +715,8 @@ export default function App() {
     staffPinModalOpen ||
     cartOpen ||
     spreadsheetModalOpen ||
+    qrPrintModalOpen ||
+    Boolean(qrShelfCode) ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
   return (
@@ -771,6 +877,15 @@ export default function App() {
             >
               📊 ส่งออก / นำเข้าทั้งร้าน
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="kk-mint"
+              onClick={handleOpenQrPrintModal}
+              aria-label="พิมพ์ป้ายห้อย QR ประจำเชลฟ์"
+            >
+              🏷️ พิมพ์ป้าย QR เชลฟ์
+            </button>
 
             <div className="my-1 border-t border-[#efe3d4]" />
 
@@ -876,6 +991,37 @@ export default function App() {
         onSaveProducts={handleSaveProducts}
         onOpenAllShopSheet={handleOpenSpreadsheetModal}
         onClose={() => setActiveShelfPanel(null)}
+      />
+
+      {/* Dedicated QR Shelf Portal when opened via /?shelf=[CODE] */}
+      {qrShelfCode && (
+        <ShelfQrPortal
+          shelfCode={qrShelfCode}
+          mode={qrShelfMode}
+          items={shopItems}
+          products={products}
+          customCategoriesMap={customCategoriesMap}
+          stockCountingEnabled={shopSettings.stockCountingEnabled}
+          cart={cart}
+          onChangeMode={setQrShelfMode}
+          onRequestStaffPin={handleRequestQrStaffPin}
+          onExitStaffToWelcome={handleExitQrStaffToWelcome}
+          onGoTo3DOverview={handleGoTo3DOverviewFromQr}
+          onAddToCart={handleAddToCart}
+          onOpenCart={handleOpenCart}
+          onAddCategory={handleAddCustomCategory}
+          onSaveProducts={handleSaveProducts}
+          onOpenAllShopSheet={handleOpenSpreadsheetModal}
+        />
+      )}
+
+      {/* Printable A4 QR Hang-Tag Studio */}
+      <QrHangTagPrintModal
+        open={qrPrintModalOpen}
+        items={shopItems}
+        products={products}
+        onPreviewShelfUrl={handlePreviewShelfUrl}
+        onClose={() => setQrPrintModalOpen(false)}
       />
 
       {/* Unified All-Shelves Single-Sheet Excel & Google Sheets Export/Import Modal */}

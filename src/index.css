@@ -354,3 +354,89 @@
 .kk-scroll::-webkit-scrollbar-thumb:hover {
   background: #479e7b;
 }
+
+/* Printable A4 QR Hang-Tag Styles */
+.kk-print-only {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 8mm;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    min-height: 0 !important;
+    width: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #2b211b !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .kk-no-print,
+  #root > .kk-root,
+  canvas,
+  #bar,
+  #pen,
+  .h,
+  #dlg {
+    display: none !important;
+  }
+
+  .kk-print-only {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+  }
+
+  .kk-print-page {
+    width: 194mm;
+    height: 279mm;
+    margin: 0 auto;
+    display: grid;
+    gap: 5mm;
+    box-sizing: border-box;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .kk-print-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .kk-print-page-6 {
+    grid-template-columns: repeat(2, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+  }
+
+  .kk-print-page-9 {
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+  }
+
+  .kk-print-tag {
+    border: 1.5px dashed #b9a491 !important;
+    border-radius: 14px !important;
+    background: #ffffff !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 4.5mm 4mm 4mm !important;
+    box-sizing: border-box !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    overflow: hidden !important;
+  }
+}
+
