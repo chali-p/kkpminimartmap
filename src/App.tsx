@@ -262,6 +262,10 @@ export default function App() {
       onFocusChange: (info) => {
         setFocusedObject(info);
       },
+      onWalkOutShop: () => {
+        setActiveShelfPanel(null);
+        setHoveredShelf(null);
+      },
       onRequestStaffPin: () => {
         setHoveredShelf(null);
         setActiveShelfPanel(null);

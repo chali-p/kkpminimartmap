@@ -17,7 +17,7 @@ export interface HoveredShelfInfo {
   code: string;
   title: string;
   categoryLabel: string;
-  itemType: ShopItem['type'];
+  itemType: ShopItem['type'] | 'door';
   hoveredLevel: number | null;
   rows: ShelfRowDetail[] | null;
   summary: string;

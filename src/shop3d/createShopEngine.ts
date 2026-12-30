@@ -85,6 +85,7 @@ export interface ShopEngineOptions {
   onEnterOwnerMode?: () => void;
   onExitOwnerMode?: () => void;
   onFridgeDoorsChanged?: (doors: Record<K1DoorNumber, boolean>) => void;
+  onWalkOutShop?: () => void;
 }
 
 export interface ShopEngineController {
@@ -366,15 +367,53 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     box(S, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
   }
   for (const x of [-11, -5.6, -3.2, 6, 11]) box(S, 0.4, 3, 0.4, CREAM, x, 1.5, 5);
-  for (const X of [-4.4, 8.2]) {
+  const entranceDoors: Array<{
+    idx: number;
+    x: number;
+    group: THREE.Group;
+    leftLeaf: THREE.Group;
+    rightLeaf: THREE.Group;
+    slide: number;
+  }> = [];
+  const doorHitboxMat = new T.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: T.DoubleSide,
+  });
+  [-4.4, 8.2].forEach((X, idx) => {
+    const doorGroup = new T.Group();
+    doorGroup.userData.entranceDoorIdx = idx;
+    doorGroup.userData.entranceDoorX = X;
+    doors.add(doorGroup);
+
+    // วงกบด้านข้าง รางเลื่อนด้านบน และพรมหน้าประตู (โครงสร้างเดิม)
     for (const k of [-1, 1]) {
-      box(doors, 1.05, 2.4, 0.05, glass, X + k * 0.56, 1.25, 5);
-      box(doors, 0.08, 2.5, 0.12, 0xe8ecec, X + k * 1.12, 1.3, 5);
-      box(doors, 0.06, 0.7, 0.08, 0x999999, X + k * 0.14, 1.2, 5.09);
+      box(doorGroup, 0.08, 2.5, 0.12, 0xe8ecec, X + k * 1.12, 1.3, 5);
     }
-    box(doors, 2.3, 0.1, 0.14, 0xe8ecec, X, 2.55, 5);
-    box(doors, 1.8, 0.04, 0.8, OR, X, 0, 5.55);
-  }
+    box(doorGroup, 2.3, 0.1, 0.14, 0xe8ecec, X, 2.55, 5);
+    box(doorGroup, 1.8, 0.04, 0.8, OR, X, 0, 5.55);
+
+    // บานประตูกระจกเลื่อนซ้าย-ขวา (เลื่อนเปิด-ปิดจริงเมื่อเดินเข้า/ออกร้าน)
+    const leftLeaf = new T.Group();
+    box(leftLeaf, 1.05, 2.4, 0.05, glass, X - 0.56, 1.25, 5);
+    box(leftLeaf, 0.06, 0.7, 0.08, 0x999999, X - 0.14, 1.2, 5.09);
+    box(leftLeaf, 0.06, 0.7, 0.08, 0x999999, X - 0.14, 1.2, 4.91);
+    doorGroup.add(leftLeaf);
+
+    const rightLeaf = new T.Group();
+    box(rightLeaf, 1.05, 2.4, 0.05, glass, X + 0.56, 1.25, 5);
+    box(rightLeaf, 0.06, 0.7, 0.08, 0x999999, X + 0.14, 1.2, 5.09);
+    box(rightLeaf, 0.06, 0.7, 0.08, 0x999999, X + 0.14, 1.2, 4.91);
+    doorGroup.add(rightLeaf);
+
+    // พื้นที่รับการคลิกเต็มช่องประตู (กดได้แม้บานกระจกกำลังเลื่อนเปิดอยู่)
+    const hitbox = new T.Mesh(new T.BoxGeometry(2.24, 2.5, 0.28), doorHitboxMat);
+    hitbox.position.set(X, 1.25, 5);
+    doorGroup.add(hitbox);
+
+    entranceDoors.push({ idx, x: X, group: doorGroup, leftLeaf, rightLeaf, slide: 0 });
+  });
 
   const cv = document.createElement('canvas');
   cv.width = 1024;
@@ -6634,18 +6673,52 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     aim(e);
 
-    // ตรวจจับการชี้/สัมผัสประตูหลังร้านสำหรับเข้าสู่มุมมองเจ้าของร้าน
+    // ตรวจจับการชี้/สัมผัสประตูหลังร้าน และประตูทางเข้า-ออกร้าน
     const backTargets = ownerExitSignGroup.visible
       ? [backDoorInteract, ownerExitSignGroup]
       : [backDoorInteract];
     const backHit = ray.intersectObjects(backTargets, true)[0];
+    const doorHit = ray.intersectObject(doors, true)[0];
     const shelfHits = ray.intersectObjects(groups, true);
     const firstShelfDist = shelfHits[0]?.distance ?? Infinity;
 
-    if (backHit && backHit.distance < firstShelfDist) {
+    if (backHit && backHit.distance < firstShelfDist && (!doorHit || backHit.distance <= doorHit.distance)) {
       clearHover();
       el.style.cursor = 'pointer';
       return false;
+    }
+
+    if (doorHit && doorHit.distance < firstShelfDist) {
+      hoverHelper.visible = false;
+      hoverGlow.visible = false;
+      el.style.cursor = 'pointer';
+      const inside = isCameraInsideShop();
+      const hitX = doorHit.point.x;
+      const isTwentyDoor = hitX > 2;
+      const hoverId = `entrance-door-${isTwentyDoor ? '20' : 'main'}-${inside ? 'out' : 'in'}`;
+      activeHoverId = hoverId;
+      opts.onHoverShelf?.({
+        id: hoverId,
+        code: inside ? 'ทางออก' : 'ทางเข้า',
+        title: inside
+          ? 'ประตูทางเข้า-ออกร้าน'
+          : isTwentyDoor
+          ? 'ทางเข้าโซนทุกอย่าง 20 บาท'
+          : 'ทางเข้าร้าน kookkikminimart',
+        categoryLabel: inside ? 'มุมมองเดินออกจากร้าน' : 'มุมมองเดินเข้าร้าน',
+        itemType: 'door',
+        hoveredLevel: null,
+        rows: null,
+        summary: inside
+          ? 'คลิกที่ประตูเพื่อเดินออกจากร้านและเปลี่ยนเป็นมุมกว้างมุมสูง'
+          : 'คลิกที่ประตูเพื่อเดินเข้าไปดูสินค้าภายในร้าน',
+        products: [],
+        x: e.clientX,
+        y: e.clientY,
+        canOpenModal: false,
+        isTouch: e.pointerType !== 'mouse',
+      });
+      return true;
     }
 
     const hits = shelfHits;
@@ -6766,6 +6839,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
   const onOrbitStart = () => {
     fly = null;
+    if (walkOutSeq) {
+      walkOutSeq = null;
+      oc.enabled = !door;
+    }
   };
   oc.addEventListener('start', onOrbitStart);
   let drag: { g: THREE.Group; dx?: number; dz?: number; axis?: 'x' | 'z' } | null = null;
@@ -6787,6 +6864,31 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   let edge = 0;
   let room = 0;
   let next: THREE.Vector3 | null = null;
+
+  interface WalkOutSequence {
+    doorIdx: number;
+    elapsed: number;
+    duration: number;
+    posCurve: THREE.CatmullRomCurve3;
+    targetCurve: THREE.CatmullRomCurve3;
+    endPos: THREE.Vector3;
+    endTarget: THREE.Vector3;
+  }
+  let walkOutSeq: WalkOutSequence | null = null;
+  const _woPos = new T.Vector3();
+  const _woTarget = new T.Vector3();
+
+  const cancelWalkOut = () => {
+    if (!walkOutSeq) return;
+    walkOutSeq = null;
+    oc.enabled = !door;
+  };
+
+  const isCameraInsideShop = () => {
+    const p = cam.position;
+    if (door && !next && p.z < 5.15) return true;
+    return p.x > -11.4 && p.x < 11.4 && p.z > -7.4 && p.z < 5.05 && p.y < 3.6;
+  };
 
   const isAnyModalOpen = () => dlg.open || opts.isExternalModalOpen();
 
@@ -6847,6 +6949,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   };
 
   function setDoor(on: boolean, move?: boolean, x?: number) {
+    cancelWalkOut();
     next = null;
     if (on || move) setFocusedState(null);
     if (door && !on) oc.target.copy(cam.position).addScaledVector(sight(), 3);
@@ -6866,6 +6969,71 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       const p = new T.Vector3(-13, 18, 23).multiplyScalar(window.innerWidth < window.innerHeight ? 1.6 : 1);
       fly = { p, t: new T.Vector3() };
     }
+  }
+
+  function startWalkOut(doorHitX: number) {
+    fly = null;
+    next = null;
+    clearHover();
+    setFocusedState(null);
+    opts.onWalkOutShop?.();
+
+    const startPos = cam.position.clone();
+    const startTarget = door
+      ? cam.position.clone().addScaledVector(sight(), 3.2)
+      : oc.target.clone();
+
+    door = false;
+    edge = 0;
+    oc.enabled = false;
+    syncInOutButtons();
+
+    const doorIdx = doorHitX > 2 ? 1 : 0;
+    const doorX = doorIdx === 1 ? 8.2 : -4.4;
+    const portraitScale = window.innerWidth < window.innerHeight ? 1.45 : 1;
+    const endPos = new T.Vector3(-14.5, 20.5, 26.5).multiplyScalar(portraitScale);
+    const endTarget = new T.Vector3(0, 0.4, 0);
+
+    // ระยะเดินออกจากประตู -> ก้าวออกหน้าประตู -> ยกกล้องสูงเป็นมุมกว้างมุมสูง
+    const liftPos =
+      doorIdx === 1
+        ? new T.Vector3(2.8, 9.2, 18.2).multiplyScalar(portraitScale > 1 ? 1.15 : 1)
+        : new T.Vector3(doorX - 4.4, 8.6, 17.2).multiplyScalar(portraitScale > 1 ? 1.15 : 1);
+
+    const needsApproach = startPos.z < 3.35 || Math.abs(startPos.x - doorX) > 1.2;
+    const posPoints: THREE.Vector3[] = needsApproach
+      ? [
+          startPos,
+          new T.Vector3(doorX, 1.68, Math.min(3.45, Math.max(startPos.z + 0.5, 2.35))),
+          new T.Vector3(doorX, 1.74, 8.8),
+          liftPos,
+          endPos,
+        ]
+      : [
+          startPos,
+          new T.Vector3(doorX, 1.7, 6.2),
+          new T.Vector3(doorX, 1.76, 9.3),
+          liftPos,
+          endPos,
+        ];
+
+    const targetPoints: THREE.Vector3[] = [
+      startTarget,
+      new T.Vector3(doorX, 1.48, 11.5),
+      new T.Vector3(doorX * 0.55, 1.38, 14.2),
+      new T.Vector3(doorX * 0.25, 1.1, 4.5),
+      endTarget,
+    ];
+
+    walkOutSeq = {
+      doorIdx,
+      elapsed: 0,
+      duration: 2.85,
+      posCurve: new T.CatmullRomCurve3(posPoints, false, 'centripetal', 0.5),
+      targetCurve: new T.CatmullRomCurve3(targetPoints, false, 'centripetal', 0.5),
+      endPos,
+      endTarget,
+    };
   }
 
   function look(dt: number) {
@@ -6909,6 +7077,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         return !m || !m.transparent;
       });
     if (!h) return;
+    cancelWalkOut();
     if (door) setDoor(false);
     const t = h.point.clone();
     t.y = Math.min(2.1, Math.max(0.45, t.y));
@@ -6930,6 +7099,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   }
 
   function focusItem(it: ShopItem, group?: THREE.Object3D | null, openModalAfter = false) {
+    cancelWalkOut();
     if (door) setDoor(false);
     const targetGroup = group || groups.find((gr) => gr.userData.it === it);
     const n = new T.Vector3(Math.sin(it.rot), 0, Math.cos(it.rot)).normalize();
@@ -7252,6 +7422,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const dx = c(e.deltaX);
     const dy = c(e.deltaY);
     fly = null;
+    cancelWalkOut();
     if (door) {
       if (!e.ctrlKey) wy += dx * 0.0025;
       walk(-dy * (e.ctrlKey ? 0.03 : 0.006));
@@ -7268,6 +7439,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   const onCanvasPointerDown = (e: PointerEvent) => {
     if (!e.isPrimary || isAnyModalOpen()) return;
     fly = null;
+    cancelWalkOut();
     down = {
       x: e.clientX,
       y: e.clientY,
@@ -7278,23 +7450,32 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     lastY = e.clientY;
     edge = 0;
     aim(e);
-    down.door = ray.intersectObject(doors, true)[0]?.point.x;
+    const doorClickHit = ray.intersectObject(doors, true)[0];
     const backClickTargets = ownerExitSignGroup.visible
       ? [backDoorInteract, ownerExitSignGroup]
       : [backDoorInteract];
     const backClickHit = ray.intersectObjects(backClickTargets, true)[0];
     const shelfClickHit = ray.intersectObjects(groups, true)[0];
-    if (backClickHit && (!shelfClickHit || backClickHit.distance < shelfClickHit.distance)) {
+    const shelfDist = shelfClickHit?.distance ?? Infinity;
+    const backDist = backClickHit?.distance ?? Infinity;
+    const doorDist = doorClickHit?.distance ?? Infinity;
+
+    let o: THREE.Object3D | null = null;
+    if (!edit && doorClickHit && doorDist < shelfDist && doorDist < backDist) {
+      down.door = doorClickHit.point.x;
+    } else if (!edit && backClickHit && backDist < shelfDist) {
       down.backDoorHit = true;
-    }
-    let o: THREE.Object3D | null = shelfClickHit?.object || null;
-    while (o && !o.userData.it) o = o.parent;
-    down.g = o || undefined;
-    if (o && (o.userData.it as ShopItem | undefined)?.code?.toUpperCase() === 'K1') {
-      const fHit = findFridgeHitInfo(shelfClickHit?.object || null);
-      if (fHit.door) {
-        down.fridgeDoor = fHit.door;
-        down.fridgeDoorMesh = fHit.isDoorMesh;
+    } else {
+      if (doorClickHit) down.door = doorClickHit.point.x;
+      o = shelfClickHit?.object || null;
+      while (o && !o.userData.it) o = o.parent;
+      down.g = o || undefined;
+      if (o && (o.userData.it as ShopItem | undefined)?.code?.toUpperCase() === 'K1') {
+        const fHit = findFridgeHitInfo(shelfClickHit?.object || null);
+        if (fHit.door) {
+          down.fridgeDoor = fHit.door;
+          down.fridgeDoorMesh = fHit.isDoorMesh;
+        }
       }
     }
     if (edit) {
@@ -7399,7 +7580,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           }
         } else if (down.door != null) {
           clearHover();
-          setDoor(true, true, down.door);
+          if (isCameraInsideShop()) {
+            startWalkOut(down.door);
+          } else {
+            setDoor(true, true, down.door);
+          }
         } else {
           clearHover();
           focusSpot(e);
@@ -7810,10 +7995,56 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       }
     });
 
+    // แอนิเมชันประตูเลื่อนกระจกหน้าทางเข้าร้านทั้ง 2 บาน (เปิดอัตโนมัติเมื่อเดินเข้า/ออก)
+    const slideAlpha = 1 - Math.exp(-8.5 * dt);
+    const woProgress = walkOutSeq ? walkOutSeq.elapsed / walkOutSeq.duration : 1;
+    for (const d of entranceDoors) {
+      const walkingThroughOut = walkOutSeq !== null && walkOutSeq.doorIdx === d.idx && woProgress < 0.56;
+      const walkingThroughIn = door && next !== null && room === d.idx;
+      const nearSensor =
+        cam.position.y < 3.2 &&
+        Math.abs(cam.position.x - d.x) < 1.8 &&
+        Math.abs(cam.position.z - 5) < 2.35;
+      const targetSlide = walkingThroughOut || walkingThroughIn || nearSensor ? 0.84 : 0;
+      if (Math.abs(targetSlide - d.slide) > 0.0008) {
+        d.slide += (targetSlide - d.slide) * slideAlpha;
+      } else {
+        d.slide = targetSlide;
+      }
+      d.leftLeaf.position.x = -d.slide;
+      d.rightLeaf.position.x = d.slide;
+    }
+
     // แสดงป้าย EXIT เหนือประตูเฉพาะเมื่อเจ้าของร้านล็อกอินเข้าสู่โหมดหลังร้านแล้วเท่านั้น
     ownerExitSignGroup.visible = stockUnlocked && Boolean(opts.isStockRoomMode?.());
 
-    if (fly) {
+    if (walkOutSeq) {
+      walkOutSeq.elapsed = Math.min(walkOutSeq.duration, walkOutSeq.elapsed + dt);
+      const u = walkOutSeq.elapsed / walkOutSeq.duration;
+      // จังหวะเดินออกนุ่มนวลแล้วค่อยๆ ยกมุมมองขึ้นสูงเป็นมุมกว้าง
+      const eased = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+      walkOutSeq.posCurve.getPoint(eased, _woPos);
+      walkOutSeq.targetCurve.getPoint(eased, _woTarget);
+
+      // แรงก้าวเดินเบาๆ ช่วงเดินผ่านประตูออกนอกร้าน
+      if (u < 0.45) {
+        const walkPhase = u / 0.45;
+        const bobEnv = Math.sin(walkPhase * Math.PI);
+        _woPos.y += Math.sin(walkPhase * Math.PI * 3.5) * 0.04 * bobEnv;
+      }
+
+      cam.position.copy(_woPos);
+      oc.target.copy(_woTarget);
+      cam.lookAt(_woTarget);
+
+      if (u >= 1) {
+        cam.position.copy(walkOutSeq.endPos);
+        oc.target.copy(walkOutSeq.endTarget);
+        cam.lookAt(walkOutSeq.endTarget);
+        walkOutSeq = null;
+        oc.enabled = true;
+      }
+    } else if (fly) {
       const fAlpha = 1 - Math.exp(-9.5 * dt);
       cam.position.lerp(fly.p, fAlpha);
       oc.target.lerp(fly.t, fAlpha);
@@ -7826,8 +8057,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       }
     }
 
-    if (door) look(dt);
-    else oc.update();
+    if (walkOutSeq) {
+      // กล้องถูกควบคุมโดยแอนิเมชันเดินออกจากร้าน
+    } else if (door) {
+      look(dt);
+    } else {
+      oc.update();
+    }
 
     opts.penBtn.style.display = 'none';
     opts.hxBtn.style.display = 'none';
@@ -7892,6 +8128,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       exitFaceGeo.dispose();
       exitFaceMat.dispose();
       exitTx.dispose();
+      doorHitboxMat.dispose();
       oc.removeEventListener('start', onOrbitStart);
       oc.dispose();
       R.dispose();
