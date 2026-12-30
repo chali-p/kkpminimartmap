@@ -101,6 +101,7 @@ export interface ShopEngineOptions {
   onWalkOutShop?: () => void;
   onViewModeChange?: (mode: ShopViewMode) => void;
   onWalkActivity?: () => void;
+  onOpenGachapon?: () => void;
 }
 
 export interface ShopEngineController {
@@ -136,6 +137,7 @@ export interface ShopEngineController {
   getViewMode: () => ShopViewMode;
   resetWalkView: () => void;
   setVirtualWalkInput: (dir: WalkDirection, active: boolean) => void;
+  triggerGachaponSpinAnim: () => void;
   isWebGLAvailable: () => boolean;
 }
 
@@ -253,6 +255,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       getViewMode: () => 'overview',
       resetWalkView: () => {},
       setVirtualWalkInput: () => {},
+      triggerGachaponSpinAnim: () => {},
       isWebGLAvailable: () => false,
     };
   }
@@ -504,6 +507,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     makeAxisCollider(-3.2, 5, 0.2, 0.2),
     makeAxisCollider(6, 5, 0.2, 0.2),
     makeAxisCollider(11, 5, 0.2, 0.2),
+    // ตู้หมุนกาชาปอง 3D ด้านขวาหน้าประตูทางเข้าหลัก
+    makeAxisCollider(-3.14, 5.56, 0.3, 0.28),
   ];
 
   function wall(x: number, z: number, w: number, ry: number) {
@@ -595,6 +600,144 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     entranceDoors.push({ idx, x: X, group: doorGroup, leftLeaf, rightLeaf, hitbox, slide: 0 });
   });
+
+  // --- Low-Poly Pastel 3D Gachapon Machine (วางหน้าประตูด้านขวาทางเข้าหลัก) ---
+  const gachaponGroup = new T.Group();
+  gachaponGroup.position.set(-3.14, 0, 5.56);
+  gachaponGroup.userData.isGachapon = true;
+  S.add(gachaponGroup);
+
+  const gachaPink = 0xf7b2c6;
+  const gachaPinkDeep = 0xe88ea9;
+  const gachaCream = 0xfdf8f1;
+  const gachaWhite = 0xffffff;
+  const gachaGold = 0xf6c95e;
+  const gachaGlassMat = new T.MeshStandardMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.34,
+    roughness: 0.14,
+    metalness: 0.05,
+    depthWrite: false,
+  });
+
+  // ขาตั้ง 4 มุม + ฐานสีขาว
+  for (const [fx, fz] of [
+    [-0.21, -0.18],
+    [0.21, -0.18],
+    [-0.21, 0.18],
+    [0.21, 0.18],
+  ]) {
+    cyl(gachaponGroup, 0.036, 0.05, gachaPinkDeep, fx, 0.025, fz);
+  }
+  box(gachaponGroup, 0.54, 0.07, 0.48, gachaWhite, 0, 0.08, 0);
+
+  // ตัวตู้ทรงมินิมอลโทนครีม + แผงหน้าสีชมพูพาสเทล
+  box(gachaponGroup, 0.5, 0.78, 0.44, gachaCream, 0, 0.5, 0);
+  box(gachaponGroup, 0.42, 0.68, 0.03, gachaPink, 0, 0.5, 0.215);
+  // ขอบตกแต่งด้านบนของตัวตู้
+  box(gachaponGroup, 0.54, 0.07, 0.48, gachaPink, 0, 0.91, 0);
+  box(gachaponGroup, 0.46, 0.03, 0.42, gachaWhite, 0, 0.955, 0);
+
+  // แผ่นหน้าปัดสีขาว + ช่องหยอดเหรียญ
+  const dialPlate = new T.Mesh(
+    new T.CylinderGeometry(0.125, 0.125, 0.025, 16),
+    mat(gachaWhite)
+  );
+  dialPlate.rotation.x = Math.PI / 2;
+  dialPlate.position.set(-0.02, 0.62, 0.235);
+  gachaponGroup.add(dialPlate);
+  // ช่องหยอดเหรียญเล็กด้านขวา
+  box(gachaponGroup, 0.045, 0.075, 0.025, gachaWhite, 0.15, 0.65, 0.235);
+  box(gachaponGroup, 0.012, 0.045, 0.03, 0x5c463d, 0.15, 0.65, 0.24);
+
+  // ลูกบิดหมุนด้านหน้า (หมุนได้จริงตอนสุ่มกาชาปอง)
+  const gachaponKnob = new T.Group();
+  gachaponKnob.position.set(-0.02, 0.62, 0.255);
+  const knobHub = new T.Mesh(
+    new T.CylinderGeometry(0.055, 0.06, 0.038, 12),
+    mat(gachaPinkDeep)
+  );
+  knobHub.rotation.x = Math.PI / 2;
+  gachaponKnob.add(knobHub);
+  box(gachaponKnob, 0.155, 0.034, 0.038, gachaCream, 0, 0, 0.02);
+  gachaponGroup.add(gachaponKnob);
+
+  // ช่องรับลูกกาชาปองด้านล่าง
+  box(gachaponGroup, 0.2, 0.17, 0.04, gachaWhite, 0, 0.27, 0.228);
+  box(gachaponGroup, 0.15, 0.12, 0.045, 0x4c3b34, 0, 0.265, 0.232);
+  box(gachaponGroup, 0.22, 0.03, 0.09, gachaCream, 0, 0.18, 0.25);
+
+  // ลูกบอลรางวัลที่เด้งออกมาในช่องรับตอนหมุน
+  const gachaponDropBall = new T.Mesh(
+    new T.SphereGeometry(0.046, 8, 6),
+    mat(0xffe17d)
+  );
+  gachaponDropBall.position.set(0, 0.24, 0.255);
+  gachaponDropBall.visible = false;
+  gachaponGroup.add(gachaponDropBall);
+
+  // โดมใสใส่ลูกบอลหลากสีสไตล์ Low-poly
+  const gachaponCapsulesGroup = new T.Group();
+  gachaponCapsulesGroup.position.set(0, 0.97, 0);
+  gachaponGroup.add(gachaponCapsulesGroup);
+
+  const capsuleColors = [
+    0xf7a8c0, 0x8ad6b8, 0xffe382, 0x9fd0f5, 0xcbb4ee, 0xfbb196, 0xfff4d6,
+  ];
+  const capsuleGeo = new T.SphereGeometry(0.064, 8, 6);
+  const capsuleCoords: Array<[number, number, number]> = [
+    [-0.12, 0.07, 0.07],
+    [0.01, 0.07, 0.11],
+    [0.12, 0.07, 0.05],
+    [-0.08, 0.07, -0.09],
+    [0.07, 0.07, -0.1],
+    [0.0, 0.07, -0.01],
+    [-0.11, 0.18, -0.02],
+    [0.02, 0.18, 0.07],
+    [0.11, 0.18, -0.04],
+    [-0.02, 0.18, -0.1],
+    [-0.06, 0.29, 0.04],
+    [0.07, 0.29, 0.02],
+    [0.0, 0.29, -0.07],
+    [0.01, 0.38, 0.0],
+  ];
+  capsuleCoords.forEach(([cx, cy, cz], idx) => {
+    const cap = new T.Mesh(capsuleGeo, mat(capsuleColors[idx % capsuleColors.length]));
+    cap.position.set(cx, cy, cz);
+    gachaponCapsulesGroup.add(cap);
+  });
+
+  // โดมแก้วใส Low-poly (ทรงกระบอก + ครึ่งทรงกลม)
+  const domeCyl = new T.Mesh(
+    new T.CylinderGeometry(0.225, 0.225, 0.38, 16, 1, true),
+    gachaGlassMat
+  );
+  domeCyl.position.set(0, 1.155, 0);
+  const domeTop = new T.Mesh(
+    new T.SphereGeometry(0.225, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+    gachaGlassMat
+  );
+  domeTop.position.set(0, 1.345, 0);
+  gachaponGroup.add(domeCyl, domeTop);
+
+  // ฝาครอบโดมสีชมพูพาสเทล + ดาวทองจิ๋วด้านบน
+  cyl(gachaponGroup, 0.19, 0.065, gachaPink, 0, 1.54, 0, 0.215);
+  cyl(gachaponGroup, 0.07, 0.035, gachaCream, 0, 1.585, 0);
+  const gachaponStarTop = new T.Mesh(
+    new T.OctahedronGeometry(0.062, 0),
+    mat(gachaGold, { emissive: 0xf4c44e, emissiveIntensity: 0.25 })
+  );
+  gachaponStarTop.scale.set(1, 1.1, 0.52);
+  gachaponStarTop.position.set(0, 1.665, 0);
+  gachaponGroup.add(gachaponStarTop);
+
+  let gachaponSpinTimer = 0;
+  const GACHA_SPIN_DURATION = 1.45;
+  function triggerGachaponSpinAnim() {
+    gachaponSpinTimer = GACHA_SPIN_DURATION;
+    gachaponDropBall.visible = false;
+  }
 
   let showShopNameFlag = loadJson<Partial<ShopSettingsState>>('kookkik-set', {}).showShopName === true;
   const signScale = isMobileOrTablet ? 0.5 : 0.65;
@@ -7191,13 +7334,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     | { kind: 'none' }
     | { kind: 'occluder'; hit: THREE.Intersection }
     | { kind: 'backdoor'; hit: THREE.Intersection }
+    | { kind: 'gachapon'; hit: THREE.Intersection }
     | { kind: 'door'; hit: THREE.Intersection }
     | { kind: 'item'; hit: THREE.Intersection; group: THREE.Object3D; item: ShopItem };
 
   // ระบบตรวจจับ Raycaster แบบรวมตัวบังทั้งหมด (ผนัง กระจก เคาน์เตอร์ ตู้แช่ ชั้นวาง) และหยุดการแพร่กระจายทันทีที่วัตถุชิ้นแรกสุด (intersects[0])
   function pickClosestTarget(e: PointerEvent): ClosestPickResult {
     aim(e);
-    const targets: THREE.Object3D[] = [occluderGroup, doors, backDoorInteract, ...groups];
+    const targets: THREE.Object3D[] = [occluderGroup, doors, backDoorInteract, gachaponGroup, ...groups];
     if (ownerExitSignGroup.visible) targets.push(ownerExitSignGroup);
 
     const intersects = ray.intersectObjects(targets, true);
@@ -7246,6 +7390,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       ) {
         stopPropagation();
         resolved = { kind: 'backdoor', hit };
+        break;
+      }
+
+      if (isDescendantOf(obj, gachaponGroup)) {
+        stopPropagation();
+        resolved = { kind: 'gachapon', hit };
         break;
       }
 
@@ -7303,6 +7453,35 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       clearHover();
       el.style.cursor = 'pointer';
       return false;
+    }
+
+    if (picked.kind === 'gachapon') {
+      hoverBox.setFromObject(gachaponGroup);
+      hoverBox.expandByScalar(0.04);
+      hoverBox.getSize(hoverSize);
+      hoverBox.getCenter(hoverCenter);
+      hoverHelper.visible = true;
+      hoverGlow.visible = true;
+      hoverGlow.position.copy(hoverCenter);
+      hoverGlow.scale.copy(hoverSize);
+      el.style.cursor = 'pointer';
+      activeHoverId = 'gachapon-machine';
+      opts.onHoverShelf?.({
+        id: 'gachapon-machine',
+        code: 'กาชาปอง',
+        title: 'ตู้หมุนกาชาปอง 3D',
+        categoryLabel: 'สิทธิพิเศษสมาชิก · 1 ครั้ง/วัน',
+        itemType: 'gachapon',
+        hoveredLevel: null,
+        rows: null,
+        summary: 'หมุนสุ่มแต้มดาวสะสม (1–3 ดาว) เพื่อแลกของแต่งตัวละครถาวร',
+        products: [],
+        x: e.clientX,
+        y: e.clientY,
+        canOpenModal: true,
+        isTouch: e.pointerType !== 'mouse',
+      });
+      return true;
     }
 
     if (picked.kind === 'door') {
@@ -7417,6 +7596,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     door?: number;
     g?: THREE.Object3D;
     backDoorHit?: boolean;
+    gachaponHit?: boolean;
     fridgeDoor?: K1DoorNumber;
     fridgeDoorMesh?: boolean;
   }
@@ -8399,6 +8579,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         down.door = picked.hit.point.x;
       } else if (picked.kind === 'backdoor') {
         down.backDoorHit = true;
+      } else if (picked.kind === 'gachapon') {
+        down.gachaponHit = true;
       } else if (picked.kind === 'item') {
         down.g = picked.group;
         if (picked.item.code?.toUpperCase() === 'K1') {
@@ -8463,6 +8645,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           // กดที่ประตูเมื่อปลดล็อกแล้ว เพื่อสลับเข้ามุมมองเจ้าของร้านทันที
           opts.onEnterOwnerMode?.();
         }
+      } else if (down.gachaponHit) {
+        clearHover();
+        setFocusedState(null);
+        opts.onOpenGachapon?.();
       } else {
         const it = down.g?.userData.it as ShopItem | undefined;
         if (it) {
@@ -9104,7 +9290,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     };
     const bCfg = balloonThemeMap[k];
     addBalloonBouquet(-5.95, 5.65, bCfg.palette, bCfg.weight);
-    addBalloonBouquet(-2.85, 5.65, bCfg.palette, bCfg.weight);
+    addBalloonBouquet(-2.74, 6.26, bCfg.palette, bCfg.weight);
     if (bCfg.bothDoors) {
       addBalloonBouquet(6.55, 5.65, bCfg.palette, bCfg.weight);
       addBalloonBouquet(9.85, 5.65, bCfg.palette, bCfg.weight);
@@ -9382,6 +9568,32 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       fb.obj.rotation.z = Math.sin(t * (fb.speed * 0.65) + fb.phase) * 0.055;
     }
 
+    // แอนิเมชันตู้หมุนกาชาปอง 3D (ดาวด้านบนหมุนเบาๆ + ลูกบิดหมุนและลูกบอลเด้งตอนสุ่ม)
+    gachaponStarTop.rotation.y = t * 1.1;
+    if (gachaponSpinTimer > 0) {
+      gachaponSpinTimer = Math.max(0, gachaponSpinTimer - dt);
+      const u = 1 - gachaponSpinTimer / GACHA_SPIN_DURATION;
+      if (u < 0.65) {
+        const k = u / 0.65;
+        gachaponKnob.rotation.z = -k * Math.PI * 2;
+        gachaponCapsulesGroup.position.y = 0.97 + Math.abs(Math.sin(k * Math.PI * 5)) * 0.032;
+        gachaponCapsulesGroup.rotation.y = Math.sin(k * Math.PI * 4) * 0.14;
+      } else {
+        gachaponKnob.rotation.z = 0;
+        gachaponCapsulesGroup.position.y = 0.97;
+        gachaponCapsulesGroup.rotation.y = 0;
+        const dropU = (u - 0.65) / 0.35;
+        gachaponDropBall.visible = true;
+        gachaponDropBall.position.y = 0.235 + Math.abs(Math.sin(dropU * Math.PI * 2)) * 0.05;
+        gachaponDropBall.position.z = 0.23 + Math.min(1, dropU * 1.5) * 0.045;
+      }
+      if (gachaponSpinTimer <= 0) {
+        gachaponKnob.rotation.z = 0;
+        gachaponCapsulesGroup.position.y = 0.97;
+        gachaponCapsulesGroup.rotation.y = 0;
+      }
+    }
+
     // แอนิเมชันเปิด-ปิดประตูตู้แช่เครื่องดื่ม K1 ทั้ง 3 บานอย่างนุ่มนวล
     const doorAlpha = 1 - Math.exp(-9 * dt);
     k1FridgeDoorPivots.forEach((entry) => {
@@ -9536,6 +9748,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       document.removeEventListener('visibilitychange', onFestVisibilityChange);
       disposeObjectTree(fg);
       disposeObjectTree(hat);
+      disposeObjectTree(gachaponGroup);
       oc.removeEventListener('start', onOrbitStart);
       oc.dispose();
       R.dispose();
@@ -9678,6 +9891,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         opts.onWalkActivity?.();
       }
     },
+    triggerGachaponSpinAnim,
     isWebGLAvailable() {
       return true;
     },

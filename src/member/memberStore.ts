@@ -6,6 +6,7 @@ import {
   HairStyleId,
   createDefaultChibiAppearance,
 } from '../shop3d/chibiModel';
+import { sanitizeEquippedDressUp, sanitizeUnlockedDressUp } from './gachaponStore';
 
 export type CardBgId =
   | 'cream'
@@ -32,6 +33,9 @@ export interface Member {
   memberNo: string;
   joinedAt: string;
   favs: string[];
+  stars: number;
+  lastGachaDate: string | null;
+  unlockedDressUp: string[];
   card: MemberCardStyle;
 }
 
@@ -159,6 +163,7 @@ const isHexColor = (v: unknown): v is string =>
 
 function normalizeAppearance(raw: Partial<ChibiAppearance> | undefined): ChibiAppearance {
   const def = createDefaultChibiAppearance();
+  const dressUp = sanitizeEquippedDressUp(raw?.dressUp);
   return {
     skinColor: isHexColor(raw?.skinColor) ? raw!.skinColor : def.skinColor,
     hairColor: isHexColor(raw?.hairColor) ? raw!.hairColor : def.hairColor,
@@ -170,6 +175,7 @@ function normalizeAppearance(raw: Partial<ChibiAppearance> | undefined): ChibiAp
     accessory: ACCESSORIES.some((a) => a.id === raw?.accessory)
       ? (raw!.accessory as AccessoryId)
       : def.accessory,
+    ...(Object.keys(dressUp).length > 0 ? { dressUp } : {}),
   };
 }
 
@@ -180,6 +186,10 @@ function normalizeMember(raw: Partial<Member>, index: number): Member {
   const bgTheme = CARD_BGS.some((b) => b.id === rawCard?.bgTheme)
     ? (rawCard!.bgTheme as CardBgId)
     : fallback.bgTheme;
+  const lastGachaDate =
+    typeof raw.lastGachaDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.lastGachaDate)
+      ? raw.lastGachaDate
+      : null;
 
   return {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'สมาชิก',
@@ -191,6 +201,9 @@ function normalizeMember(raw: Partial<Member>, index: number): Member {
     joinedAt:
       typeof raw.joinedAt === 'string' && raw.joinedAt ? raw.joinedAt : new Date().toISOString(),
     favs: Array.isArray(raw.favs) ? raw.favs.map(String) : [],
+    stars: Math.max(0, Math.floor(Number(raw.stars) || 0)),
+    lastGachaDate,
+    unlockedDressUp: sanitizeUnlockedDressUp(raw.unlockedDressUp),
     card: {
       avatar,
       bgTheme,

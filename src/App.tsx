@@ -15,11 +15,21 @@ import { SyncToastBanner } from './components/SyncToastBanner';
 import { WalkModeHud } from './components/WalkModeHud';
 import { RoleSelectionModal } from './components/RoleSelectionModal';
 
+import {
+  DressUpItemMeta,
+  EquippedDressUp,
+  fetchMemberGachaponFromSupabase,
+  saveMemberGachaponToSupabase,
+} from './member/gachaponStore';
+
 const CartModal = lazy(() =>
   import('./components/CartModal').then((m) => ({ default: m.CartModal }))
 );
 const CustomerShelfModal = lazy(() =>
   import('./components/CustomerShelfModal').then((m) => ({ default: m.CustomerShelfModal }))
+);
+const GachaponModal = lazy(() =>
+  import('./components/GachaponModal').then((m) => ({ default: m.GachaponModal }))
 );
 const MemberModal = lazy(() =>
   import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
@@ -101,6 +111,7 @@ export default function App() {
 
   const [memberStore, setMemberStore] = useState<MemberStoreState>(() => loadMemberStore());
   const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [gachaponOpen, setGachaponOpen] = useState(false);
   const [staffPinModalOpen, setStaffPinModalOpen] = useState(false);
   const [stockUnlocked, setStockUnlocked] = useState(false);
   const [stockRoomMode, setStockRoomMode] = useState(false);
@@ -379,6 +390,9 @@ export default function App() {
   const memberModalOpenRef = useRef(memberModalOpen);
   memberModalOpenRef.current = memberModalOpen;
 
+  const gachaponOpenRef = useRef(gachaponOpen);
+  gachaponOpenRef.current = gachaponOpen;
+
   const staffPinModalOpenRef = useRef(staffPinModalOpen);
   staffPinModalOpenRef.current = staffPinModalOpen;
 
@@ -540,6 +554,7 @@ export default function App() {
       isExternalModalOpen: () =>
         roleModalOpenRef.current ||
         memberModalOpenRef.current ||
+        gachaponOpenRef.current ||
         staffPinModalOpenRef.current ||
         cartOpenRef.current ||
         spreadsheetModalOpenRef.current ||
@@ -644,6 +659,13 @@ export default function App() {
           walkHintTimerRef.current = null;
         }
         setWalkHintVisible(false);
+      },
+      onOpenGachapon: () => {
+        setHoveredShelf(null);
+        setCartOpen(false);
+        setMemberModalOpen(false);
+        setActiveShelfPanel(null);
+        setGachaponOpen(true);
       },
     });
 
@@ -1219,6 +1241,9 @@ export default function App() {
       memberNo: generateMemberNo(memberStore.list.length),
       joinedAt: new Date().toISOString(),
       favs: [],
+      stars: 0,
+      lastGachaDate: null,
+      unlockedDressUp: [],
       card: {
         ...payload.card,
         avatar: { ...payload.card.avatar },
@@ -1245,7 +1270,10 @@ export default function App() {
                 name: payload.name,
                 card: {
                   ...payload.card,
-                  avatar: { ...payload.card.avatar },
+                  avatar: {
+                    ...payload.card.avatar,
+                    ...(m.card.avatar.dressUp ? { dressUp: m.card.avatar.dressUp } : {}),
+                  },
                   pattern: 'none',
                   stickers: [],
                 },
@@ -1259,6 +1287,181 @@ export default function App() {
   const handleLogout = () => {
     updateMemberStore((prev) => ({ ...prev, cur: null }));
   };
+
+  const handleVerifyGachaponPin = useCallback(
+    async (pin: string): Promise<{ ok: boolean; error?: string }> => {
+      const clean = pin.trim();
+      if (!/^\d{4}$/.test(clean)) {
+        return { ok: false, error: 'กรุณากรอกรหัสผ่านสมาชิก 4 หลัก' };
+      }
+      const existing = memberStoreRef.current.list.find((m) => m.pin === clean);
+      if (!existing) {
+        return { ok: false, error: 'ไม่พบรหัสผ่านสมาชิกนี้ กรุณาสมัครสมาชิกก่อนค่ะ' };
+      }
+
+      const remote = await fetchMemberGachaponFromSupabase(clean);
+      updateMemberStore((prev) => ({
+        cur: clean,
+        list: prev.list.map((m) => {
+          if (m.pin !== clean) return m;
+          if (!remote) return m;
+
+          // Enforce strictest (latest) daily spin date across devices
+          const mergedDate =
+            m.lastGachaDate && remote.lastGachaDate
+              ? m.lastGachaDate > remote.lastGachaDate
+                ? m.lastGachaDate
+                : remote.lastGachaDate
+              : remote.lastGachaDate || m.lastGachaDate;
+
+          const mergedUnlocked = Array.from(
+            new Set([...m.unlockedDressUp, ...remote.unlockedDressUp])
+          );
+          const mergedStars = remote.updatedAt
+            ? remote.stars
+            : Math.max(m.stars, remote.stars);
+          const mergedEquipped: EquippedDressUp =
+            Object.keys(remote.equippedDressUp).length > 0
+              ? remote.equippedDressUp
+              : m.card.avatar.dressUp || {};
+
+          return {
+            ...m,
+            stars: mergedStars,
+            lastGachaDate: mergedDate,
+            unlockedDressUp: mergedUnlocked,
+            card: {
+              ...m.card,
+              avatar: {
+                ...m.card.avatar,
+                ...(Object.keys(mergedEquipped).length > 0 ? { dressUp: mergedEquipped } : {}),
+              },
+            },
+          };
+        }),
+      }));
+
+      return { ok: true };
+    },
+    [updateMemberStore]
+  );
+
+  const handleRecordGachaponSpin = useCallback(
+    async (pin: string, wonStars: 1 | 2 | 3, dateYmd: string) => {
+      const target = memberStoreRef.current.list.find((m) => m.pin === pin);
+      if (!target) return;
+      const nextStars = target.stars + wonStars;
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === pin
+            ? {
+                ...m,
+                stars: nextStars,
+                lastGachaDate: dateYmd,
+              }
+            : m
+        ),
+      }));
+
+      await saveMemberGachaponToSupabase(pin, {
+        stars: nextStars,
+        lastGachaDate: dateYmd,
+        unlockedDressUp: target.unlockedDressUp,
+        equippedDressUp: target.card.avatar.dressUp || {},
+      });
+    },
+    [updateMemberStore]
+  );
+
+  const handleUnlockDressUpItem = useCallback(
+    async (pin: string, item: DressUpItemMeta): Promise<{ ok: boolean; error?: string }> => {
+      const target = memberStoreRef.current.list.find((m) => m.pin === pin);
+      if (!target) return { ok: false, error: 'ไม่พบข้อมูลสมาชิก' };
+      if (target.unlockedDressUp.includes(item.id)) return { ok: true };
+      if (target.stars < item.cost) {
+        return { ok: false, error: 'จำนวนดาวสะสมไม่เพียงพอค่ะ' };
+      }
+
+      const nextStars = target.stars - item.cost;
+      const nextUnlocked = [...target.unlockedDressUp, item.id];
+      const nextEquipped: EquippedDressUp = {
+        ...(target.card.avatar.dressUp || {}),
+        [item.slot]: item.id,
+      };
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === pin
+            ? {
+                ...m,
+                stars: nextStars,
+                unlockedDressUp: nextUnlocked,
+                card: {
+                  ...m.card,
+                  avatar: {
+                    ...m.card.avatar,
+                    dressUp: nextEquipped,
+                  },
+                },
+              }
+            : m
+        ),
+      }));
+
+      await saveMemberGachaponToSupabase(pin, {
+        stars: nextStars,
+        lastGachaDate: target.lastGachaDate,
+        unlockedDressUp: nextUnlocked,
+        equippedDressUp: nextEquipped,
+      });
+
+      return { ok: true };
+    },
+    [updateMemberStore]
+  );
+
+  const handleToggleEquipDressUp = useCallback(
+    async (pin: string, item: DressUpItemMeta) => {
+      const target = memberStoreRef.current.list.find((m) => m.pin === pin);
+      if (!target || !target.unlockedDressUp.includes(item.id)) return;
+
+      const currentEquipped: EquippedDressUp = { ...(target.card.avatar.dressUp || {}) };
+      if (currentEquipped[item.slot] === item.id) {
+        delete currentEquipped[item.slot];
+      } else {
+        currentEquipped[item.slot] = item.id;
+      }
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === pin
+            ? {
+                ...m,
+                card: {
+                  ...m.card,
+                  avatar: {
+                    ...m.card.avatar,
+                    dressUp: Object.keys(currentEquipped).length > 0 ? currentEquipped : undefined,
+                  },
+                },
+              }
+            : m
+        ),
+      }));
+
+      await saveMemberGachaponToSupabase(pin, {
+        stars: target.stars,
+        lastGachaDate: target.lastGachaDate,
+        unlockedDressUp: target.unlockedDressUp,
+        equippedDressUp: currentEquipped,
+      });
+    },
+    [updateMemberStore]
+  );
 
   const handleGoToZone = (zoneCode: string) => {
     engineRef.current?.navigateCharacterToShelf(zoneCode, { openPanel: true });
@@ -1275,6 +1478,7 @@ export default function App() {
   const anyBlockingModalOpen =
     roleModalOpen ||
     memberModalOpen ||
+    gachaponOpen ||
     staffPinModalOpen ||
     cartOpen ||
     spreadsheetModalOpen ||
@@ -1714,6 +1918,24 @@ export default function App() {
             onLogout={handleLogout}
             onGoToZone={handleGoToZone}
             onFocusMyAvatar={handleFocusMyAvatar}
+          />
+        </Suspense>
+      )}
+
+      {/* 3D Gachapon Machine & Star-Based Avatar Dress-Up Shop (lazy-loaded) */}
+      {gachaponOpen && (
+        <Suspense fallback={null}>
+          <GachaponModal
+            open={gachaponOpen}
+            members={memberStore.list}
+            currentMember={currentMember}
+            onClose={() => setGachaponOpen(false)}
+            onOpenMemberSignup={handleOpenMemberModal}
+            onVerifyMemberPin={handleVerifyGachaponPin}
+            onRecordSpinReward={handleRecordGachaponSpin}
+            onUnlockDressUpItem={handleUnlockDressUpItem}
+            onToggleEquipDressUp={handleToggleEquipDressUp}
+            onTrigger3DSpinAnim={() => engineRef.current?.triggerGachaponSpinAnim()}
           />
         </Suspense>
       )}

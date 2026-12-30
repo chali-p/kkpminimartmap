@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import type { EquippedDressUp } from '../member/gachaponStore';
+
 export type HairStyleId = 'classic' | 'bob' | 'long' | 'bun' | 'spiky';
 export type AccessoryId = 'none' | 'cap' | 'chef' | 'glasses' | 'bow' | 'beret';
 
@@ -10,6 +12,7 @@ export interface ChibiAppearance {
   shirtColor: string;
   pantsColor: string;
   accessory: AccessoryId;
+  dressUp?: EquippedDressUp;
 }
 
 export interface ChibiRig extends THREE.Group {
@@ -261,6 +264,157 @@ export function buildChibiModel(
     cyl(beretGroup, 0.34, 0.12, '#D96B43', 0, 0, 0, 0.28);
     cyl(beretGroup, 0.025, 0.09, '#4a3a30', 0, 0.09, 0);
     g.add(beretGroup);
+  }
+
+  // --- Gachapon Star Dress-Up Accessories (head, face, outfit, handheld) ---
+  const du = appearance.dressUp;
+  if (du) {
+    // 1. Headwear
+    if (du.head === 'pink_bow') {
+      const bowG = new THREE.Group();
+      bowG.position.set(0.2, 1.57, 0.15);
+      bowG.rotation.set(0.08, 0.2, -0.22);
+      const lWing = box(bowG, 0.17, 0.11, 0.06, '#f69bb8', -0.1, 0, 0);
+      lWing.rotation.z = 0.24;
+      const rWing = box(bowG, 0.17, 0.11, 0.06, '#f69bb8', 0.1, 0, 0);
+      rWing.rotation.z = -0.24;
+      ball(bowG, 0.052, '#fff5f8', 0, 0, 0.02);
+      g.add(bowG);
+    } else if (du.head === 'cat_ears') {
+      const band = new THREE.Mesh(
+        new THREE.TorusGeometry(0.275, 0.028, 8, 18, Math.PI),
+        makeMat('#f7b5c8')
+      );
+      band.position.set(0, 1.38, 0.02);
+      g.add(band);
+      for (const sx of [-0.18, 0.18]) {
+        const earG = new THREE.Group();
+        earG.position.set(sx, 1.58, 0.03);
+        earG.rotation.z = sx < 0 ? 0.28 : -0.28;
+        const outer = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.19, 4), makeMat('#fff7f2'));
+        outer.rotation.y = Math.PI / 4;
+        const inner = new THREE.Mesh(new THREE.ConeGeometry(0.056, 0.125, 4), makeMat('#f59ab6'));
+        inner.rotation.y = Math.PI / 4;
+        inner.position.set(0, -0.015, 0.022);
+        earG.add(outer, inner);
+        g.add(earG);
+      }
+    } else if (du.head === 'bucket_hat') {
+      const hatG = new THREE.Group();
+      hatG.position.set(0, 1.52, 0);
+      cyl(hatG, 0.44, 0.045, '#f2e6d0', 0, 0, 0, 0.34);
+      cyl(hatG, 0.28, 0.2, '#f5ebda', 0, 0.11, 0, 0.32);
+      cyl(hatG, 0.325, 0.045, '#5FB894', 0, 0.04, 0, 0.33);
+      g.add(hatG);
+    } else if (du.head === 'mini_crown') {
+      const crownG = new THREE.Group();
+      crownG.position.set(0, 1.59, 0.02);
+      cyl(crownG, 0.145, 0.09, '#f4c95d', 0, 0, 0, 0.13);
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2 + Math.PI / 4;
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.11, 4), makeMat('#f4c95d'));
+        tip.position.set(Math.cos(ang) * 0.11, 0.085, Math.sin(ang) * 0.11);
+        crownG.add(tip);
+        ball(crownG, 0.024, '#fff8e2', Math.cos(ang) * 0.11, 0.14, Math.sin(ang) * 0.11);
+      }
+      ball(crownG, 0.032, '#f2789f', 0, 0.01, 0.135);
+      g.add(crownG);
+    }
+
+    // 2. Facewear
+    if (du.face === 'round_glasses') {
+      const goldMat = makeMat('#d4a648');
+      const lensMat = makeMat('#eef9ff', { transparent: true, opacity: 0.32 });
+      for (const sx of [-0.125, 0.125]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.014, 8, 18), goldMat);
+        ring.position.set(sx, 1.22, 0.27);
+        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.075, 16), lensMat);
+        lens.position.set(sx, 1.22, 0.265);
+        g.add(ring, lens);
+      }
+      box(g, 0.08, 0.018, 0.02, goldMat, 0, 1.23, 0.27);
+    } else if (du.face === 'pastel_shades') {
+      const frameMat = makeMat('#f6a5bc');
+      const tintMat = makeMat('#4d3948', { transparent: true, opacity: 0.72 });
+      for (const sx of [-0.13, 0.13]) {
+        box(g, 0.2, 0.13, 0.035, frameMat, sx, 1.22, 0.265);
+        box(g, 0.16, 0.095, 0.04, tintMat, sx, 1.22, 0.27);
+      }
+      box(g, 0.09, 0.026, 0.035, frameMat, 0, 1.24, 0.268);
+    } else if (du.face === 'star_blush') {
+      for (const sx of [-0.165, 0.165]) {
+        const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), makeMat('#ffd24c'));
+        star.scale.set(1, 1, 0.35);
+        star.position.set(sx, 1.135, 0.265);
+        g.add(star);
+      }
+    }
+
+    // 3. Outfit / Apron / Scarf
+    if (du.outfit === 'mint_apron' || du.outfit === 'coral_apron') {
+      const apronColor = du.outfit === 'mint_apron' ? '#5FB894' : '#ef9a8a';
+      const trimColor = '#FAF6F0';
+      // Front bib & skirt
+      box(g, 0.36, 0.44, 0.05, apronColor, 0, 0.66, 0.205);
+      // Pocket
+      box(g, 0.22, 0.13, 0.04, trimColor, 0, 0.57, 0.225);
+      // Waist wrap band
+      box(g, 0.54, 0.06, 0.42, apronColor, 0, 0.72, 0);
+      // Back bow tie
+      box(g, 0.18, 0.08, 0.05, trimColor, 0, 0.72, -0.22);
+      // Shoulder straps
+      for (const sx of [-0.12, 0.12]) {
+        box(g, 0.045, 0.16, 0.04, trimColor, sx, 0.9, 0.19);
+      }
+    } else if (du.outfit === 'cream_scarf') {
+      const scarfColor = '#f7ebd5';
+      const stripeColor = '#f29cb5';
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.062, 8, 18), makeMat(scarfColor));
+      collar.rotation.x = Math.PI / 2;
+      collar.position.set(0, 0.94, 0.01);
+      g.add(collar);
+      box(g, 0.12, 0.28, 0.055, scarfColor, 0.13, 0.78, 0.21).rotation.z = -0.1;
+      box(g, 0.125, 0.045, 0.06, stripeColor, 0.14, 0.69, 0.212).rotation.z = -0.1;
+    }
+
+    // 4. Handheld items (attached to right hand area)
+    if (du.handheld === 'tote_bag') {
+      const bagG = new THREE.Group();
+      bagG.position.set(0.45, 0.44, 0.06);
+      bagG.rotation.y = -0.18;
+      box(bagG, 0.12, 0.28, 0.26, '#f4ead8', 0, 0, 0);
+      box(bagG, 0.13, 0.055, 0.265, '#5FB894', 0, 0.03, 0);
+      const handle = new THREE.Mesh(
+        new THREE.TorusGeometry(0.08, 0.014, 6, 14, Math.PI),
+        makeMat('#d8c4a6')
+      );
+      handle.rotation.y = Math.PI / 2;
+      handle.position.set(0, 0.14, 0);
+      bagG.add(handle);
+      g.add(bagG);
+    } else if (du.handheld === 'boba_cup') {
+      const cupG = new THREE.Group();
+      cupG.position.set(0.42, 0.56, 0.17);
+      cupG.rotation.x = 0.12;
+      cyl(cupG, 0.062, 0.18, '#e3b58c', 0, 0, 0, 0.075);
+      cyl(cupG, 0.066, 0.04, '#5a3b2c', 0, -0.068, 0, 0.064);
+      cyl(cupG, 0.08, 0.03, '#fff9f2', 0, 0.095, 0);
+      cyl(cupG, 0.014, 0.11, '#5FB894', 0.015, 0.14, 0).rotation.z = -0.12;
+      g.add(cupG);
+    } else if (du.handheld === 'flower_bouquet') {
+      const flG = new THREE.Group();
+      flG.position.set(0.41, 0.57, 0.17);
+      flG.rotation.set(0.24, 0, -0.2);
+      const wrap = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 6), makeMat('#f8e6d4'));
+      wrap.rotation.x = Math.PI;
+      flG.add(wrap);
+      ball(flG, 0.055, '#f68ca8', -0.045, 0.11, 0.02);
+      ball(flG, 0.055, '#ffd86b', 0.045, 0.12, 0.015);
+      ball(flG, 0.052, '#fff9f0', 0, 0.135, -0.03);
+      ball(flG, 0.042, '#69b887', -0.06, 0.07, -0.02);
+      ball(flG, 0.042, '#69b887', 0.06, 0.075, -0.01);
+      g.add(flG);
+    }
   }
 
   g.legs = legs;

@@ -157,7 +157,11 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
       {info.canOpenModal && (
         <div className="mt-2 pt-1.5 border-t border-[#ebdccc] flex items-center justify-between text-[10.5px] text-[#7d685a]">
           <span>
-            {info.code.toUpperCase() === 'K1'
+            {info.itemType === 'gachapon'
+              ? info.isTouch
+                ? 'แตะเพื่อเปิดตู้กาชาปอง'
+                : 'คลิกเพื่อเปิดตู้หมุนกาชาปอง'
+              : info.code.toUpperCase() === 'K1'
               ? info.isTouch
                 ? 'แตะบานประตูเพื่อเปิด-ปิดตู้แช่'
                 : 'คลิกบานประตูเพื่อเปิด-ปิดตู้แช่ 3D'
@@ -166,7 +170,9 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
               : 'คลิกเพื่อดูสินค้าในชั้นนี้'}
           </span>
           <span className="font-bold text-[#5FB894]">
-            {info.hoveredLevel
+            {info.itemType === 'gachapon'
+              ? 'สุ่มดาว 1–3 ดวง'
+              : info.hoveredLevel
               ? `กำลังชี้${info.code.toUpperCase() === 'K1' ? 'บาน' : 'ชั้น'} ${info.hoveredLevel}`
               : 'พร้อมดูรายละเอียด'}
           </span>
