@@ -1,11 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownWideNarrow, ArrowLeft, ArrowUpNarrowWide, Heart, Plus, ShoppingBasket, X } from 'lucide-react';
+import {
+  ArrowDownWideNarrow,
+  ArrowLeft,
+  ArrowUpNarrowWide,
+  Heart,
+  Plus,
+  Search,
+  ShoppingBasket,
+  X,
+} from 'lucide-react';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
 import type { CartItem } from '../shop3d/catalogStore';
 import { getCategoriesForShelf } from '../shop3d/catalogStore';
+import {
+  K1_DOORS,
+  type K1DoorNumber,
+  getK1DoorNumber,
+} from '../shop3d/k1FridgeProducts';
 
 type SortOrder = 'default' | 'asc' | 'desc';
 type LevelFilter = 'all' | 1 | 2 | 3 | 4;
+type K1DoorFilter = 'all' | K1DoorNumber;
+
+const K1_DOOR_BADGE_STYLES: Record<K1DoorNumber, string> = {
+  1: 'bg-[#e6f6ee] text-[#1f6b4e] border-[#b4e0cb]',
+  2: 'bg-[#fdf1e6] text-[#9c5221] border-[#ecc9a8]',
+  3: 'bg-[#f2ece4] text-[#5c4639] border-[#d9c5af]',
+};
 
 interface CustomerShelfModalProps {
   item: ShopItem | null;
@@ -38,11 +59,29 @@ export function CustomerShelfModal({
 }: CustomerShelfModalProps) {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
+  const [k1DoorFilter, setK1DoorFilter] = useState<K1DoorFilter>('all');
+  const [k1Search, setK1Search] = useState('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('default');
   const highlightRowRef = useRef<HTMLDivElement | null>(null);
 
+  const zoneCode = item?.code.toUpperCase() || '';
+  const isK1 = zoneCode === 'K1';
+
   useEffect(() => {
     if (!item) {
+      setSelectedCategory(null);
+      setLevelFilter('all');
+      setK1DoorFilter('all');
+      setK1Search('');
+      setSortOrder('default');
+      return;
+    }
+    if (item.code.toUpperCase() === 'K1') {
+      const matchedDoor = initialCategory
+        ? K1_DOORS.find((d) => d.category === initialCategory || d.label === initialCategory)
+        : undefined;
+      setK1DoorFilter(matchedDoor ? matchedDoor.door : 'all');
+      setK1Search('');
       setSelectedCategory(null);
       setLevelFilter('all');
       setSortOrder('default');
@@ -50,6 +89,8 @@ export function CustomerShelfModal({
     }
     setSelectedCategory(initialCategory || null);
     setLevelFilter('all');
+    setK1DoorFilter('all');
+    setK1Search('');
     setSortOrder('default');
   }, [item, initialCategory, highlightProductId]);
 
@@ -57,25 +98,54 @@ export function CustomerShelfModal({
     if (highlightProductId && highlightRowRef.current) {
       highlightRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [highlightProductId, selectedCategory]);
-
-  const zoneCode = item?.code.toUpperCase() || '';
+  }, [highlightProductId, selectedCategory, k1DoorFilter]);
 
   const visibleZoneProducts = useMemo(() => {
     if (!zoneCode) return [];
     return products.filter((p) => p.zone.toUpperCase() === zoneCode && !p.hidden);
   }, [products, zoneCode]);
 
+  const k1DoorCounts = useMemo(() => {
+    const counts: Record<K1DoorNumber, number> = { 1: 0, 2: 0, 3: 0 };
+    if (!isK1) return counts;
+    for (const p of visibleZoneProducts) {
+      counts[getK1DoorNumber(p)]++;
+    }
+    return counts;
+  }, [isK1, visibleZoneProducts]);
+
+  const k1DisplayedProducts = useMemo(() => {
+    if (!isK1) return [];
+    const q = k1Search.trim().toLowerCase();
+    const filtered = q
+      ? visibleZoneProducts.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            (p.barcode || '').toLowerCase().includes(q)
+        )
+      : k1DoorFilter === 'all'
+      ? visibleZoneProducts
+      : visibleZoneProducts.filter((p) => getK1DoorNumber(p) === k1DoorFilter);
+
+    if (sortOrder === 'asc') {
+      return [...filtered].sort((a, b) => a.price - b.price);
+    }
+    if (sortOrder === 'desc') {
+      return [...filtered].sort((a, b) => b.price - a.price);
+    }
+    return filtered;
+  }, [isK1, visibleZoneProducts, k1DoorFilter, k1Search, sortOrder]);
+
   const categories = useMemo(() => {
-    if (!item) return [];
+    if (!item || isK1) return [];
     return getCategoriesForShelf(item.code, item.name, products, customCategoriesMap, false);
-  }, [item, products, customCategoriesMap]);
+  }, [item, isK1, products, customCategoriesMap]);
 
   const categoryProducts = useMemo(() => {
-    if (!selectedCategory) return [];
+    if (isK1 || !selectedCategory) return [];
     if (selectedCategory === '__ALL__') return visibleZoneProducts;
     return visibleZoneProducts.filter((p) => (p.category || 'สินค้าทั่วไป') === selectedCategory);
-  }, [visibleZoneProducts, selectedCategory]);
+  }, [isK1, visibleZoneProducts, selectedCategory]);
 
   const levelCounts = useMemo(() => {
     const counts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
@@ -88,6 +158,7 @@ export function CustomerShelfModal({
   }, [categoryProducts]);
 
   const displayedProducts = useMemo(() => {
+    if (isK1) return k1DisplayedProducts;
     const filtered =
       levelFilter === 'all'
         ? categoryProducts
@@ -100,7 +171,7 @@ export function CustomerShelfModal({
       return [...filtered].sort((a, b) => b.price - a.price);
     }
     return filtered;
-  }, [categoryProducts, levelFilter, sortOrder]);
+  }, [isK1, k1DisplayedProducts, categoryProducts, levelFilter, sortOrder]);
 
   const cartQtyMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -114,17 +185,20 @@ export function CustomerShelfModal({
 
   const totalCartItems = cart.reduce((sum, c) => sum + c.qty, 0);
   const totalCartBaht = cart.reduce((sum, c) => sum + c.price * c.qty, 0);
+  const isK1Searching = isK1 && k1Search.trim().length > 0;
 
   return (
     <aside
-      className="fixed right-3 top-16 bottom-16 sm:bottom-5 z-30 w-[min(430px,calc(100vw-24px))] flex flex-col rounded-2xl bg-[#FAF6F0] border-3 border-[#5FB894] shadow-2xl text-[#4a3a30] overflow-hidden"
+      className={`fixed right-3 top-16 bottom-16 sm:bottom-5 z-30 ${
+        isK1 ? 'w-[min(460px,calc(100vw-24px))]' : 'w-[min(430px,calc(100vw-24px))]'
+      } flex flex-col rounded-2xl bg-[#FAF6F0] border-3 border-[#5FB894] shadow-2xl text-[#4a3a30] overflow-hidden`}
       role="dialog"
       aria-label={`สินค้าเชลฟ์ ${item.code}`}
     >
       {/* Header */}
       <div className="px-4 py-3.5 bg-white border-b border-[#eadbc8] flex items-start justify-between gap-3 shrink-0">
         <div className="min-w-0">
-          {selectedCategory ? (
+          {!isK1 && selectedCategory ? (
             <button
               type="button"
               onClick={() => {
@@ -138,12 +212,16 @@ export function CustomerShelfModal({
               กลับไปเลือกหมวดหมู่ในเชลฟ์ {item.code}
             </button>
           ) : (
-            <div className="text-xs font-semibold text-[#7a6252] mb-0.5">
-              เชลฟ์ {item.code} · {visibleZoneProducts.length} รายการ
+            <div className="text-xs font-semibold text-[#7a6252] mb-0.5 tabular-nums">
+              {isK1
+                ? `โซนเครื่องดื่มแช่เย็น · 3 บานประตู · ${visibleZoneProducts.length} รายการ`
+                : `เชลฟ์ ${item.code} · ${visibleZoneProducts.length} รายการ`}
             </div>
           )}
           <h2 className="text-base font-bold text-[#4a3a30] truncate">
-            {selectedCategory
+            {isK1
+              ? 'K1 - ตู้แช่เครื่องดื่ม'
+              : selectedCategory
               ? selectedCategory === '__ALL__'
                 ? `สินค้าทั้งหมดในเชลฟ์ ${item.code}`
                 : selectedCategory
@@ -161,8 +239,223 @@ export function CustomerShelfModal({
         </button>
       </div>
 
-      {/* Step 1: Category Selector */}
-      {!selectedCategory ? (
+      {/* K1 3-Door View */}
+      {isK1 ? (
+        <>
+          <div className="px-3.5 pt-3 pb-2.5 bg-[#FAF6F0] border-b border-[#eadbc8] space-y-2.5 shrink-0">
+            {/* 4 Mint & Cream Door Switcher Tabs */}
+            <div
+              className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+              role="tablist"
+              aria-label="เลือกบานประตูตู้แช่ K1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={k1DoorFilter === 'all' && !isK1Searching}
+                onClick={() => {
+                  setK1DoorFilter('all');
+                  setK1Search('');
+                }}
+                className={`text-left px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
+                  k1DoorFilter === 'all' && !isK1Searching
+                    ? 'bg-[#5FB894] text-white border-[#4da683] shadow-xs'
+                    : 'bg-white text-[#4a3a30] border-[#e2d2be] hover:border-[#5FB894] hover:bg-[#eef9f3]'
+                }`}
+              >
+                ทั้งหมด ({visibleZoneProducts.length})
+              </button>
+              {K1_DOORS.map((doorMeta) => {
+                const isActive = k1DoorFilter === doorMeta.door && !isK1Searching;
+                return (
+                  <button
+                    key={doorMeta.door}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setK1DoorFilter(doorMeta.door);
+                      setK1Search('');
+                    }}
+                    className={`text-left px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums leading-snug ${
+                      isActive
+                        ? 'bg-[#5FB894] text-white border-[#4da683] shadow-xs'
+                        : 'bg-white text-[#4a3a30] border-[#e2d2be] hover:border-[#5FB894] hover:bg-[#eef9f3]'
+                    }`}
+                  >
+                    {doorMeta.label} ({k1DoorCounts[doorMeta.door]})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Cross-door Search Input */}
+            <div className="relative flex items-center bg-white border border-[#dccab5] focus-within:border-[#5FB894] rounded-xl transition-colors">
+              <Search className="w-3.5 h-3.5 text-[#7a6252] ml-3 shrink-0" />
+              <input
+                type="text"
+                value={k1Search}
+                onChange={(e) => setK1Search(e.target.value)}
+                placeholder="ค้นหาชื่อเครื่องดื่ม หรือบาร์โค้ดข้ามทั้ง 3 บาน..."
+                className="w-full py-1.5 pl-2 pr-8 text-xs bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
+                aria-label="ค้นหาเครื่องดื่มในตู้แช่ K1"
+              />
+              {k1Search && (
+                <button
+                  type="button"
+                  onClick={() => setK1Search('')}
+                  className="absolute right-2 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
+                  aria-label="ล้างคำค้นหา"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Count & Price sort buttons */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-[#7a6252] tabular-nums">
+                {isK1Searching
+                  ? `ค้นหาข้ามทุกบาน · พบ ${displayedProducts.length} รายการ`
+                  : `แสดง ${displayedProducts.length} รายการ`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'default' : 'asc'))}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    sortOrder === 'asc'
+                      ? 'bg-[#D96B43] text-white border-[#D96B43]'
+                      : 'bg-white text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
+                  }`}
+                >
+                  <ArrowUpNarrowWide className="w-3.5 h-3.5" />
+                  ต่ำ → สูง
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'default' : 'desc'))}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    sortOrder === 'desc'
+                      ? 'bg-[#D96B43] text-white border-[#D96B43]'
+                      : 'bg-white text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
+                  }`}
+                >
+                  <ArrowDownWideNarrow className="w-3.5 h-3.5" />
+                  สูง → ต่ำ
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* K1 Product List */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-2">
+            {displayedProducts.length === 0 ? (
+              <div className="py-10 text-center text-sm text-[#8a7160]">
+                {isK1Searching
+                  ? `ไม่พบสินค้าที่ตรงกับ "${k1Search}" ในตู้แช่ K1`
+                  : 'ยังไม่มีสินค้าในบานประตูนี้'}
+              </div>
+            ) : (
+              displayedProducts.map((p) => {
+                const pid = p.id || p.name;
+                const isHighlighted = Boolean(highlightProductId && pid === highlightProductId);
+                const inCartQty = cartQtyMap.get(pid) || 0;
+                const isFav = Boolean(memberFavs && p.id && memberFavs.includes(p.id));
+                const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
+                const doorNum = getK1DoorNumber(p);
+
+                return (
+                  <div
+                    key={pid}
+                    ref={isHighlighted ? highlightRowRef : undefined}
+                    className={`p-3 rounded-xl border transition-colors ${
+                      isHighlighted
+                        ? 'bg-[#eaf8f1] border-[#5FB894]'
+                        : 'bg-white border-[#e8d9c7]'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start gap-1.5">
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 mt-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 ${K1_DOOR_BADGE_STYLES[doorNum]}`}
+                          >
+                            บาน {doorNum}
+                          </span>
+                          <div className="text-sm font-bold text-[#4a3a30] leading-snug">
+                            {p.name}
+                          </div>
+                        </div>
+                        <div className="text-xs text-[#7a6252] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>{K1_DOORS[doorNum - 1].label}</span>
+                          {p.barcode && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-[11px] text-[#8a7160] tabular-nums">
+                                {p.barcode}
+                              </span>
+                            </>
+                          )}
+                          {stockCountingEnabled && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  outOfStock ? 'text-[#c9413b] font-bold' : 'text-[#2f8b67] font-semibold'
+                                }
+                              >
+                                {outOfStock
+                                  ? 'หมดชั่วคราว'
+                                  : `คงเหลือ ${(p.stock ?? 0).toLocaleString()} ชิ้น`}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div className="text-base font-bold text-[#D96B43] tabular-nums whitespace-nowrap">
+                          {p.price.toLocaleString()} บาท
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-[#f3eae0]">
+                      <div>
+                        {memberFavs && p.id && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFav(p.id!)}
+                            className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                              isFav
+                                ? 'text-[#d94862] bg-[#fff0f3]'
+                                : 'text-[#8a7160] hover:bg-[#f6efe7]'
+                            }`}
+                          >
+                            <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                            {isFav ? 'ถูกใจแล้ว' : 'บันทึก'}
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onAddToCart(p, item)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 active:scale-95 transition whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        ใส่ตะกร้า{inCartQty > 0 ? ` (${inCartQty})` : ''}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      ) : !selectedCategory ? (
+        /* Step 1: Category Selector (Non-K1 shelves) */
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-[#6b4f3f]">

@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FolderPlus,
   Plus,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,6 +21,12 @@ import {
   parsePastedSpreadsheetText,
   parseUploadedSpreadsheetFile,
 } from '../shop3d/bulkImport';
+import {
+  K1_DOORS,
+  K1_DOOR_CATEGORY_MAP,
+  type K1DoorNumber,
+  getK1DoorNumber,
+} from '../shop3d/k1FridgeProducts';
 
 interface StockRoomShelfModalProps {
   item: ShopItem | null;
@@ -32,6 +39,13 @@ interface StockRoomShelfModalProps {
 }
 
 type ModalTab = 'categories' | 'products' | 'import';
+type K1DoorFilter = 'all' | K1DoorNumber;
+
+const K1_DOOR_BADGE_STYLES: Record<K1DoorNumber, string> = {
+  1: 'bg-[#e6f6ee] text-[#1f6b4e] border-[#b4e0cb]',
+  2: 'bg-[#fdf1e6] text-[#9c5221] border-[#ecc9a8]',
+  3: 'bg-[#f2ece4] text-[#5c4639] border-[#d9c5af]',
+};
 
 export function StockRoomShelfModal({
   item,
@@ -45,6 +59,10 @@ export function StockRoomShelfModal({
   const [tab, setTab] = useState<ModalTab>('categories');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [newCategoryName, setNewCategoryName] = useState('');
+
+  // K1 3-door filter & cross-door search state
+  const [k1DoorFilter, setK1DoorFilter] = useState<K1DoorFilter>('all');
+  const [k1Search, setK1Search] = useState('');
 
   // Quick-add row state
   const [draftName, setDraftName] = useState('');
@@ -61,22 +79,51 @@ export function StockRoomShelfModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draftNameRef = useRef<HTMLInputElement | null>(null);
 
+  const zoneCode = item?.code.toUpperCase() || '';
+  const isK1 = zoneCode === 'K1';
+
   useEffect(() => {
-    setTab('categories');
+    const openingK1 = item?.code.toUpperCase() === 'K1';
+    setTab(openingK1 ? 'products' : 'categories');
     setSelectedCategory(null);
     setNewCategoryName('');
+    setK1DoorFilter('all');
+    setK1Search('');
+    setDraftLevel(openingK1 ? '1' : '');
     setPasteText('');
     setPreviewRows([]);
     setImportError(null);
     setImportSuccessMsg(null);
   }, [item]);
 
-  const zoneCode = item?.code.toUpperCase() || '';
-
   const zoneProducts = useMemo(() => {
     if (!zoneCode) return [];
     return products.filter((p) => p.zone.toUpperCase() === zoneCode);
   }, [products, zoneCode]);
+
+  const k1DoorCounts = useMemo(() => {
+    const counts: Record<K1DoorNumber, number> = { 1: 0, 2: 0, 3: 0 };
+    if (!isK1) return counts;
+    for (const p of zoneProducts) {
+      counts[getK1DoorNumber(p)]++;
+    }
+    return counts;
+  }, [isK1, zoneProducts]);
+
+  const k1FilteredProducts = useMemo(() => {
+    if (!isK1) return [];
+    const q = k1Search.trim().toLowerCase();
+    if (q) {
+      // Search across ALL 3 doors immediately by name or barcode
+      return zoneProducts.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.barcode || '').toLowerCase().includes(q)
+      );
+    }
+    if (k1DoorFilter === 'all') return zoneProducts;
+    return zoneProducts.filter((p) => getK1DoorNumber(p) === k1DoorFilter);
+  }, [isK1, zoneProducts, k1DoorFilter, k1Search]);
 
   const categories = useMemo(() => {
     if (!item) return [];
@@ -84,13 +131,20 @@ export function StockRoomShelfModal({
   }, [item, products, customCategoriesMap]);
 
   const categoryProducts = useMemo(() => {
+    if (isK1) return k1FilteredProducts;
     if (!selectedCategory) return [];
     return zoneProducts.filter((p) => (p.category || 'สินค้าทั่วไป') === selectedCategory);
-  }, [zoneProducts, selectedCategory]);
+  }, [isK1, k1FilteredProducts, zoneProducts, selectedCategory]);
 
   if (!item) return null;
 
-  const activeCategoryLabel = selectedCategory || categories[0] || item.name || 'สินค้าทั่วไป';
+  const activeCategoryLabel = isK1
+    ? k1DoorFilter === 'all'
+      ? K1_DOOR_CATEGORY_MAP[1]
+      : K1_DOOR_CATEGORY_MAP[k1DoorFilter]
+    : selectedCategory || categories[0] || item.name || 'สินค้าทั่วไป';
+
+  const isK1Searching = isK1 && k1Search.trim().length > 0;
 
   const handleCreateCategory = () => {
     const trimmed = newCategoryName.trim();
@@ -104,14 +158,18 @@ export function StockRoomShelfModal({
   const handleAddProduct = () => {
     const name = draftName.trim();
     if (!name) return;
+
+    const k1DoorNum: K1DoorNumber =
+      draftLevel === '2' ? 2 : draftLevel === '3' ? 3 : 1;
+
     const newProduct: ShopProduct = {
       id: 'prod-' + Math.random().toString(36).slice(2, 10),
       name,
       size: '',
       price: Math.max(0, Number(draftPrice) || 0),
       zone: zoneCode,
-      category: activeCategoryLabel,
-      shelf_level: draftLevel ? Number(draftLevel) : null,
+      category: isK1 ? K1_DOOR_CATEGORY_MAP[k1DoorNum] : activeCategoryLabel,
+      shelf_level: isK1 ? k1DoorNum : draftLevel ? Number(draftLevel) : null,
       barcode: draftBarcode.trim(),
       image_url: '',
       hidden: false,
@@ -121,7 +179,7 @@ export function StockRoomShelfModal({
     setDraftName('');
     setDraftPrice('');
     setDraftBarcode('');
-    setDraftLevel('');
+    setDraftLevel(isK1 ? String(k1DoorFilter === 'all' ? k1DoorNum : k1DoorFilter) : '');
     setDraftStock('10');
     draftNameRef.current?.focus();
   };
@@ -169,19 +227,40 @@ export function StockRoomShelfModal({
 
   const handleConfirmImport = () => {
     if (previewRows.length === 0) return;
-    const importedProducts: ShopProduct[] = previewRows.map((row) => ({
-      id: 'imp-' + Math.random().toString(36).slice(2, 10),
-      name: row.name,
-      size: '',
-      price: row.price,
-      zone: zoneCode,
-      category: row.category || activeCategoryLabel,
-      shelf_level: row.shelf_level,
-      barcode: row.barcode,
-      image_url: '',
-      hidden: false,
-      stock: row.stock,
-    }));
+    const importedProducts: ShopProduct[] = previewRows.map((row) => {
+      if (isK1) {
+        const doorNum = getK1DoorNumber({
+          shelf_level: row.shelf_level,
+          category: row.category || activeCategoryLabel,
+        });
+        return {
+          id: 'imp-' + Math.random().toString(36).slice(2, 10),
+          name: row.name,
+          size: '',
+          price: row.price,
+          zone: zoneCode,
+          category: K1_DOOR_CATEGORY_MAP[doorNum],
+          shelf_level: doorNum,
+          barcode: row.barcode,
+          image_url: '',
+          hidden: false,
+          stock: row.stock,
+        };
+      }
+      return {
+        id: 'imp-' + Math.random().toString(36).slice(2, 10),
+        name: row.name,
+        size: '',
+        price: row.price,
+        zone: zoneCode,
+        category: row.category || activeCategoryLabel,
+        shelf_level: row.shelf_level,
+        barcode: row.barcode,
+        image_url: '',
+        hidden: false,
+        stock: row.stock,
+      };
+    });
 
     // Register any new categories found in the imported file
     const uniqueCats = new Set(importedProducts.map((p) => p.category || activeCategoryLabel));
@@ -208,20 +287,22 @@ export function StockRoomShelfModal({
         <div className="px-5 py-3.5 bg-white border-b border-[#eadbc8] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-bold text-[#D96B43]">
-              <span>โหมดห้องสต็อค</span>
+              <span>โหมดเจ้าของร้าน</span>
               <span aria-hidden="true">·</span>
-              <span>เชลฟ์ {zoneCode}</span>
+              <span>{isK1 ? 'K1 - ตู้แช่เครื่องดื่ม (3 บานประตู)' : `เชลฟ์ ${zoneCode}`}</span>
               <span aria-hidden="true">·</span>
               <span className="text-[#7a6252] font-semibold">
                 {stockCountingEnabled ? 'เปิดโหมดนับสต็อก' : 'โหมดไม่นับสต็อก'}
               </span>
             </div>
             <h2 className="text-base sm:text-lg font-bold text-[#4a3a30] truncate mt-0.5">
-              {tab === 'categories'
+              {tab === 'import'
+                ? `นำเข้าสินค้าจำนวนมากเข้าเชลฟ์ ${zoneCode}`
+                : isK1
+                ? `จัดการสินค้า K1 - ตู้แช่เครื่องดื่ม (${zoneProducts.length} รายการ)`
+                : tab === 'categories'
                 ? `หมวดหมู่สินค้าทั้งหมดในเชลฟ์ ${zoneCode} (${item.name || 'ชั้นวาง'})`
-                : tab === 'products'
-                ? `จัดการสินค้า: ${selectedCategory}`
-                : `นำเข้าสินค้าจำนวนมากเข้าเชลฟ์ ${zoneCode}`}
+                : `จัดการสินค้า: ${selectedCategory}`}
             </h2>
           </div>
 
@@ -238,22 +319,37 @@ export function StockRoomShelfModal({
         {/* Sub-navigation bar */}
         <div className="px-5 py-2.5 bg-[#f5ede3] border-b border-[#eadbc8] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
-            {tab !== 'categories' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (tab === 'import' && selectedCategory) {
-                    setTab('products');
-                  } else {
-                    setTab('categories');
-                    setSelectedCategory(null);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                {tab === 'import' && selectedCategory ? `กลับไปหมวด ${selectedCategory}` : 'หมวดหมู่ทั้งหมด'}
-              </button>
+            {isK1 ? (
+              tab === 'import' && (
+                <button
+                  type="button"
+                  onClick={() => setTab('products')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  กลับไปรายการตู้แช่ K1
+                </button>
+              )
+            ) : (
+              tab !== 'categories' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (tab === 'import' && selectedCategory) {
+                      setTab('products');
+                    } else {
+                      setTab('categories');
+                      setSelectedCategory(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  {tab === 'import' && selectedCategory
+                    ? `กลับไปหมวด ${selectedCategory}`
+                    : 'หมวดหมู่ทั้งหมด'}
+                </button>
+              )
             )}
           </div>
 
@@ -277,8 +373,8 @@ export function StockRoomShelfModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-          {/* TAB 1: Categories List */}
-          {tab === 'categories' && (
+          {/* TAB 1: Categories List (Non-K1 shelves only) */}
+          {!isK1 && tab === 'categories' && (
             <div className="space-y-4">
               {/* Create new category */}
               <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -344,13 +440,97 @@ export function StockRoomShelfModal({
             </div>
           )}
 
-          {/* TAB 2: Single-Table Product Editor */}
-          {tab === 'products' && selectedCategory && (
+          {/* TAB 2: Single-Table Product Editor (K1 3-Door View OR Non-K1 Category View) */}
+          {tab === 'products' && (isK1 || selectedCategory) && (
             <div className="space-y-4">
+              {/* K1-specific: 4 Mint & Cream Door Tabs + Cross-Door Search */}
+              {isK1 && (
+                <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] space-y-3">
+                  {/* 4 Door Tabs */}
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    role="tablist"
+                    aria-label="กรองตามบานประตูตู้แช่ K1"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={k1DoorFilter === 'all' && !isK1Searching}
+                      onClick={() => {
+                        setK1DoorFilter('all');
+                        setK1Search('');
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
+                        k1DoorFilter === 'all' && !isK1Searching
+                          ? 'bg-[#5FB894] text-white border-[#4da683] shadow-xs'
+                          : 'bg-[#FAF6F0] text-[#4a3a30] border-[#e2d2be] hover:border-[#5FB894] hover:bg-[#eef9f3]'
+                      }`}
+                    >
+                      ทั้งหมด ({zoneProducts.length})
+                    </button>
+                    {K1_DOORS.map((doorMeta) => {
+                      const isActive = k1DoorFilter === doorMeta.door && !isK1Searching;
+                      return (
+                        <button
+                          key={doorMeta.door}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setK1DoorFilter(doorMeta.door);
+                            setDraftLevel(String(doorMeta.door));
+                            setK1Search('');
+                          }}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
+                            isActive
+                              ? 'bg-[#5FB894] text-white border-[#4da683] shadow-xs'
+                              : 'bg-[#FAF6F0] text-[#4a3a30] border-[#e2d2be] hover:border-[#5FB894] hover:bg-[#eef9f3]'
+                          }`}
+                        >
+                          {doorMeta.label} ({k1DoorCounts[doorMeta.door]})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Cross-door Search Input (name & barcode across all 3 doors immediately) */}
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="relative flex-1 flex items-center bg-[#FAF6F0] border border-[#dccab5] focus-within:border-[#5FB894] focus-within:bg-white rounded-xl transition-colors">
+                      <Search className="w-4 h-4 text-[#7a6252] ml-3 shrink-0" />
+                      <input
+                        type="text"
+                        value={k1Search}
+                        onChange={(e) => setK1Search(e.target.value)}
+                        placeholder="ค้นหาชื่อสินค้า หรือยิง/พิมพ์เลขบาร์โค้ด (ค้นหาข้ามทุกบานทันที)..."
+                        className="w-full py-2 pl-2 pr-8 text-sm bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
+                        aria-label="ค้นหาสินค้าหรือบาร์โค้ดข้ามทุกบานในตู้แช่ K1"
+                      />
+                      {k1Search && (
+                        <button
+                          type="button"
+                          onClick={() => setK1Search('')}
+                          className="absolute right-2 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
+                          aria-label="ล้างคำค้นหา"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-xs font-semibold text-[#7a6252] whitespace-nowrap tabular-nums">
+                      {isK1Searching
+                        ? `ค้นข้ามทุกบาน · พบ ${categoryProducts.length} จาก ${zoneProducts.length} รายการ`
+                        : `แสดง ${categoryProducts.length} รายการ`}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Quick Add Form (supports barcode scanner Enter key) */}
               <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] space-y-2.5">
                 <div className="text-xs font-bold text-[#5FB894]">
-                  เพิ่มสินค้าใหม่ในหมวด "{selectedCategory}" (ไม่บังคับรูปภาพ)
+                  {isK1
+                    ? 'เพิ่มสินค้าใหม่เข้าตู้แช่ K1 (เลือกบานประตูและไม่บังคับรูปภาพ)'
+                    : `เพิ่มสินค้าใหม่ในหมวด "${selectedCategory}" (ไม่บังคับรูปภาพ)`}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                   <input
@@ -386,18 +566,31 @@ export function StockRoomShelfModal({
                     placeholder="บาร์โค้ด (พิมพ์หรือยิง)"
                     className="sm:col-span-2 px-3 py-2 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-sm tabular-nums focus:outline-none focus:border-[#5FB894]"
                   />
-                  <select
-                    value={draftLevel}
-                    onChange={(e) => setDraftLevel(e.target.value)}
-                    className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-sm focus:outline-none focus:border-[#5FB894]"
-                    aria-label="ชั้นที่วาง"
-                  >
-                    <option value="">ไม่ระบุชั้น</option>
-                    <option value="1">ชั้น 1 (บนสุด)</option>
-                    <option value="2">ชั้น 2</option>
-                    <option value="3">ชั้น 3</option>
-                    <option value="4">ชั้น 4 (ล่างสุด)</option>
-                  </select>
+                  {isK1 ? (
+                    <select
+                      value={draftLevel || '1'}
+                      onChange={(e) => setDraftLevel(e.target.value)}
+                      className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-sm focus:outline-none focus:border-[#5FB894]"
+                      aria-label="เลือกบานประตูตู้แช่ K1"
+                    >
+                      <option value="1">บานที่ 1</option>
+                      <option value="2">บานที่ 2</option>
+                      <option value="3">บานที่ 3</option>
+                    </select>
+                  ) : (
+                    <select
+                      value={draftLevel}
+                      onChange={(e) => setDraftLevel(e.target.value)}
+                      className="sm:col-span-2 px-2.5 py-2 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-sm focus:outline-none focus:border-[#5FB894]"
+                      aria-label="ชั้นที่วาง"
+                    >
+                      <option value="">ไม่ระบุชั้น</option>
+                      <option value="1">ชั้น 1 (บนสุด)</option>
+                      <option value="2">ชั้น 2</option>
+                      <option value="3">ชั้น 3</option>
+                      <option value="4">ชั้น 4 (ล่างสุด)</option>
+                    </select>
+                  )}
                   {stockCountingEnabled && (
                     <input
                       type="number"
@@ -424,7 +617,7 @@ export function StockRoomShelfModal({
 
               {/* Single Editable Table */}
               <div className="rounded-2xl bg-white border border-[#e7d7c3] overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[640px]">
+                <table className="w-full text-left border-collapse min-w-[660px]">
                   <thead>
                     <tr className="bg-[#f7efe6] text-xs font-bold text-[#6b4f3f] border-b border-[#eadbc8]">
                       <th className="py-2.5 px-3">ชื่อสินค้า</th>
@@ -443,24 +636,36 @@ export function StockRoomShelfModal({
                           colSpan={stockCountingEnabled ? 7 : 6}
                           className="py-8 text-center text-xs text-[#8a7160]"
                         >
-                          ยังไม่มีสินค้าในหมวดนี้ เพิ่มจากช่องด้านบนหรือกด "นำเข้าจาก Excel / Google Sheets" ได้เลย
+                          {isK1Searching
+                            ? `ไม่พบสินค้าหรือบาร์โค้ดที่ตรงกับ "${k1Search}" ในตู้แช่ K1`
+                            : 'ยังไม่มีสินค้าในหมวดนี้ เพิ่มจากช่องด้านบนหรือกด "นำเข้าจาก Excel / Google Sheets" ได้เลย'}
                         </td>
                       </tr>
                     ) : (
                       categoryProducts.map((p) => {
                         const pid = p.id || p.name;
+                        const k1DoorNum = isK1 ? getK1DoorNumber(p) : null;
                         return (
                           <tr
                             key={pid}
                             className={p.hidden ? 'bg-[#fbf6f4] opacity-75' : 'bg-white'}
                           >
                             <td className="py-2 px-3">
-                              <input
-                                type="text"
-                                value={p.name}
-                                onChange={(e) => handleUpdateProduct(pid, { name: e.target.value })}
-                                className="w-full px-2 py-1.5 rounded-lg border border-transparent hover:border-[#e2d2be] focus:border-[#5FB894] focus:bg-[#FAF6F0] focus:outline-none font-semibold text-[#4a3a30]"
-                              />
+                              <div className="flex items-center gap-2">
+                                {k1DoorNum !== null && (
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 ${K1_DOOR_BADGE_STYLES[k1DoorNum]}`}
+                                  >
+                                    บาน {k1DoorNum}
+                                  </span>
+                                )}
+                                <input
+                                  type="text"
+                                  value={p.name}
+                                  onChange={(e) => handleUpdateProduct(pid, { name: e.target.value })}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-transparent hover:border-[#e2d2be] focus:border-[#5FB894] focus:bg-[#FAF6F0] focus:outline-none font-semibold text-[#4a3a30]"
+                                />
+                              </div>
                             </td>
                             <td className="py-2 px-2.5">
                               <input
@@ -487,21 +692,45 @@ export function StockRoomShelfModal({
                               />
                             </td>
                             <td className="py-2 px-2.5">
-                              <select
-                                value={p.shelf_level ?? ''}
-                                onChange={(e) =>
-                                  handleUpdateProduct(pid, {
-                                    shelf_level: e.target.value ? Number(e.target.value) : null,
-                                  })
-                                }
-                                className="w-full px-2 py-1.5 rounded-lg border border-[#eadbc8] bg-[#FAF6F0] text-xs font-semibold focus:outline-none focus:border-[#5FB894]"
-                              >
-                                <option value="">ไม่ระบุ</option>
-                                <option value="1">ชั้น 1</option>
-                                <option value="2">ชั้น 2</option>
-                                <option value="3">ชั้น 3</option>
-                                <option value="4">ชั้น 4</option>
-                              </select>
+                              {isK1 && k1DoorNum !== null ? (
+                                <select
+                                  value={String(k1DoorNum)}
+                                  onChange={(e) => {
+                                    const nextDoor: K1DoorNumber =
+                                      e.target.value === '2'
+                                        ? 2
+                                        : e.target.value === '3'
+                                        ? 3
+                                        : 1;
+                                    handleUpdateProduct(pid, {
+                                      shelf_level: nextDoor,
+                                      category: K1_DOOR_CATEGORY_MAP[nextDoor],
+                                    });
+                                  }}
+                                  className="w-full px-2 py-1.5 rounded-lg border border-[#eadbc8] bg-[#FAF6F0] text-xs font-semibold focus:outline-none focus:border-[#5FB894]"
+                                  aria-label={`เปลี่ยนบานประตูของ ${p.name}`}
+                                >
+                                  <option value="1">บานที่ 1</option>
+                                  <option value="2">บานที่ 2</option>
+                                  <option value="3">บานที่ 3</option>
+                                </select>
+                              ) : (
+                                <select
+                                  value={p.shelf_level ?? ''}
+                                  onChange={(e) =>
+                                    handleUpdateProduct(pid, {
+                                      shelf_level: e.target.value ? Number(e.target.value) : null,
+                                    })
+                                  }
+                                  className="w-full px-2 py-1.5 rounded-lg border border-[#eadbc8] bg-[#FAF6F0] text-xs font-semibold focus:outline-none focus:border-[#5FB894]"
+                                >
+                                  <option value="">ไม่ระบุ</option>
+                                  <option value="1">ชั้น 1</option>
+                                  <option value="2">ชั้น 2</option>
+                                  <option value="3">ชั้น 3</option>
+                                  <option value="4">ชั้น 4</option>
+                                </select>
+                              )}
                             </td>
                             {stockCountingEnabled && (
                               <td className="py-2 px-2.5">
@@ -572,7 +801,7 @@ export function StockRoomShelfModal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setTab(selectedCategory ? 'products' : 'categories')}
+                    onClick={() => setTab(isK1 || selectedCategory ? 'products' : 'categories')}
                     className="text-xs underline cursor-pointer"
                   >
                     ดูรายการในเชลฟ์

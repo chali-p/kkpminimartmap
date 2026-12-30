@@ -237,9 +237,9 @@ export function ShopSearchBar({
                         <div className="text-xs text-[#7a6252] mt-0.5 flex items-center gap-1 truncate">
                           <MapPin className="w-3 h-3 text-[#5FB894] shrink-0" />
                           <span>
-                            เชลฟ์ {product.zone}
-                            {product.shelf_level ? ` · ชั้น ${product.shelf_level}` : ''}
-                            {product.category ? ` · ${product.category}` : ''}
+                            {product.zone.toUpperCase() === 'K1'
+                              ? `ตู้แช่ K1${product.category ? ` · ${product.category}` : product.shelf_level ? ` · บานที่ ${product.shelf_level}` : ''}`
+                              : `เชลฟ์ ${product.zone}${product.shelf_level ? ` · ชั้น ${product.shelf_level}` : ''}${product.category ? ` · ${product.category}` : ''}`}
                           </span>
                         </div>
                       </div>

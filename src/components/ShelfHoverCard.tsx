@@ -88,6 +88,7 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
         <div className="mt-2.5 space-y-1">
           {info.rows.map((row) => {
             const isActive = info.hoveredLevel === row.level;
+            const unitLabel = info.code.toUpperCase() === 'K1' ? 'บาน' : 'ชั้น';
             return (
               <div
                 key={row.level}
@@ -104,7 +105,7 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
                       : 'bg-[#efe4d6] text-[#6b4f3f]'
                   }`}
                 >
-                  ชั้น {row.level}
+                  {unitLabel} {row.level}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{row.label}</span>
                 {isActive && (
@@ -133,7 +134,9 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
                 className="flex items-center justify-between gap-2 text-[11.5px] bg-white/80 rounded-lg px-2 py-1 border border-[#eee0d0]"
               >
                 <span className="truncate text-[#4a3a30] font-medium">
-                  {p.shelf_level != null ? `ชั้น ${p.shelf_level} · ` : ''}
+                  {p.shelf_level != null
+                    ? `${info.code.toUpperCase() === 'K1' ? 'บาน' : 'ชั้น'} ${p.shelf_level} · `
+                    : ''}
                   {p.name}
                 </span>
                 <span className="shrink-0 font-bold text-[#D96B43] tabular-nums">
@@ -155,7 +158,9 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
         <div className="mt-2 pt-1.5 border-t border-[#ebdccc] flex items-center justify-between text-[10.5px] text-[#7d685a]">
           <span>{info.isTouch ? 'แตะสั้นๆ เพื่อเปิดชั้นนี้' : 'คลิกเพื่อดูสินค้าในชั้นนี้'}</span>
           <span className="font-bold text-[#5FB894]">
-            {info.hoveredLevel ? `กำลังชี้ชั้น ${info.hoveredLevel}` : 'พร้อมดูรายละเอียด'}
+            {info.hoveredLevel
+              ? `กำลังชี้${info.code.toUpperCase() === 'K1' ? 'บาน' : 'ชั้น'} ${info.hoveredLevel}`
+              : 'พร้อมดูรายละเอียด'}
           </span>
         </div>
       )}

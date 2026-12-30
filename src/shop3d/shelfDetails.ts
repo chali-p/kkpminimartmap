@@ -29,6 +29,16 @@ export interface HoveredShelfInfo {
 }
 
 const EXACT_SHELF_CATALOG: Record<string, ShelfCatalogEntry> = {
+  K1: {
+    title: 'ตู้แช่เครื่องดื่ม (3 บานประตู)',
+    categoryLabel: 'โซนเครื่องดื่มแช่เย็น',
+    rows: [
+      { level: 1, label: 'นม / น้ำผลไม้' },
+      { level: 2, label: 'น้ำอัดลม / ชา / โยเกิร์ต' },
+      { level: 3, label: 'ชูกำลัง / กาแฟ / แอลกอฮอล์' },
+    ],
+    summary: 'ตู้แช่เครื่องดื่ม 3 บานประตู: นม-น้ำผลไม้, น้ำอัดลม-ชา-โยเกิร์ต, ชูกำลัง-กาแฟ-แอลกอฮอล์',
+  },
   B1: {
     title: 'เครื่องใช้ไฟฟ้า',
     categoryLabel: 'โซนเครื่องใช้ไฟฟ้าในบ้าน',

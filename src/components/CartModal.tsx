@@ -98,8 +98,12 @@ export function CartModal({
                       <span>{item.price.toLocaleString()} บาท / ชิ้น</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-semibold text-[#2f8b67]">
-                        เชลฟ์ {item.zone}
-                        {item.shelfLevel ? ` (ชั้น ${item.shelfLevel})` : ''}
+                        {item.zone.toUpperCase() === 'K1' ? 'ตู้แช่ K1' : `เชลฟ์ ${item.zone}`}
+                        {item.shelfLevel
+                          ? item.zone.toUpperCase() === 'K1'
+                            ? ` (บานที่ ${item.shelfLevel})`
+                            : ` (ชั้น ${item.shelfLevel})`
+                          : ''}
                         {item.shelfName ? ` · ${item.shelfName}` : ''}
                       </span>
                     </div>

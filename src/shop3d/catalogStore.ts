@@ -1,5 +1,5 @@
 import type { ShopProduct } from './createShopEngine';
-import { K1_FRIDGE_PRODUCTS } from './k1FridgeProducts';
+import { K1_DOORS, K1_FRIDGE_PRODUCTS } from './k1FridgeProducts';
 
 export interface CartItem {
   productId: string;
@@ -22,7 +22,7 @@ const CATEGORIES_KEY = 'kookkik-shelf-categories';
 const CART_KEY = 'kookkik-cart';
 const SETTINGS_KEY = 'kookkik-set';
 const SEED_FLAG_KEY = 'kookkik-catalog-seeded-v1';
-const K1_FRIDGE_SEED_FLAG_KEY = 'kookkik-k1-fridge-seeded-v1';
+const K1_DOORS_MIGRATION_KEY = 'kookkik-k1-doors-v2';
 
 export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   A1: ['น้ำอัดลม', 'โซดาและน้ำหวาน'],
@@ -67,14 +67,7 @@ export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   MK1: ['นมกล่อง UHT'],
   MK2: ['นมถั่วเหลืองและนมเปรี้ยว'],
   MK3: ['นมแพ็คและนมข้นหวาน'],
-  K1: [
-    'นมกล่องและน้ำผลไม้',
-    'นมถั่วเหลือง โยเกิร์ต และแบรนด์',
-    'ชาเขียวและสปาร์คกลิ้ง',
-    'น้ำอัดลมแช่เย็น',
-    'เครื่องดื่มชูกำลังและกาแฟกระป๋อง',
-    'เบียร์ โซจู และค็อกเทล',
-  ],
+  K1: K1_DOORS.map((d) => d.category),
   L1: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
   L2: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
   L3: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
@@ -166,24 +159,21 @@ export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): Sho
 
 export function ensureStarterProducts(existing: ShopProduct[]): { products: ShopProduct[]; changed: boolean } {
   let alreadySeeded = false;
-  let k1Seeded = false;
+  let k1DoorsMigrated = false;
   try {
     alreadySeeded = localStorage.getItem(SEED_FLAG_KEY) === '1';
-    k1Seeded = localStorage.getItem(K1_FRIDGE_SEED_FLAG_KEY) === '1';
+    k1DoorsMigrated = localStorage.getItem(K1_DOORS_MIGRATION_KEY) === '1';
   } catch {
     alreadySeeded = false;
-    k1Seeded = false;
+    k1DoorsMigrated = false;
   }
 
   const normalized = existing.map((p) => normalizeProduct(p));
-  if (alreadySeeded && k1Seeded) {
+  if (alreadySeeded && k1DoorsMigrated) {
     return { products: normalized, changed: false };
   }
 
   const existingIds = new Set(normalized.map((p) => p.id));
-  const existingBarcodes = new Set(
-    normalized.map((p) => (p.barcode || '').trim()).filter((b) => b.length > 0)
-  );
   const merged = [...normalized];
   let changed = false;
 
@@ -192,7 +182,6 @@ export function ensureStarterProducts(existing: ShopProduct[]): { products: Shop
       if (!existingIds.has(seed.id)) {
         merged.push(normalizeProduct(seed));
         if (seed.id) existingIds.add(seed.id);
-        if (seed.barcode) existingBarcodes.add(seed.barcode);
         changed = true;
       }
     }
@@ -203,19 +192,52 @@ export function ensureStarterProducts(existing: ShopProduct[]): { products: Shop
     }
   }
 
-  if (!k1Seeded) {
+  if (!k1DoorsMigrated) {
+    const k1ByBarcode = new Map<string, ShopProduct>();
+    const k1ByName = new Map<string, ShopProduct>();
+    for (const item of K1_FRIDGE_PRODUCTS) {
+      if (item.barcode) k1ByBarcode.set(item.barcode.trim(), item);
+      k1ByName.set(item.name.trim(), item);
+    }
+
+    const matchedBarcodes = new Set<string>();
+    const matchedNames = new Set<string>();
+
+    // อัปเดตสินค้า K1 ที่มีอยู่แล้วให้ตรงบานประตูที่ 1 / 2 / 3 โดยคงราคา บาร์โค้ด และสต็อกเดิมไว้ครบถ้วน
+    for (let i = 0; i < merged.length; i++) {
+      const p = merged[i];
+      if (p.zone.toUpperCase() !== 'K1') continue;
+      const bc = (p.barcode || '').trim();
+      const nm = p.name.trim();
+      const spec = (bc && k1ByBarcode.get(bc)) || k1ByName.get(nm);
+      if (spec) {
+        if (spec.barcode) matchedBarcodes.add(spec.barcode.trim());
+        matchedNames.add(spec.name.trim());
+        if (p.shelf_level !== spec.shelf_level || p.category !== spec.category) {
+          merged[i] = {
+            ...p,
+            shelf_level: spec.shelf_level,
+            category: spec.category,
+          };
+          changed = true;
+        }
+      }
+    }
+
+    // เติมรายการ K1 ที่ยังไม่มีให้ครบทั้ง 99 รายการ
     for (const item of K1_FRIDGE_PRODUCTS) {
       const bc = (item.barcode || '').trim();
-      if (existingIds.has(item.id) || (bc && existingBarcodes.has(bc))) {
+      if ((bc && matchedBarcodes.has(bc)) || matchedNames.has(item.name.trim())) {
         continue;
       }
       merged.push(normalizeProduct(item));
-      if (item.id) existingIds.add(item.id);
-      if (bc) existingBarcodes.add(bc);
+      if (bc) matchedBarcodes.add(bc);
+      matchedNames.add(item.name.trim());
       changed = true;
     }
+
     try {
-      localStorage.setItem(K1_FRIDGE_SEED_FLAG_KEY, '1');
+      localStorage.setItem(K1_DOORS_MIGRATION_KEY, '1');
     } catch {
       // ignore storage quota errors
     }
