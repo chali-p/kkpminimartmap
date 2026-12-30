@@ -11,6 +11,7 @@ import {
   ensureStarterProducts,
   normalizeProduct,
 } from './catalogStore';
+import { K1_DOOR_CATEGORY_MAP, type K1DoorNumber } from './k1FridgeProducts';
 
 export type { HoveredShelfInfo };
 
@@ -22,6 +23,7 @@ export interface ShopProduct {
   zone: string;
   category?: string;
   shelf_level: number | null;
+  fridge_tier?: number | null;
   barcode: string;
   image_url: string;
   hidden?: boolean;
@@ -82,6 +84,7 @@ export interface ShopEngineOptions {
   onStockLockChanged?: (unlocked: boolean) => void;
   onEnterOwnerMode?: () => void;
   onExitOwnerMode?: () => void;
+  onFridgeDoorsChanged?: (doors: Record<K1DoorNumber, boolean>) => void;
 }
 
 export interface ShopEngineController {
@@ -105,6 +108,10 @@ export interface ShopEngineController {
   openFocusedModal: () => void;
   exitFocusView: () => void;
   closeNativeDialog: () => void;
+  getFridgeDoors: () => Record<K1DoorNumber, boolean>;
+  setFridgeDoorOpen: (door: K1DoorNumber, open: boolean) => void;
+  toggleFridgeDoor: (door: K1DoorNumber) => void;
+  setAllFridgeDoorsOpen: (open: boolean) => void;
   isWebGLAvailable: () => boolean;
 }
 
@@ -187,6 +194,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       openFocusedModal: () => {},
       exitFocusView: () => {},
       closeNativeDialog: () => {},
+      getFridgeDoors: () => ({ 1: false, 2: false, 3: false }),
+      setFridgeDoorOpen: () => {},
+      toggleFridgeDoor: () => {},
+      setAllFridgeDoorsOpen: () => {},
       isWebGLAvailable: () => false,
     };
   }
@@ -5049,18 +5060,442 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         }
       }
     },
-    fridge(g) {
-      box(g, 1.4, 2, 0.1, MI, 0, 1, -0.35);
-      for (const x of [-0.7, 0.7]) box(g, 0.1, 2, 0.8, MI, x, 1, 0);
-      for (const y of [0.08, 2]) box(g, 1.5, 0.16, 0.8, MI, 0, y, 0);
-      box(g, 1.3, 1.8, 0.02, mat(0xe8f8ff, { emissive: 0x9fd8ff, emissiveIntensity: 0.5 }), 0, 1.05, -0.28);
-      for (let l = 0; l < 4; l++) {
-        box(g, 1.3, 0.03, 0.6, 0xffffff, 0, 0.22 + l * 0.44, 0);
-        for (let i = 0; i < 6; i++) {
-          cyl(g, 0.075, 0.28, PAS[(i + l) % 6], -0.53 + i * 0.21, 0.38 + l * 0.44, 0.1);
+    fridge(g, it) {
+      // ตู้แช่เครื่องดื่มเชิงพาณิชย์ 3 บานประตู (เปิด-ปิดได้จริง) ภายในมีชั้นวาง 5 ชั้นครบทุกบาน
+      const W = 1.62;
+      const D = 0.78;
+      const baseH = 0.22;
+      const cavBottom = 0.24;
+      const cavTop = 2.02;
+      const cavH = cavTop - cavBottom;
+      const canopyH = 0.22;
+      const totalH = cavTop + canopyH;
+      const bayCenters = [-0.525, 0, 0.525];
+      const bayW = 0.49;
+
+      const bodyMat = mat(0xf6f9fa, { roughness: 0.38, metalness: 0.14 });
+      const mintTrimMat = mat(0x5fb894, { roughness: 0.32, metalness: 0.12 });
+      const darkGrilleMat = mat(0x2c3639, { roughness: 0.72, metalness: 0.25 });
+      const frameChromeMat = mat(0xdce5ea, { roughness: 0.22, metalness: 0.68 });
+      const handleMetalMat = mat(0xeff5f8, { roughness: 0.18, metalness: 0.78 });
+      const backGlowMat = mat(0xeaf9ff, {
+        emissive: 0xa8e2ff,
+        emissiveIntensity: 0.52,
+        roughness: 0.4,
+      });
+      const ledStripMat = mat(0xffffff, {
+        emissive: 0xdff6ff,
+        emissiveIntensity: 0.9,
+        roughness: 0.2,
+      });
+      const shelfWhiteMat = mat(0xffffff, { roughness: 0.35, metalness: 0.15 });
+      const shelfRailMat = mat(0x5fb894, { roughness: 0.35, metalness: 0.08 });
+      const doorGlassMat = new T.MeshStandardMaterial({
+        color: 0xd9f4ff,
+        transparent: true,
+        opacity: 0.2,
+        roughness: 0.08,
+        metalness: 0.12,
+        depthWrite: false,
+      });
+
+      // 1. ฐานคอมเพรสเซอร์พร้อมช่องระบายอากาศและขาตั้งติดพื้น (y = 0)
+      box(g, W, baseH, D, bodyMat, 0, baseH / 2, 0);
+      box(g, W - 0.1, baseH - 0.06, 0.03, darkGrilleMat, 0, baseH / 2, D / 2 - 0.005);
+      for (let i = 0; i < 4; i++) {
+        box(g, W - 0.16, 0.014, 0.018, frameChromeMat, 0, 0.055 + i * 0.034, D / 2 + 0.008);
+      }
+      for (const fx of [-W / 2 + 0.08, W / 2 - 0.08]) {
+        for (const fz of [-D / 2 + 0.08, D / 2 - 0.08]) {
+          cyl(g, 0.035, 0.02, darkGrilleMat, fx, 0.01, fz);
         }
       }
-      box(g, 1.3, 1.8, 0.02, glass, 0, 1.05, 0.38);
+
+      // 2. โครงตู้ซ้าย-ขวา ผนังหลัง และหัวตู้ไฟด้านบน
+      box(g, W, cavH + canopyH, 0.07, bodyMat, 0, cavBottom + (cavH + canopyH) / 2, -D / 2 + 0.035);
+      for (const sx of [-1, 1]) {
+        box(g, 0.065, totalH - baseH, D, bodyMat, sx * (W / 2 - 0.0325), baseH + (totalH - baseH) / 2, 0);
+        box(g, 0.018, totalH - baseH, 0.04, mintTrimMat, sx * (W / 2 - 0.005), baseH + (totalH - baseH) / 2, D / 2 - 0.01);
+      }
+      // พื้นด้านในตู้ + เพดานด้านในตู้
+      box(g, W - 0.12, 0.03, D - 0.08, shelfWhiteMat, 0, cavBottom, -0.01);
+      box(g, W, canopyH, D, mintTrimMat, 0, cavTop + canopyH / 2, 0);
+
+      // ป้ายไฟด้านบนตู้แช่ (แยกหัวข้อ 3 บานชัดเจน)
+      const canopyCv = document.createElement('canvas');
+      canopyCv.width = 1024;
+      canopyCv.height = 148;
+      const canopyCtx = canopyCv.getContext('2d');
+      if (canopyCtx) {
+        canopyCtx.fillStyle = '#FAF6F0';
+        canopyCtx.fillRect(0, 0, 1024, 148);
+        canopyCtx.fillStyle = '#5FB894';
+        canopyCtx.fillRect(0, 0, 1024, 48);
+        canopyCtx.fillStyle = '#ffffff';
+        canopyCtx.font = '700 28px Mali, sans-serif';
+        canopyCtx.textAlign = 'center';
+        canopyCtx.textBaseline = 'middle';
+        canopyCtx.fillText('K1 · ตู้แช่เครื่องดื่ม 3 บาน (คลิกที่บานประตูเพื่อเปิด-ปิดได้จริง)', 512, 25);
+
+        const headers = [
+          { x: 171, title: 'บาน 1', sub: 'นม / น้ำผลไม้' },
+          { x: 512, title: 'บาน 2', sub: 'น้ำอัดลม / ชา / โยเกิร์ต' },
+          { x: 853, title: 'บาน 3', sub: 'ชูกำลัง / กาแฟ / แอลกอฮอล์' },
+        ];
+        headers.forEach((h, idx) => {
+          if (idx > 0) {
+            canopyCtx.fillStyle = '#d9c6b0';
+            canopyCtx.fillRect(idx * 341 - 1, 56, 2, 82);
+          }
+          canopyCtx.fillStyle = '#D96B43';
+          canopyCtx.font = '700 30px Mali, sans-serif';
+          canopyCtx.fillText(h.title, h.x, 82);
+          canopyCtx.fillStyle = '#4a3a30';
+          canopyCtx.font = '700 22px Mali, sans-serif';
+          canopyCtx.fillText(h.sub, h.x, 118);
+        });
+      }
+      const canopyTex = new T.CanvasTexture(canopyCv);
+      const canopySign = mesh(
+        g,
+        new T.PlaneGeometry(W - 0.08, canopyH - 0.03),
+        mat(0xffffff, {
+          map: canopyTex,
+          emissive: 0xffffff,
+          emissiveMap: canopyTex,
+          emissiveIntensity: 0.25,
+          roughness: 0.3,
+        }),
+        0,
+        cavTop + canopyH / 2,
+        D / 2 + 0.005
+      );
+      canopySign.castShadow = false;
+
+      // แผงไฟ LED ด้านหลังตู้
+      box(g, W - 0.14, cavH - 0.04, 0.02, backGlowMat, 0, cavBottom + cavH / 2, -D / 2 + 0.085);
+
+      // 3. เสาแบ่งช่อง 3 บาน (2 เสาแนวตั้งพร้อมแถบไฟ LED)
+      for (const mx of [-0.262, 0.262]) {
+        box(g, 0.036, cavH, 0.06, frameChromeMat, mx, cavBottom + cavH / 2, D / 2 - 0.03);
+        box(g, 0.02, cavH - 0.04, D - 0.14, shelfWhiteMat, mx, cavBottom + cavH / 2, -0.02);
+        box(g, 0.012, cavH - 0.08, 0.014, ledStripMat, mx, cavBottom + cavH / 2, D / 2 - 0.065);
+      }
+
+      // 4. ชั้นวาง 5 ชั้นครบทั้ง 3 บาน + แยกสินค้าแต่ละบานอย่างชัดเจน
+      // ชั้น 1 = บนสุด (y = 1.62) ... ชั้น 5 = ล่างสุด (y = 0.30)
+      const tierYs = [1.62, 1.29, 0.96, 0.63, 0.30];
+
+      const tagBay = (obj: THREE.Object3D, doorNum: K1DoorNumber, tierNum: number) => {
+        obj.userData.fridgeBay = doorNum;
+        obj.userData.fridgeTier = tierNum;
+      };
+
+      const addDrinkCarton = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        w: number,
+        h: number,
+        d: number,
+        color: number,
+        capColor: number,
+        doorNum: K1DoorNumber,
+        tierNum: number
+      ) => {
+        const body = box(parent, w, h, d, color, x, y + h / 2, z);
+        tagBay(body, doorNum, tierNum);
+        const cap = box(parent, w * 0.45, 0.018, d * 0.45, capColor, x, y + h + 0.009, z + d * 0.15);
+        tagBay(cap, doorNum, tierNum);
+      };
+
+      const addDrinkBottle = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        r: number,
+        bodyH: number,
+        neckH: number,
+        color: number,
+        capColor: number,
+        labelColor: number | null,
+        doorNum: K1DoorNumber,
+        tierNum: number
+      ) => {
+        const b = cyl(parent, r, bodyH, color, x, y + bodyH / 2, z);
+        tagBay(b, doorNum, tierNum);
+        if (labelColor !== null) {
+          const lb = cyl(parent, r + 0.0025, bodyH * 0.42, labelColor, x, y + bodyH * 0.52, z);
+          tagBay(lb, doorNum, tierNum);
+        }
+        const n = cyl(parent, r * 0.42, neckH, color, x, y + bodyH + neckH / 2, z, r * 0.78);
+        tagBay(n, doorNum, tierNum);
+        const cap = cyl(parent, r * 0.46, 0.022, capColor, x, y + bodyH + neckH + 0.011, z);
+        tagBay(cap, doorNum, tierNum);
+      };
+
+      const addDrinkCan = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        r: number,
+        h: number,
+        color: number,
+        stripeColor: number,
+        doorNum: K1DoorNumber,
+        tierNum: number
+      ) => {
+        const c = cyl(parent, r, h, color, x, y + h / 2, z);
+        tagBay(c, doorNum, tierNum);
+        const top = cyl(parent, r * 0.92, 0.01, 0xe4eaee, x, y + h + 0.005, z);
+        tagBay(top, doorNum, tierNum);
+        const st = cyl(parent, r + 0.002, h * 0.34, stripeColor, x, y + h * 0.55, z);
+        tagBay(st, doorNum, tierNum);
+      };
+
+      const addYogurtCup = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        color: number,
+        lidColor: number,
+        doorNum: K1DoorNumber,
+        tierNum: number
+      ) => {
+        const cup = cyl(parent, 0.036, 0.085, color, x, y + 0.0425, z, 0.027);
+        tagBay(cup, doorNum, tierNum);
+        const lid = cyl(parent, 0.039, 0.012, lidColor, x, y + 0.091, z);
+        tagBay(lid, doorNum, tierNum);
+      };
+
+      // สีสินค้าแยกชัดเจนตามหมวดหมู่ของแต่ละบานและทั้ง 5 ชั้นวาง
+      const door1Colors = [
+        [0xf58220, 0x8e3b7a, 0xd83f5b, 0xf28fa0, 0xf7a233, 0xf4687d], // ชั้น 1: ยูนิฟ/ไอวี่ น้ำผลไม้+นมเปรี้ยว
+        [0x4f78c4, 0x6b442a, 0xd9c28c, 0x7b56a0, 0x90c5e8, 0x3b3b42], // ชั้น 2: ดัชมิลล์/ดีน่า/โฟร์โมสต์
+        [0xf7f7f7, 0x2c6bb0, 0x2e8b57, 0xe67e22, 0x65b878, 0xf3e4b2], // ชั้น 3: ดีมอลต์/ไมโล/โอวัลติน/ตราหมี
+        [0xf49334, 0xe85a70, 0xf47a93, 0x5ea8df, 0x8e59b5, 0x52b768], // ชั้น 4: ดัชมิลล์ 4in1 + กล่องเล็ก 5 บาท
+        [0xf7d86e, 0x89c7eb, 0x3d3b40, 0xf5f5f5, 0xf28b30, 0x4b9cd3], // ชั้น 5: ไวตามิ้ลค์/แลคตาซอย กล่องใหญ่
+      ];
+      const door2Colors = [
+        [0xf7f7f7, 0xf4a5b8, 0x85c8ea, 0xf3d778, 0x5e3468, 0x2f7d4d], // ชั้น 1: บีทาเก้น/โยเกิร์ตดัชชี่/ตราหมีโกลด์/แบรนด์
+        [0xf6a5c0, 0xc9e265, 0xe85a6f, 0xd8a848, 0x4ca64c, 0x5ec25e], // ชั้น 2: เซียโล/โออิชิ/อิชิตันใหญ่
+        [0xf4c542, 0xf28c38, 0x4da84d, 0x7b4aa8, 0xf4d03f, 0xf06d88], // ชั้น 3: อิชิตัน/โออิชิ ขวดเล็ก-ใหญ่
+        [0xf48424, 0x35b359, 0xd62828, 0x1d5bbf, 0xe63956, 0x7c439e], // ชั้น 4: บิ๊ก/สไปรท์/โค้ก/เป๊ปซี่/เอสเล็ก
+        [0xd62828, 0xd62828, 0x1d5bbf, 0x1d5bbf, 0x7a4218, 0x7a4218], // ชั้น 5: โค้ก/เป๊ปซี่ 640ml + ลีโอใหญ่
+      ];
+      const door3Colors = [
+        [0x6b3a12, 0x754015, 0x6b3a12, 0x6b3a12, 0x5e3310, 0x2c6eb5], // ชั้น 1: คาราบาว/โสม/M-150/เสือ 11 ตัว/สปอนเซอร์
+        [0x2a7d46, 0xc82828, 0x1f6e3d, 0xd43559, 0xf5d027, 0xf08524], // ชั้น 2: เบอร์ดี้/เนสกาแฟ/ซี-วิท/เลิฟซ่า/แมนซั่ม
+        [0xf2cc38, 0x824ca6, 0x4ca85a, 0xf28aa8, 0x5ca6e6, 0xd94358], // ชั้น 3: ชากุซ่า/โซจู/สปาย/เรด
+        [0xf2d16b, 0xd42c2c, 0x1f7a3e, 0xf2d16b, 0xd42c2c, 0x1f7a3e], // ชั้น 4: เบียร์กระป๋องยาว-สั้น (สิงห์/ลีโอ/ช้าง)
+        [0x6e3a12, 0x6e3a12, 0x1f6b36, 0x1f6b36, 0x7a4518, 0x7a4518], // ชั้น 5: เบียร์ขวดใหญ่ + ขวดแก้วสีชา
+      ];
+
+      bayCenters.forEach((bx, bayIdx) => {
+        const doorNum = (bayIdx + 1) as K1DoorNumber;
+        tierYs.forEach((sy, tierIdx) => {
+          const tierNum = tierIdx + 1;
+          // แผ่นชั้นวางแต่ละชั้น + แถบขอบป้ายราคาด้านหน้า
+          const deck = box(g, bayW, 0.024, D - 0.16, shelfWhiteMat, bx, sy, -0.02);
+          tagBay(deck, doorNum, tierNum);
+          const rail = box(g, bayW, 0.032, 0.014, shelfRailMat, bx, sy - 0.002, D / 2 - 0.095);
+          tagBay(rail, doorNum, tierNum);
+
+          // วางสินค้า 2 แถว (หน้า-หลัง) 6 คอลัมน์ต่อชั้น เพื่อความสมจริงเมื่อเปิดประตูตู้แช่
+          const cols = doorNum === 1 ? 6 : tierNum === 5 ? 5 : 6;
+          const colStep = (bayW - 0.08) / Math.max(1, cols - 1);
+          const startX = bx - (bayW - 0.08) / 2;
+
+          for (const rz of [0.16, -0.02]) {
+            for (let c = 0; c < cols; c++) {
+              const px = startX + c * colStep;
+              const py = sy + 0.012;
+
+              if (doorNum === 1) {
+                const col = door1Colors[tierIdx][c % 6];
+                const isSmall = tierNum === 4;
+                const isLarge = tierNum === 5;
+                const cw = isSmall ? 0.044 : isLarge ? 0.058 : 0.05;
+                const ch = isSmall ? 0.115 : isLarge ? 0.195 : 0.155;
+                const cd = isSmall ? 0.04 : 0.05;
+                addDrinkCarton(g, px, py, rz, cw, ch, cd, col, 0xffffff, doorNum, tierNum);
+              } else if (doorNum === 2) {
+                const col = door2Colors[tierIdx][c % 6];
+                if (tierNum === 1 && c < 3) {
+                  addYogurtCup(g, px, py, rz, col, c === 1 ? 0xf27d9c : 0x5fb894, doorNum, tierNum);
+                } else if (tierNum === 1) {
+                  addDrinkBottle(g, px, py, rz, 0.024, 0.11, 0.03, col, 0xd4a438, 0xffffff, doorNum, tierNum);
+                } else if (tierNum === 5) {
+                  addDrinkBottle(g, px, py, rz, 0.034, 0.175, 0.065, col, c >= 4 ? 0xd93838 : 0xffffff, 0xfaf6f0, doorNum, tierNum);
+                } else {
+                  const tall = tierNum === 2;
+                  addDrinkBottle(
+                    g,
+                    px,
+                    py,
+                    rz,
+                    tall ? 0.028 : 0.025,
+                    tall ? 0.155 : 0.135,
+                    0.045,
+                    col,
+                    tierNum === 3 && c % 2 === 1 ? 0xf5d027 : 0xffffff,
+                    0xfaf6f0,
+                    doorNum,
+                    tierNum
+                  );
+                }
+              } else {
+                const col = door3Colors[tierIdx][c % 6];
+                if (tierNum === 1) {
+                  const capCol = [0xd62828, 0xf5c830, 0xf284a8, 0xf5c830, 0xf27c24, 0xffffff][c % 6];
+                  addDrinkBottle(g, px, py, rz, 0.023, 0.115, 0.04, col, capCol, 0xf7d854, doorNum, tierNum);
+                } else if (tierNum === 2 && c < 3) {
+                  addDrinkCan(g, px, py, rz, 0.026, 0.125, col, 0xf7f2e8, doorNum, tierNum);
+                } else if (tierNum === 2) {
+                  addDrinkBottle(g, px, py, rz, 0.024, 0.125, 0.035, col, 0xffffff, 0xffffff, doorNum, tierNum);
+                } else if (tierNum === 3 && c < 2) {
+                  addDrinkCan(g, px, py, rz, 0.026, 0.145, col, 0xffffff, doorNum, tierNum);
+                } else if (tierNum === 3) {
+                  addDrinkBottle(g, px, py, rz, 0.026, 0.145, 0.055, col, 0xfaf6f0, 0xffffff, doorNum, tierNum);
+                } else if (tierNum === 4) {
+                  const isLong = c < 3;
+                  addDrinkCan(g, px, py, rz, 0.027, isLong ? 0.175 : 0.125, col, 0xfaf6f0, doorNum, tierNum);
+                } else {
+                  addDrinkBottle(
+                    g,
+                    px,
+                    py,
+                    rz,
+                    0.034,
+                    0.18,
+                    0.075,
+                    col,
+                    c < 2 ? 0xe5b828 : c < 4 ? 0x2a8c4a : 0xd96b43,
+                    0xfaf6f0,
+                    doorNum,
+                    tierNum
+                  );
+                }
+              }
+            }
+          }
+        });
+      });
+
+      // 5. บานประตูกระจก 3 บานแบบบานพับเปิด-ปิดได้จริง
+      const doorConfigs: Array<{
+        door: K1DoorNumber;
+        hingeX: number;
+        dir: 1 | -1; // +1 = บานขยายไปทางขวาจากบานพับซ้าย, -1 = บานขยายไปทางซ้ายจากบานพับขวา
+        openAngle: number;
+      }> = [
+        { door: 1, hingeX: -0.78, dir: 1, openAngle: -1.72 },
+        { door: 2, hingeX: -0.255, dir: 1, openAngle: -1.62 },
+        { door: 3, hingeX: 0.78, dir: -1, openAngle: 1.72 },
+      ];
+
+      const doorW = 0.505;
+      const doorH = cavH + 0.02;
+      const doorY = cavBottom + cavH / 2;
+      const isMainK1 = String(it.code || '').toUpperCase() === 'K1';
+
+      if (isMainK1) {
+        k1FridgeDoorPivots.clear();
+      }
+
+      doorConfigs.forEach((cfgDoor) => {
+        const pivot = new T.Group();
+        pivot.position.set(cfgDoor.hingeX, doorY, D / 2 - 0.005);
+        g.add(pivot);
+
+        const cx = cfgDoor.dir * (doorW / 2);
+        const frameT = 0.032;
+        const frameD = 0.034;
+
+        const tagDoor = (obj: THREE.Object3D) => {
+          obj.userData.fridgeDoor = cfgDoor.door;
+          obj.userData.isFridgeDoorMesh = true;
+        };
+
+        // กรอบประตูอลูมิเนียม 4 ด้าน
+        tagDoor(box(pivot, doorW, frameT, frameD, frameChromeMat, cx, doorH / 2 - frameT / 2, 0));
+        tagDoor(box(pivot, doorW, frameT, frameD, frameChromeMat, cx, -doorH / 2 + frameT / 2, 0));
+        tagDoor(box(pivot, frameT, doorH, frameD, frameChromeMat, cfgDoor.dir * (frameT / 2), 0, 0));
+        tagDoor(box(pivot, frameT, doorH, frameD, frameChromeMat, cfgDoor.dir * (doorW - frameT / 2), 0, 0));
+
+        // กระจกใสบานประตู
+        const pane = mesh(
+          pivot,
+          new T.BoxGeometry(doorW - frameT * 1.8, doorH - frameT * 1.8, 0.012),
+          doorGlassMat,
+          cx,
+          0,
+          0
+        );
+        pane.castShadow = false;
+        pane.renderOrder = 4;
+        tagDoor(pane);
+
+        // มือจับประตูแนวตั้งที่ขอบด้านเปิด
+        const handleX = cfgDoor.dir * (doorW - 0.045);
+        tagDoor(cyl(pivot, 0.011, 0.44, handleMetalMat, handleX, 0.04, 0.052));
+        tagDoor(cyl(pivot, 0.013, 0.14, mintTrimMat, handleX, 0.04, 0.052));
+        for (const hy of [-0.15, 0.23]) {
+          tagDoor(box(pivot, 0.016, 0.018, 0.042, handleMetalMat, handleX, hy, 0.028));
+        }
+
+        // ป้ายหมายเลขบานเล็กด้านบนกระจก (บาน 1 / บาน 2 / บาน 3)
+        const badgeCv = document.createElement('canvas');
+        badgeCv.width = 256;
+        badgeCv.height = 96;
+        const bctx = badgeCv.getContext('2d');
+        if (bctx) {
+          bctx.fillStyle = 'rgba(250,246,240,0.92)';
+          bctx.beginPath();
+          if (typeof bctx.roundRect === 'function') {
+            bctx.roundRect(8, 8, 240, 80, 20);
+          } else {
+            bctx.rect(8, 8, 240, 80);
+          }
+          bctx.fill();
+          bctx.lineWidth = 6;
+          bctx.strokeStyle = '#5FB894';
+          bctx.stroke();
+          bctx.fillStyle = '#4a3a30';
+          bctx.font = '700 42px Mali, sans-serif';
+          bctx.textAlign = 'center';
+          bctx.textBaseline = 'middle';
+          bctx.fillText(`บาน ${cfgDoor.door}`, 128, 50);
+        }
+        const badgeTex = new T.CanvasTexture(badgeCv);
+        const badgeMesh = mesh(
+          pivot,
+          new T.PlaneGeometry(0.18, 0.068),
+          mat(0xffffff, { map: badgeTex, transparent: true, roughness: 0.3 }),
+          cx,
+          doorH / 2 - 0.1,
+          0.022
+        );
+        badgeMesh.castShadow = false;
+        tagDoor(badgeMesh);
+
+        // ตั้งมุมเริ่มต้นตามสถานะปัจจุบันของประตู
+        const initialAngle = k1FridgeDoorOpenState[cfgDoor.door] ? cfgDoor.openAngle : 0;
+        pivot.rotation.y = initialAngle;
+
+        if (isMainK1) {
+          k1FridgeDoorPivots.set(cfgDoor.door, {
+            door: cfgDoor.door,
+            pivot,
+            openAngle: cfgDoor.openAngle,
+            currentAngle: initialAngle,
+          });
+        }
+      });
     },
     counter(g) {
       for (const [w, d, x, z] of [
@@ -5551,6 +5986,63 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   let sel: ShopItem | null = null;
   let edit = false;
   let fly: { p: THREE.Vector3; t: THREE.Vector3; it?: ShopItem } | null = null;
+
+  // สถานะประตูตู้แช่เครื่องดื่ม K1 ทั้ง 3 บาน (เปิด-ปิดได้จริง)
+  const k1FridgeDoorOpenState: Record<K1DoorNumber, boolean> = {
+    1: false,
+    2: false,
+    3: false,
+  };
+  const k1FridgeDoorPivots = new Map<
+    K1DoorNumber,
+    { door: K1DoorNumber; pivot: THREE.Group; openAngle: number; currentAngle: number }
+  >();
+
+  function emitFridgeDoors() {
+    opts.onFridgeDoorsChanged?.({ ...k1FridgeDoorOpenState });
+  }
+
+  function setFridgeDoorOpen(doorNum: K1DoorNumber, open: boolean) {
+    if (k1FridgeDoorOpenState[doorNum] === open) return;
+    k1FridgeDoorOpenState[doorNum] = open;
+    emitFridgeDoors();
+  }
+
+  function toggleFridgeDoor(doorNum: K1DoorNumber) {
+    k1FridgeDoorOpenState[doorNum] = !k1FridgeDoorOpenState[doorNum];
+    emitFridgeDoors();
+  }
+
+  function setAllFridgeDoorsOpen(open: boolean) {
+    k1FridgeDoorOpenState[1] = open;
+    k1FridgeDoorOpenState[2] = open;
+    k1FridgeDoorOpenState[3] = open;
+    emitFridgeDoors();
+  }
+
+  function findFridgeHitInfo(obj: THREE.Object3D | null): {
+    door: K1DoorNumber | null;
+    isDoorMesh: boolean;
+  } {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (cur.userData?.fridgeDoor === 1 || cur.userData?.fridgeDoor === 2 || cur.userData?.fridgeDoor === 3) {
+        return {
+          door: cur.userData.fridgeDoor as K1DoorNumber,
+          isDoorMesh: Boolean(cur.userData.isFridgeDoorMesh),
+        };
+      }
+      if (cur.userData?.fridgeBay === 1 || cur.userData?.fridgeBay === 2 || cur.userData?.fridgeBay === 3) {
+        return {
+          door: cur.userData.fridgeBay as K1DoorNumber,
+          isDoorMesh: false,
+        };
+      }
+      if (cur.userData?.it) break;
+      cur = cur.parent;
+    }
+    return { door: null, isDoorMesh: false };
+  }
 
   function place(g: THREE.Group) {
     const i = g.userData.it as ShopItem;
@@ -6158,6 +6650,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     const hits = shelfHits;
     let hitGroup: THREE.Object3D | null = null;
+    let hitObj: THREE.Object3D | null = null;
     let hitPointY = 0;
     for (const h of hits) {
       let o: THREE.Object3D | null = h.object;
@@ -6166,6 +6659,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         const candidate = o.userData.it as ShopItem;
         if (candidate.type === 'plant') continue;
         hitGroup = o;
+        hitObj = h.object;
         hitPointY = h.point.y;
         break;
       }
@@ -6178,7 +6672,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     const it = hitGroup.userData.it as ShopItem;
     let hoveredLevel: number | null = null;
-    if (it.type === 'shelf') {
+    if (it.type === 'fridge') {
+      const fHit = findFridgeHitInfo(hitObj);
+      hoveredLevel = fHit.door;
+    } else if (it.type === 'shelf') {
       if (hitPointY >= 1.32) hoveredLevel = 1;
       else if (hitPointY >= 0.9) hoveredLevel = 2;
       else if (hitPointY >= 0.48) hoveredLevel = 3;
@@ -6246,6 +6743,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     door?: number;
     g?: THREE.Object3D;
     backDoorHit?: boolean;
+    fridgeDoor?: K1DoorNumber;
+    fridgeDoorMesh?: boolean;
   }
 
   let down: DownState | null = null;
@@ -6459,6 +6958,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     if (it.type === 'counter') {
       camDist = Math.max(camDist, 2.55);
+    } else if (it.type === 'fridge') {
+      camDist = Math.max(camDist, 3.25);
     }
 
     // ตรวจจับชั้นวางฝั่งตรงข้ามเพื่อไม่ให้กล้องถอยเข้าไปติดหรือถูกบัง
@@ -6488,6 +6989,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     } else if (it.type === 'counter') {
       t.y = 0.92;
       p.y = 1.68;
+    } else if (it.type === 'fridge') {
+      t.y = 1.14;
+      p.y = 1.26;
     } else if (it.type === 'candy' || it.type === 'baskets') {
       t.y = focusCenter.y;
       p.y = focusCenter.y + 0.5;
@@ -6738,6 +7242,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   const onWheel = (e: WheelEvent) => {
     const target = e.target as Node | null;
     if ((target && dlg.contains(target)) || opts.isExternalModalOpen()) return;
+    // ให้เลื่อนหน้าต่างรายการสินค้า/ช่องค้นหาได้ตามปกติเมื่อเคอร์เซอร์อยู่นอกแคนวาส 3D
+    if (target && target !== el && !el.contains(target)) return;
     e.preventDefault();
     e.stopPropagation();
     clearHover();
@@ -6784,6 +7290,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     let o: THREE.Object3D | null = shelfClickHit?.object || null;
     while (o && !o.userData.it) o = o.parent;
     down.g = o || undefined;
+    if (o && (o.userData.it as ShopItem | undefined)?.code?.toUpperCase() === 'K1') {
+      const fHit = findFridgeHitInfo(shelfClickHit?.object || null);
+      if (fHit.door) {
+        down.fridgeDoor = fHit.door;
+        down.fridgeDoorMesh = fHit.isDoorMesh;
+      }
+    }
     if (edit) {
       clearHover();
       select(o);
@@ -6848,7 +7361,30 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         const it = down.g?.userData.it as ShopItem | undefined;
         if (it) {
           clearHover();
-          if (it.code) {
+          if (it.code && it.code.toUpperCase() === 'K1') {
+            const clickedDoor = down.fridgeDoor;
+            const inStockMode = Boolean(opts.isStockRoomMode?.());
+            if (clickedDoor && down.fridgeDoorMesh && k1FridgeDoorOpenState[clickedDoor] && !inStockMode) {
+              // กดซ้ำที่บานประตูกระจกที่เปิดอยู่ เพื่อปิดประตูบานนั้นใน 3D
+              setFridgeDoorOpen(clickedDoor, false);
+              focusItem(it, down.g, false);
+            } else {
+              // เปิดประตูบานที่คลิกใน 3D พร้อมโฟกัสมุมมองและเปิดรายการสินค้าของบานนั้นทันที
+              if (clickedDoor && !inStockMode) {
+                setFridgeDoorOpen(clickedDoor, true);
+              }
+              focusItem(it, down.g, false);
+              if (opts.onOpenShelf) {
+                opts.onOpenShelf({
+                  item: it,
+                  initialCategory: clickedDoor ? K1_DOOR_CATEGORY_MAP[clickedDoor] : undefined,
+                  isStockRoomMode: inStockMode,
+                });
+              } else if (focusedItemId === it.id) {
+                shelf(it);
+              }
+            }
+          } else if (it.code) {
             focusItem(it, down.g, false);
             if (opts.onOpenShelf) {
               opts.onOpenShelf({
@@ -7261,6 +7797,19 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       m.emissiveIntensity = Math.sin(t * 4 + i * 1.6) > 0 ? 1 : 0.15;
     });
 
+    // แอนิเมชันเปิด-ปิดประตูตู้แช่เครื่องดื่ม K1 ทั้ง 3 บานอย่างนุ่มนวล
+    const doorAlpha = 1 - Math.exp(-9 * dt);
+    k1FridgeDoorPivots.forEach((entry) => {
+      const targetAngle = k1FridgeDoorOpenState[entry.door] ? entry.openAngle : 0;
+      if (Math.abs(targetAngle - entry.currentAngle) > 0.0008) {
+        entry.currentAngle += (targetAngle - entry.currentAngle) * doorAlpha;
+        entry.pivot.rotation.y = entry.currentAngle;
+      } else if (entry.currentAngle !== targetAngle) {
+        entry.currentAngle = targetAngle;
+        entry.pivot.rotation.y = targetAngle;
+      }
+    });
+
     // แสดงป้าย EXIT เหนือประตูเฉพาะเมื่อเจ้าของร้านล็อกอินเข้าสู่โหมดหลังร้านแล้วเท่านั้น
     ownerExitSignGroup.visible = stockUnlocked && Boolean(opts.isStockRoomMode?.());
 
@@ -7421,6 +7970,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       clearHover();
       if (dlg.open) dlg.close();
     },
+    getFridgeDoors() {
+      return { ...k1FridgeDoorOpenState };
+    },
+    setFridgeDoorOpen,
+    toggleFridgeDoor,
+    setAllFridgeDoorsOpen,
     isWebGLAvailable() {
       return true;
     },

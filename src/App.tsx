@@ -33,6 +33,7 @@ import {
   ShopProduct,
   createShopEngine,
 } from './shop3d/createShopEngine';
+import type { K1DoorNumber } from './shop3d/k1FridgeProducts';
 
 export default function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +73,11 @@ export default function App() {
   const [webglError, setWebglError] = useState(false);
   const [hoveredShelf, setHoveredShelf] = useState<HoveredShelfInfo | null>(null);
   const [focusedObject, setFocusedObject] = useState<FocusedObjectInfo | null>(null);
+  const [fridgeDoors, setFridgeDoors] = useState<Record<K1DoorNumber, boolean>>({
+    1: false,
+    2: false,
+    3: false,
+  });
 
   const memberStoreRef = useRef(memberStore);
   memberStoreRef.current = memberStore;
@@ -282,6 +288,9 @@ export default function App() {
         setActiveShelfPanel(null);
         setHoveredShelf(null);
         engineRef.current?.exitEditMode();
+      },
+      onFridgeDoorsChanged: (doors) => {
+        setFridgeDoors(doors);
       },
     });
 
@@ -788,6 +797,10 @@ export default function App() {
         stockCountingEnabled={shopSettings.stockCountingEnabled}
         cart={cart}
         memberFavs={currentMember ? currentMember.favs : null}
+        fridgeDoors={fridgeDoors}
+        onToggleFridgeDoor={(doorNum) => engineRef.current?.toggleFridgeDoor(doorNum)}
+        onSetFridgeDoorOpen={(doorNum, open) => engineRef.current?.setFridgeDoorOpen(doorNum, open)}
+        onSetAllFridgeDoorsOpen={(open) => engineRef.current?.setAllFridgeDoorsOpen(open)}
         onAddToCart={handleAddToCart}
         onToggleFav={handleToggleFav}
         onOpenCart={handleOpenCart}

@@ -22,7 +22,7 @@ const CATEGORIES_KEY = 'kookkik-shelf-categories';
 const CART_KEY = 'kookkik-cart';
 const SETTINGS_KEY = 'kookkik-set';
 const SEED_FLAG_KEY = 'kookkik-catalog-seeded-v1';
-const K1_DOORS_MIGRATION_KEY = 'kookkik-k1-doors-v2';
+const K1_DOORS_MIGRATION_KEY = 'kookkik-k1-doors-v3';
 
 export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   A1: ['น้ำอัดลม', 'โซดาและน้ำหวาน'],
@@ -137,6 +137,12 @@ export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): Sho
       ? null
       : Math.min(4, Math.max(1, Math.round(Number(levelRaw)) || 1));
 
+  const tierRaw = p.fridge_tier;
+  const parsedTier =
+    tierRaw === null || tierRaw === undefined || tierRaw === 0
+      ? undefined
+      : Math.min(5, Math.max(1, Math.round(Number(tierRaw)) || 1));
+
   return {
     ...p,
     id: p.id || 'prod-' + Math.random().toString(36).slice(2, 10),
@@ -150,6 +156,7 @@ export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): Sho
       fallbackZoneName ||
       'สินค้าทั่วไป',
     shelf_level: parsedLevel,
+    ...(parsedTier !== undefined ? { fridge_tier: parsedTier } : {}),
     barcode: String(p.barcode ?? '').trim(),
     image_url: String(p.image_url ?? '').trim(),
     hidden: Boolean(p.hidden),
@@ -213,11 +220,16 @@ export function ensureStarterProducts(existing: ShopProduct[]): { products: Shop
       if (spec) {
         if (spec.barcode) matchedBarcodes.add(spec.barcode.trim());
         matchedNames.add(spec.name.trim());
-        if (p.shelf_level !== spec.shelf_level || p.category !== spec.category) {
+        if (
+          p.shelf_level !== spec.shelf_level ||
+          p.category !== spec.category ||
+          p.fridge_tier !== spec.fridge_tier
+        ) {
           merged[i] = {
             ...p,
             shelf_level: spec.shelf_level,
             category: spec.category,
+            fridge_tier: spec.fridge_tier,
           };
           changed = true;
         }

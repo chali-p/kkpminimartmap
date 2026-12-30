@@ -3,6 +3,8 @@ import {
   ArrowDownWideNarrow,
   ArrowLeft,
   ArrowUpNarrowWide,
+  DoorClosed,
+  DoorOpen,
   Heart,
   Plus,
   Search,
@@ -14,13 +16,17 @@ import type { CartItem } from '../shop3d/catalogStore';
 import { getCategoriesForShelf } from '../shop3d/catalogStore';
 import {
   K1_DOORS,
+  K1_TIERS,
   type K1DoorNumber,
+  type K1TierNumber,
   getK1DoorNumber,
+  getK1TierNumber,
 } from '../shop3d/k1FridgeProducts';
 
 type SortOrder = 'default' | 'asc' | 'desc';
 type LevelFilter = 'all' | 1 | 2 | 3 | 4;
 type K1DoorFilter = 'all' | K1DoorNumber;
+type K1TierFilter = 'all' | K1TierNumber;
 
 const K1_DOOR_BADGE_STYLES: Record<K1DoorNumber, string> = {
   1: 'bg-[#e6f6ee] text-[#1f6b4e] border-[#b4e0cb]',
@@ -37,6 +43,10 @@ interface CustomerShelfModalProps {
   stockCountingEnabled: boolean;
   cart: CartItem[];
   memberFavs: string[] | null;
+  fridgeDoors?: Record<K1DoorNumber, boolean>;
+  onToggleFridgeDoor?: (door: K1DoorNumber) => void;
+  onSetFridgeDoorOpen?: (door: K1DoorNumber, open: boolean) => void;
+  onSetAllFridgeDoorsOpen?: (open: boolean) => void;
   onAddToCart: (product: ShopProduct, shelfItem: ShopItem) => void;
   onToggleFav: (productId: string) => void;
   onOpenCart: () => void;
@@ -52,6 +62,10 @@ export function CustomerShelfModal({
   stockCountingEnabled,
   cart,
   memberFavs,
+  fridgeDoors,
+  onToggleFridgeDoor,
+  onSetFridgeDoorOpen,
+  onSetAllFridgeDoorsOpen,
   onAddToCart,
   onToggleFav,
   onOpenCart,
@@ -60,6 +74,7 @@ export function CustomerShelfModal({
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [k1DoorFilter, setK1DoorFilter] = useState<K1DoorFilter>('all');
+  const [k1TierFilter, setK1TierFilter] = useState<K1TierFilter>('all');
   const [k1Search, setK1Search] = useState('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('default');
   const highlightRowRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +87,7 @@ export function CustomerShelfModal({
       setSelectedCategory(null);
       setLevelFilter('all');
       setK1DoorFilter('all');
+      setK1TierFilter('all');
       setK1Search('');
       setSortOrder('default');
       return;
@@ -81,6 +97,7 @@ export function CustomerShelfModal({
         ? K1_DOORS.find((d) => d.category === initialCategory || d.label === initialCategory)
         : undefined;
       setK1DoorFilter(matchedDoor ? matchedDoor.door : 'all');
+      setK1TierFilter('all');
       setK1Search('');
       setSelectedCategory(null);
       setLevelFilter('all');
@@ -90,6 +107,7 @@ export function CustomerShelfModal({
     setSelectedCategory(initialCategory || null);
     setLevelFilter('all');
     setK1DoorFilter('all');
+    setK1TierFilter('all');
     setK1Search('');
     setSortOrder('default');
   }, [item, initialCategory, highlightProductId]);
@@ -98,7 +116,7 @@ export function CustomerShelfModal({
     if (highlightProductId && highlightRowRef.current) {
       highlightRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [highlightProductId, selectedCategory, k1DoorFilter]);
+  }, [highlightProductId, selectedCategory, k1DoorFilter, k1TierFilter]);
 
   const visibleZoneProducts = useMemo(() => {
     if (!zoneCode) return [];
@@ -114,6 +132,21 @@ export function CustomerShelfModal({
     return counts;
   }, [isK1, visibleZoneProducts]);
 
+  const k1DoorScopedProducts = useMemo(() => {
+    if (!isK1) return [];
+    if (k1DoorFilter === 'all') return visibleZoneProducts;
+    return visibleZoneProducts.filter((p) => getK1DoorNumber(p) === k1DoorFilter);
+  }, [isK1, visibleZoneProducts, k1DoorFilter]);
+
+  const k1TierCounts = useMemo(() => {
+    const counts: Record<K1TierNumber, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    if (!isK1) return counts;
+    for (const p of k1DoorScopedProducts) {
+      counts[getK1TierNumber(p)]++;
+    }
+    return counts;
+  }, [isK1, k1DoorScopedProducts]);
+
   const k1DisplayedProducts = useMemo(() => {
     if (!isK1) return [];
     const q = k1Search.trim().toLowerCase();
@@ -123,9 +156,9 @@ export function CustomerShelfModal({
             p.name.toLowerCase().includes(q) ||
             (p.barcode || '').toLowerCase().includes(q)
         )
-      : k1DoorFilter === 'all'
-      ? visibleZoneProducts
-      : visibleZoneProducts.filter((p) => getK1DoorNumber(p) === k1DoorFilter);
+      : k1TierFilter === 'all'
+      ? k1DoorScopedProducts
+      : k1DoorScopedProducts.filter((p) => getK1TierNumber(p) === k1TierFilter);
 
     if (sortOrder === 'asc') {
       return [...filtered].sort((a, b) => a.price - b.price);
@@ -134,7 +167,7 @@ export function CustomerShelfModal({
       return [...filtered].sort((a, b) => b.price - a.price);
     }
     return filtered;
-  }, [isK1, visibleZoneProducts, k1DoorFilter, k1Search, sortOrder]);
+  }, [isK1, visibleZoneProducts, k1DoorScopedProducts, k1TierFilter, k1Search, sortOrder]);
 
   const categories = useMemo(() => {
     if (!item || isK1) return [];
@@ -186,17 +219,19 @@ export function CustomerShelfModal({
   const totalCartItems = cart.reduce((sum, c) => sum + c.qty, 0);
   const totalCartBaht = cart.reduce((sum, c) => sum + c.price * c.qty, 0);
   const isK1Searching = isK1 && k1Search.trim().length > 0;
+  const anyDoorOpen = Boolean(fridgeDoors && (fridgeDoors[1] || fridgeDoors[2] || fridgeDoors[3]));
+  const allDoorsOpen = Boolean(fridgeDoors && fridgeDoors[1] && fridgeDoors[2] && fridgeDoors[3]);
 
   return (
     <aside
-      className={`fixed right-3 top-16 bottom-16 sm:bottom-5 z-30 ${
+      className={`fixed right-3 top-16 bottom-4 sm:bottom-5 z-30 ${
         isK1 ? 'w-[min(460px,calc(100vw-24px))]' : 'w-[min(430px,calc(100vw-24px))]'
       } flex flex-col rounded-2xl bg-[#FAF6F0] border-3 border-[#5FB894] shadow-2xl text-[#4a3a30] overflow-hidden`}
       role="dialog"
       aria-label={`สินค้าเชลฟ์ ${item.code}`}
     >
       {/* Header */}
-      <div className="px-4 py-3.5 bg-white border-b border-[#eadbc8] flex items-start justify-between gap-3 shrink-0">
+      <div className="px-4 py-3 bg-white border-b border-[#eadbc8] flex items-start justify-between gap-3 shrink-0">
         <div className="min-w-0">
           {!isK1 && selectedCategory ? (
             <button
@@ -214,7 +249,7 @@ export function CustomerShelfModal({
           ) : (
             <div className="text-xs font-semibold text-[#7a6252] mb-0.5 tabular-nums">
               {isK1
-                ? `โซนเครื่องดื่มแช่เย็น · 3 บานประตู · ${visibleZoneProducts.length} รายการ`
+                ? `โซนเครื่องดื่มแช่เย็น · 3 บาน · 5 ชั้น/บาน · ${visibleZoneProducts.length} รายการ`
                 : `เชลฟ์ ${item.code} · ${visibleZoneProducts.length} รายการ`}
             </div>
           )}
@@ -242,10 +277,10 @@ export function CustomerShelfModal({
       {/* K1 3-Door View */}
       {isK1 ? (
         <>
-          <div className="px-3.5 pt-3 pb-2.5 bg-[#FAF6F0] border-b border-[#eadbc8] space-y-2.5 shrink-0">
+          <div className="px-3.5 pt-2.5 pb-2 bg-[#FAF6F0] border-b border-[#eadbc8] space-y-2 shrink-0">
             {/* 4 Mint & Cream Door Switcher Tabs */}
             <div
-              className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+              className="grid grid-cols-2 gap-1.5"
               role="tablist"
               aria-label="เลือกบานประตูตู้แช่ K1"
             >
@@ -255,9 +290,10 @@ export function CustomerShelfModal({
                 aria-selected={k1DoorFilter === 'all' && !isK1Searching}
                 onClick={() => {
                   setK1DoorFilter('all');
+                  setK1TierFilter('all');
                   setK1Search('');
                 }}
-                className={`text-left px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums ${
+                className={`text-left px-2.5 py-1.5 rounded-xl text-[11.5px] font-bold border transition-colors cursor-pointer tabular-nums leading-snug ${
                   k1DoorFilter === 'all' && !isK1Searching
                     ? 'bg-[#5FB894] text-white border-[#4da683] shadow-xs'
                     : 'bg-white text-[#4a3a30] border-[#e2d2be] hover:border-[#5FB894] hover:bg-[#eef9f3]'
@@ -275,9 +311,11 @@ export function CustomerShelfModal({
                     aria-selected={isActive}
                     onClick={() => {
                       setK1DoorFilter(doorMeta.door);
+                      setK1TierFilter('all');
                       setK1Search('');
+                      onSetFridgeDoorOpen?.(doorMeta.door, true);
                     }}
-                    className={`text-left px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer tabular-nums leading-snug ${
+                    className={`text-left px-2.5 py-1.5 rounded-xl text-[11.5px] font-bold border transition-colors cursor-pointer tabular-nums leading-snug ${
                       isActive
                         ? 'bg-[#5FB894] text-white border-[#4da683] shadow-xs'
                         : 'bg-white text-[#4a3a30] border-[#e2d2be] hover:border-[#5FB894] hover:bg-[#eef9f3]'
@@ -289,71 +327,157 @@ export function CustomerShelfModal({
               })}
             </div>
 
-            {/* Cross-door Search Input */}
-            <div className="relative flex items-center bg-white border border-[#dccab5] focus-within:border-[#5FB894] rounded-xl transition-colors">
-              <Search className="w-3.5 h-3.5 text-[#7a6252] ml-3 shrink-0" />
-              <input
-                type="text"
-                value={k1Search}
-                onChange={(e) => setK1Search(e.target.value)}
-                placeholder="ค้นหาชื่อเครื่องดื่ม หรือบาร์โค้ดข้ามทั้ง 3 บาน..."
-                className="w-full py-1.5 pl-2 pr-8 text-xs bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
-                aria-label="ค้นหาเครื่องดื่มในตู้แช่ K1"
-              />
-              {k1Search && (
+            {/* Real 3D Door Open/Close Controls */}
+            {fridgeDoors && onToggleFridgeDoor && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {K1_DOORS.map((doorMeta) => {
+                  const isOpen = fridgeDoors[doorMeta.door];
+                  return (
+                    <button
+                      key={doorMeta.door}
+                      type="button"
+                      onClick={() => {
+                        onToggleFridgeDoor(doorMeta.door);
+                        if (!isOpen) {
+                          setK1DoorFilter(doorMeta.door);
+                          setK1TierFilter('all');
+                          setK1Search('');
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        isOpen
+                          ? 'bg-[#eaf8f1] text-[#1f6b4e] border-[#5FB894]'
+                          : 'bg-white text-[#6b4f3f] border-[#e2d2be] hover:border-[#5FB894]'
+                      }`}
+                    >
+                      {isOpen ? (
+                        <DoorOpen className="w-3.5 h-3.5 text-[#2f8b67]" />
+                      ) : (
+                        <DoorClosed className="w-3.5 h-3.5 text-[#8a7160]" />
+                      )}
+                      {isOpen ? `ปิดบาน ${doorMeta.door}` : `เปิดบาน ${doorMeta.door}`}
+                    </button>
+                  );
+                })}
+                {onSetAllFridgeDoorsOpen && (
+                  <button
+                    type="button"
+                    onClick={() => onSetAllFridgeDoorsOpen(!allDoorsOpen)}
+                    className={`ml-auto px-2 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      anyDoorOpen
+                        ? 'bg-[#fff3ed] text-[#b84c25] border-[#e8bba6] hover:bg-[#fde8dd]'
+                        : 'bg-[#eef9f3] text-[#1f6b4e] border-[#b4e0cb] hover:bg-[#dff4ea]'
+                    }`}
+                  >
+                    {allDoorsOpen ? 'ปิดทั้ง 3 บาน' : 'เปิดทั้ง 3 บาน'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* 5-Shelf Tier Filter Strip (ทุกชั้น + ชั้น 1-5) */}
+            {!isK1Searching && (
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#efe6da] overflow-x-auto">
                 <button
                   type="button"
-                  onClick={() => setK1Search('')}
-                  className="absolute right-2 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
-                  aria-label="ล้างคำค้นหา"
+                  onClick={() => setK1TierFilter('all')}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+                    k1TierFilter === 'all'
+                      ? 'bg-[#5FB894] text-white shadow-xs'
+                      : 'text-[#6b4f3f] hover:text-[#4a3a30]'
+                  }`}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  ทุกชั้น ({k1DoorScopedProducts.length})
                 </button>
-              )}
+                {K1_TIERS.map((tier) => (
+                  <button
+                    key={tier}
+                    type="button"
+                    onClick={() => setK1TierFilter(tier)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+                      k1TierFilter === tier
+                        ? 'bg-[#5FB894] text-white shadow-xs'
+                        : 'text-[#6b4f3f] hover:text-[#4a3a30]'
+                    }`}
+                  >
+                    ชั้น {tier} ({k1TierCounts[tier]})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Cross-door Search Input + Price Sort */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 flex items-center bg-white border border-[#dccab5] focus-within:border-[#5FB894] rounded-xl transition-colors">
+                <Search className="w-3.5 h-3.5 text-[#7a6252] ml-2.5 shrink-0" />
+                <input
+                  type="text"
+                  value={k1Search}
+                  onChange={(e) => setK1Search(e.target.value)}
+                  placeholder="ค้นหาชื่อ หรือบาร์โค้ดข้ามทุกบาน..."
+                  className="w-full py-1.5 pl-1.5 pr-7 text-xs bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
+                  aria-label="ค้นหาเครื่องดื่มในตู้แช่ K1"
+                />
+                {k1Search && (
+                  <button
+                    type="button"
+                    onClick={() => setK1Search('')}
+                    className="absolute right-1.5 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
+                    aria-label="ล้างคำค้นหา"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'default' : 'asc'))}
+                className={`inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  sortOrder === 'asc'
+                    ? 'bg-[#D96B43] text-white border-[#D96B43]'
+                    : 'bg-white text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
+                }`}
+                title="เรียงราคาต่ำไปสูง"
+              >
+                <ArrowUpNarrowWide className="w-3.5 h-3.5" />
+                ต่ำ→สูง
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'default' : 'desc'))}
+                className={`inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  sortOrder === 'desc'
+                    ? 'bg-[#D96B43] text-white border-[#D96B43]'
+                    : 'bg-white text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
+                }`}
+                title="เรียงราคาสูงไปต่ำ"
+              >
+                <ArrowDownWideNarrow className="w-3.5 h-3.5" />
+                สูง→ต่ำ
+              </button>
             </div>
 
-            {/* Count & Price sort buttons */}
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-[#7a6252] tabular-nums">
+            <div className="flex items-center justify-between text-[11px] text-[#7a6252] tabular-nums">
+              <span>
                 {isK1Searching
                   ? `ค้นหาข้ามทุกบาน · พบ ${displayedProducts.length} รายการ`
                   : `แสดง ${displayedProducts.length} รายการ`}
               </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'default' : 'asc'))}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    sortOrder === 'asc'
-                      ? 'bg-[#D96B43] text-white border-[#D96B43]'
-                      : 'bg-white text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
-                  }`}
-                >
-                  <ArrowUpNarrowWide className="w-3.5 h-3.5" />
-                  ต่ำ → สูง
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSortOrder((prev) => (prev === 'desc' ? 'default' : 'desc'))}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    sortOrder === 'desc'
-                      ? 'bg-[#D96B43] text-white border-[#D96B43]'
-                      : 'bg-white text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
-                  }`}
-                >
-                  <ArrowDownWideNarrow className="w-3.5 h-3.5" />
-                  สูง → ต่ำ
-                </button>
-              </div>
+              {displayedProducts.length > 4 && (
+                <span className="text-[#5FB894] font-semibold">↕ เลื่อนลงเพื่อดูรายการเพิ่มเติม</span>
+              )}
             </div>
           </div>
 
-          {/* K1 Product List */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          {/* K1 Scrollable Product List */}
+          <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-3 space-y-2">
             {displayedProducts.length === 0 ? (
               <div className="py-10 text-center text-sm text-[#8a7160]">
                 {isK1Searching
                   ? `ไม่พบสินค้าที่ตรงกับ "${k1Search}" ในตู้แช่ K1`
+                  : k1TierFilter !== 'all'
+                  ? `ยังไม่มีสินค้าในชั้น ${k1TierFilter} ของบานนี้`
                   : 'ยังไม่มีสินค้าในบานประตูนี้'}
               </div>
             ) : (
@@ -364,6 +488,7 @@ export function CustomerShelfModal({
                 const isFav = Boolean(memberFavs && p.id && memberFavs.includes(p.id));
                 const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
                 const doorNum = getK1DoorNumber(p);
+                const tierNum = getK1TierNumber(p);
 
                 return (
                   <div
@@ -388,6 +513,8 @@ export function CustomerShelfModal({
                           </div>
                         </div>
                         <div className="text-xs text-[#7a6252] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="font-semibold text-[#5FB894]">ชั้น {tierNum}</span>
+                          <span aria-hidden="true">·</span>
                           <span>{K1_DOORS[doorNum - 1].label}</span>
                           {p.barcode && (
                             <>
@@ -456,7 +583,7 @@ export function CustomerShelfModal({
         </>
       ) : !selectedCategory ? (
         /* Step 1: Category Selector (Non-K1 shelves) */
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-[#6b4f3f]">
               เลือกหมวดหมู่สินค้าบนเชลฟ์ {item.code}
@@ -588,7 +715,7 @@ export function CustomerShelfModal({
           </div>
 
           {/* Product list */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-3 space-y-2">
             {displayedProducts.length === 0 ? (
               <div className="py-10 text-center text-sm text-[#8a7160]">
                 {levelFilter === 'all'
