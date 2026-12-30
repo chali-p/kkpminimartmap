@@ -13,6 +13,7 @@ import { CustomerShelfModal } from './components/CustomerShelfModal';
 import { MemberModal } from './components/MemberModal';
 import { ShelfHoverCard } from './components/ShelfHoverCard';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
+import { ShopSpreadsheetModal } from './components/ShopSpreadsheetModal';
 import { StaffPinModal } from './components/StaffPinModal';
 import { StockRoomShelfModal } from './components/StockRoomShelfModal';
 import {
@@ -68,6 +69,7 @@ export default function App() {
 
   const [cart, setCart] = useState<CartItem[]>(() => loadCart());
   const [cartOpen, setCartOpen] = useState(false);
+  const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
   const [activeShelfPanel, setActiveShelfPanel] = useState<OpenShelfPayload | null>(null);
 
   const [webglError, setWebglError] = useState(false);
@@ -96,6 +98,9 @@ export default function App() {
 
   const activeShelfPanelRef = useRef(activeShelfPanel);
   activeShelfPanelRef.current = activeShelfPanel;
+
+  const spreadsheetModalOpenRef = useRef(spreadsheetModalOpen);
+  spreadsheetModalOpenRef.current = spreadsheetModalOpen;
 
   const updateMemberStore = useCallback((updater: (prev: MemberStoreState) => MemberStoreState) => {
     setMemberStore((prev) => {
@@ -229,6 +234,7 @@ export default function App() {
         memberModalOpenRef.current ||
         staffPinModalOpenRef.current ||
         cartOpenRef.current ||
+        spreadsheetModalOpenRef.current ||
         Boolean(activeShelfPanelRef.current?.isStockRoomMode),
       isStockRoomMode: () => stockRoomModeRef.current,
       getCurrentMemberFavs: () => {
@@ -369,8 +375,21 @@ export default function App() {
     setCartOpen(true);
   };
 
+  const handleOpenSpreadsheetModal = () => {
+    setOwnerMenuOpen(false);
+    setHoveredShelf(null);
+    setActiveShelfPanel(null);
+    engineRef.current?.closeNativeDialog();
+    if (engineRef.current) {
+      setShopItems(engineRef.current.getItems());
+      setProducts(engineRef.current.getProducts());
+    }
+    setSpreadsheetModalOpen(true);
+  };
+
   const handleExitStockRoomMode = () => {
     setOwnerMenuOpen(false);
+    setSpreadsheetModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     setHoveredShelf(null);
@@ -385,6 +404,7 @@ export default function App() {
 
   const handleLockStockRoom = () => {
     setOwnerMenuOpen(false);
+    setSpreadsheetModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     engineRef.current?.lockStockRoom();
@@ -486,6 +506,31 @@ export default function App() {
     });
   }, []);
 
+  const handleAddCategoriesBatch = useCallback((categoriesByZone: Record<string, string[]>) => {
+    const entries = Object.entries(categoriesByZone);
+    if (entries.length === 0) return;
+    setCustomCategoriesMap((prev) => {
+      let changed = false;
+      const next: Record<string, string[]> = { ...prev };
+      for (const [rawZone, cats] of entries) {
+        const zone = rawZone.toUpperCase().trim();
+        if (!zone || !cats.length) continue;
+        const existing = next[zone] ? [...next[zone]] : [];
+        for (const rawCat of cats) {
+          const clean = rawCat.trim();
+          if (clean && !existing.includes(clean)) {
+            existing.push(clean);
+            changed = true;
+          }
+        }
+        next[zone] = existing;
+      }
+      if (!changed) return prev;
+      saveShelfCategoriesMap(next);
+      return next;
+    });
+  }, []);
+
   const handleSaveProducts = useCallback((nextProducts: ShopProduct[]) => {
     engineRef.current?.setProducts(nextProducts);
   }, []);
@@ -565,6 +610,7 @@ export default function App() {
     memberModalOpen ||
     staffPinModalOpen ||
     cartOpen ||
+    spreadsheetModalOpen ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
   return (
@@ -716,6 +762,15 @@ export default function App() {
             >
               ⚙️ ตั้งค่าร้าน &amp; นับสต็อก
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="kk-mint"
+              onClick={handleOpenSpreadsheetModal}
+              aria-label="ส่งออกและนำเข้าข้อมูลทุกเชลฟ์ในชีตเดียว"
+            >
+              📊 ส่งออก / นำเข้าทั้งร้าน
+            </button>
 
             <div className="my-1 border-t border-[#efe3d4]" />
 
@@ -819,7 +874,20 @@ export default function App() {
         stockCountingEnabled={shopSettings.stockCountingEnabled}
         onAddCategory={handleAddCustomCategory}
         onSaveProducts={handleSaveProducts}
+        onOpenAllShopSheet={handleOpenSpreadsheetModal}
         onClose={() => setActiveShelfPanel(null)}
+      />
+
+      {/* Unified All-Shelves Single-Sheet Excel & Google Sheets Export/Import Modal */}
+      <ShopSpreadsheetModal
+        open={spreadsheetModalOpen}
+        items={shopItems}
+        products={products}
+        customCategoriesMap={customCategoriesMap}
+        stockCountingEnabled={shopSettings.stockCountingEnabled}
+        onSaveProducts={handleSaveProducts}
+        onAddCategoriesBatch={handleAddCategoriesBatch}
+        onClose={() => setSpreadsheetModalOpen(false)}
       />
 
       {/* Price-Estimator Cart Modal (no online checkout) */}

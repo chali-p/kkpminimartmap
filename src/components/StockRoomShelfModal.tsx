@@ -38,6 +38,7 @@ interface StockRoomShelfModalProps {
   stockCountingEnabled: boolean;
   onAddCategory: (zoneCode: string, categoryName: string) => void;
   onSaveProducts: (nextProducts: ShopProduct[]) => void;
+  onOpenAllShopSheet?: () => void;
   onClose: () => void;
 }
 
@@ -58,6 +59,7 @@ export function StockRoomShelfModal({
   stockCountingEnabled,
   onAddCategory,
   onSaveProducts,
+  onOpenAllShopSheet,
   onClose,
 }: StockRoomShelfModalProps) {
   const [tab, setTab] = useState<ModalTab>('categories');
@@ -384,7 +386,17 @@ export function StockRoomShelfModal({
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenAllShopSheet && (
+              <button
+                type="button"
+                onClick={onOpenAllShopSheet}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#5FB894] text-[#1f6b4e] text-xs font-bold hover:bg-[#eef9f3] transition whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                ส่งออก/นำเข้าทั้งร้าน (1 ชีต)
+              </button>
+            )}
             {tab !== 'import' && (
               <button
                 type="button"
@@ -396,7 +408,7 @@ export function StockRoomShelfModal({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 transition whitespace-nowrap cursor-pointer"
               >
                 <FileSpreadsheet className="w-4 h-4" />
-                นำเข้าจาก Excel / Google Sheets
+                นำเข้าเฉพาะเชลฟ์นี้
               </button>
             )}
           </div>
