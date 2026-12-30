@@ -13,6 +13,13 @@ import {
 } from './catalogStore';
 import { K1_DOOR_CATEGORY_MAP, type K1DoorNumber } from './k1FridgeProducts';
 import { compressImageFile, formatKbLabel } from '../lib/imageCompressor';
+import {
+  FESTIVAL_CATALOG,
+  FESTIVAL_OPTIONS,
+  getNextUpcomingFestival,
+  resolveActiveFestival,
+  type ConcreteFestivalId,
+} from './festivalCalendar';
 
 export type { HoveredShelfInfo };
 
@@ -145,13 +152,9 @@ const NAMES = {
   creamrack: 'เชลล์ตะแกรงครีมซอง',
 } as const;
 
-const FEST: Record<string, string> = {
-  normal: '🌸 ปกติ',
-  xmas: '🎄 ปีใหม่ & คริสต์มาส',
-  cny: '🏮 ตรุษจีน',
-  songkran: '💦 สงกรานต์',
-  loy: '🪷 ลอยกระทง',
-};
+const FEST_SETTING_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  FESTIVAL_OPTIONS.map((o) => [o.id, o.label])
+);
 
 const KEYS: Array<[keyof ShopProduct, string]> = [
   ['name', 'ชื่อสินค้า'],
@@ -228,7 +231,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       applyRemoteLayoutItems: () => {},
       applyRemoteProducts: () => {},
       applyRemoteSettings: () => {},
-      getSettings: () => ({ fest: 'normal', sound: false, stockCountingEnabled: false, showShopName: false }),
+      getSettings: () => ({ fest: 'auto', sound: false, stockCountingEnabled: false, showShopName: false }),
       setStockCountingEnabled: () => {},
       setShowShopName: () => {},
       goToZone: () => false,
@@ -8543,10 +8546,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
   route();
 
-  /* เทศกาล, เสียงบรรยากาศ & โหมดนับสต็อก */
+  /* เทศกาลอัตโนมัติตามปฏิทิน, เสียงบรรยากาศ & โหมดนับสต็อก */
   const loadedCfg = loadJson<Partial<ShopSettingsState>>('kookkik-set', {});
   const cfg: ShopSettingsState = {
-    fest: typeof loadedCfg.fest === 'string' ? loadedCfg.fest : 'normal',
+    fest: typeof loadedCfg.fest === 'string' && loadedCfg.fest ? loadedCfg.fest : 'auto',
     sound: Boolean(loadedCfg.sound),
     stockCountingEnabled: Boolean(loadedCfg.stockCountingEnabled),
     showShopName: loadedCfg.showShopName === true,
@@ -8554,9 +8557,36 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   let fg = new T.Group();
   let drops: THREE.Mesh[] = [];
   let blink: THREE.MeshStandardMaterial[] = [];
+  let floatingBalloons: Array<{ obj: THREE.Object3D; baseY: number; phase: number; speed: number; amp: number }> = [];
+  let activeConcreteFest: ConcreteFestivalId = 'normal';
+  let festForcedNight = false;
   S.add(fg);
   const hat = new T.Group();
   bear.add(hat);
+
+  function disposeObjectTree(root: THREE.Object3D) {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        if (m.geometry && !disposedGeos.has(m.geometry)) {
+          disposedGeos.add(m.geometry);
+          m.geometry.dispose();
+        }
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mt of mats) {
+          if (mt && !disposedMats.has(mt)) {
+            disposedMats.add(mt);
+            const std = mt as THREE.MeshStandardMaterial;
+            if (std.map) std.map.dispose();
+            if (std.emissiveMap) std.emissiveMap.dispose();
+            mt.dispose();
+          }
+        }
+      }
+    });
+  }
 
   const glow = (c: number) => mat(c, { emissive: c, emissiveIntensity: 0.7 });
   const cone = (p: THREE.Object3D, r: number, h: number, c: number | string | THREE.Material, x: number, y: number, z: number) =>
@@ -8564,24 +8594,196 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   const ring = (p: THREE.Object3D, c: number | string | THREE.Material, x: number, y: number, z: number) =>
     mesh(p, new T.TorusGeometry(0.32, 0.09, 8, 20), c, x, y, z);
 
-  function rain(n: number, c: number, r: number, speed: number) {
-    const m = mat(c);
-    for (let i = 0; i < n; i++) {
-      const d = ball(fg, r, m, Math.random() * 24 - 12, Math.random() * 5, 5.6 + Math.random() * 5);
+  function addBalloonBouquet(x: number, z: number, palette: number[], weightColor = 0xe0c088) {
+    const bouquet = new T.Group();
+    bouquet.position.set(x, 0, z);
+    fg.add(bouquet);
+
+    // Weighted decorative stand grounded flush at y = 0
+    const weightMat = new T.MeshStandardMaterial({ color: weightColor, roughness: 0.35, metalness: 0.25 });
+    const weightMesh = new T.Mesh(new T.CylinderGeometry(0.11, 0.15, 0.16, 12), weightMat);
+    weightMesh.position.set(0, 0.08, 0);
+    weightMesh.castShadow = false;
+    bouquet.add(weightMesh);
+
+    const balloonGeo = new T.SphereGeometry(0.22, 14, 12);
+    const knotGeo = new T.ConeGeometry(0.04, 0.055, 8);
+    const stringGeo = new T.CylinderGeometry(0.006, 0.006, 1, 5);
+    const stringMat = new T.MeshStandardMaterial({ color: 0xf0e8dc, roughness: 0.75 });
+    const balloonMats = palette.map(
+      (c) => new T.MeshStandardMaterial({ color: c, roughness: 0.2, metalness: 0.12 })
+    );
+
+    const offsets: Array<[number, number, number, number]> = [
+      [0, 2.28, 0, 1.06],
+      [-0.24, 1.98, 0.14, 0.96],
+      [0.24, 2.02, 0.1, 0.98],
+      [-0.14, 1.78, -0.18, 0.9],
+      [0.16, 1.82, -0.16, 0.92],
+    ];
+
+    offsets.forEach(([ox, oy, oz, sc], idx) => {
+      const m = balloonMats[idx % balloonMats.length];
+      const bGroup = new T.Group();
+      bGroup.position.set(ox, oy, oz);
+
+      const body = new T.Mesh(balloonGeo, m);
+      body.scale.set(0.92 * sc, 1.14 * sc, 0.92 * sc);
+      body.castShadow = false;
+      bGroup.add(body);
+
+      const knot = new T.Mesh(knotGeo, m);
+      knot.position.set(0, -0.25 * sc, 0);
+      knot.castShadow = false;
+      bGroup.add(knot);
+
+      bouquet.add(bGroup);
+
+      // Thin string connecting weighted base (0, 0.14, 0) up to balloon knot
+      const startY = 0.14;
+      const endY = oy - 0.26 * sc;
+      const dx = ox;
+      const dy = endY - startY;
+      const dz = oz;
+      const len = Math.hypot(dx, dy, dz);
+      const str = new T.Mesh(stringGeo, stringMat);
+      str.scale.set(1, len, 1);
+      str.position.set(dx * 0.5, startY + dy * 0.5, dz * 0.5);
+      str.quaternion.setFromUnitVectors(
+        new T.Vector3(0, 1, 0),
+        new T.Vector3(dx / len, dy / len, dz / len)
+      );
+      str.castShadow = false;
+      bouquet.add(str);
+
+      floatingBalloons.push({
+        obj: bGroup,
+        baseY: oy,
+        phase: idx * 1.15 + x * 0.7,
+        speed: 1.7 + (idx % 3) * 0.35,
+        amp: 0.045,
+      });
+    });
+  }
+
+  function addBalloonArch(centerX: number, z: number, palette: number[]) {
+    const archGroup = new T.Group();
+    fg.add(archGroup);
+    const balloonGeo = new T.SphereGeometry(0.2, 12, 10);
+    const balloonMats = palette.map(
+      (c) => new T.MeshStandardMaterial({ color: c, roughness: 0.22, metalness: 0.12 })
+    );
+    const count = 13;
+    const halfSpan = 1.56;
+    for (let i = 0; i < count; i++) {
+      const frac = i / (count - 1); // 0..1
+      const ang = Math.PI * frac; // 0..PI
+      const bx = centerX - Math.cos(ang) * halfSpan;
+      const by = 2.52 + Math.sin(ang) * 0.86;
+      const bz = z + (i % 2 === 0 ? 0.06 : -0.04);
+      const b = new T.Mesh(balloonGeo, balloonMats[i % balloonMats.length]);
+      const sc = 0.88 + (i % 3) * 0.1;
+      b.scale.set(sc, sc * 1.05, sc);
+      b.position.set(bx, by, bz);
+      b.castShadow = false;
+      archGroup.add(b);
+      floatingBalloons.push({
+        obj: b,
+        baseY: by,
+        phase: i * 0.65,
+        speed: 1.9,
+        amp: 0.022,
+      });
+    }
+  }
+
+  function rain(n: number, colors: number | number[], r: number, speed: number) {
+    const palette = Array.isArray(colors) ? colors : [colors];
+    const mats = palette.map((c) => mat(c));
+    const sharedGeo = new T.SphereGeometry(r, 7, 6);
+    const count = isMobileOrTablet ? Math.round(n * 0.65) : n;
+    for (let i = 0; i < count; i++) {
+      const d = new T.Mesh(sharedGeo, mats[i % mats.length]);
+      d.position.set(Math.random() * 24 - 12, Math.random() * 5, 5.6 + Math.random() * 5);
       d.castShadow = false;
       d.userData.v = speed * (0.7 + Math.random() * 0.6);
+      fg.add(d);
       drops.push(d);
     }
   }
 
-  function fest(k: string) {
+  function fest(settingKey: string) {
+    const k = resolveActiveFestival(settingKey);
+    activeConcreteFest = k;
+
+    disposeObjectTree(fg);
     S.remove(fg);
     fg = new T.Group();
     S.add(fg);
+
+    disposeObjectTree(hat);
     hat.clear();
+
     drops = [];
     blink = [];
+    floatingBalloons = [];
+
+    if (festForcedNight && k !== 'loy' && k !== 'halloween') {
+      festForcedNight = false;
+      lightMode = 'day';
+      applyLighting();
+    }
+
     const doorsX = [-4.4, 8.2];
+
+    if (k === 'newyear') {
+      const C = [0xffd86b, 0xfff3c4, 0xff9f43, 0x5fb894].map(glow);
+      blink = C;
+      // Sparkling gold & champagne fairy lights along awning
+      for (let i = 0; i < 64; i++) {
+        const x = -11 + i * 0.27;
+        ball(fg, 0.065, C[i % 4], x, 3.04 - Math.abs(Math.sin(i * 0.42)) * 0.2, 5.22);
+      }
+      // Gold & champagne balloon pillar stand on left pavement
+      cyl(fg, 0.28, 0.1, 0xd9a520, -9.8, 0.05, 7);
+      cyl(fg, 0.05, 1.9, 0xe8c468, -9.8, 1.0, 7);
+      const balloonCols = [0xffd86b, 0xffffff, 0xff9f43, 0x5fb894];
+      for (let i = 0; i < 12; i++) {
+        const ang = i * 1.15;
+        const h = 0.55 + i * 0.13;
+        ball(fg, 0.19, balloonCols[i % 4], -9.8 + Math.cos(ang) * 0.26, h, 7 + Math.sin(ang) * 0.26);
+      }
+      // Glowing star topper on balloon pillar
+      ball(fg, 0.2, C[0], -9.8, 2.22, 7);
+      // Festive "2027 / HNY" gold banner plaques beside entrance doors
+      const bcv = document.createElement('canvas');
+      bcv.width = 256;
+      bcv.height = 128;
+      const bgx = bcv.getContext('2d');
+      if (bgx) {
+        bgx.fillStyle = '#2d241e';
+        bgx.fillRect(0, 0, 256, 128);
+        bgx.strokeStyle = '#ffd86b';
+        bgx.lineWidth = 8;
+        bgx.strokeRect(8, 8, 240, 112);
+        bgx.fillStyle = '#ffd86b';
+        bgx.font = '700 34px Mali, sans-serif';
+        bgx.textAlign = 'center';
+        bgx.textBaseline = 'middle';
+        bgx.fillText('HAPPY', 128, 44);
+        bgx.fillStyle = '#ffffff';
+        bgx.fillText('NEW YEAR', 128, 86);
+      }
+      const bTex = new T.CanvasTexture(bcv);
+      const bMat = mat(0xffffff, { map: bTex });
+      [-5.6, -3.2, 7, 9.4].forEach((x) => mesh(fg, new T.PlaneGeometry(0.68, 0.34), bMat, x, 1.8, 5.24));
+      // Gold party hat on bear
+      cone(hat, 0.28, 0.65, 0xffd86b, 0, 1.82, 0);
+      cyl(hat, 0.29, 0.08, 0xffffff, 0, 1.5, 0);
+      ball(hat, 0.09, C[0], 0, 2.16, 0);
+      rain(95, [0xffd86b, 0xffffff, 0xff9f43], 0.045, 0.9);
+    }
+
     if (k === 'xmas') {
       const C = [0xff3b3b, 0xffd23f, 0x3bd16f, 0x4aa8ff].map(glow);
       blink = C;
@@ -8606,8 +8808,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       cone(hat, 0.32, 0.7, 0xd9302c, 0, 1.82, 0);
       cyl(hat, 0.33, 0.12, 0xffffff, 0, 1.48, 0);
       ball(hat, 0.1, 0xffffff, 0, 2.18, 0);
-      rain(160, 0xffffff, 0.045, 0.8);
+      rain(95, 0xffffff, 0.045, 0.8);
     }
+
     if (k === 'cny') {
       const red = glow(0xc81e1e);
       [-9.5, -7.2, -6.1, -2.7, -0.5, 1.7, 3.9, 6.6, 9.8].forEach((x) => {
@@ -8628,7 +8831,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         g.textBaseline = 'middle';
         g.fillText('福', 64, 68);
       }
-      const fm = mat(0xffffff, { map: new T.CanvasTexture(c) });
+      const fTex = new T.CanvasTexture(c);
+      const fm = mat(0xffffff, { map: fTex });
       [-5.6, -3.2, 7, 9.4].forEach((x) => mesh(fg, new T.PlaneGeometry(0.5, 0.5), fm, x, 1.7, 5.24));
       cyl(fg, 0.35, 0.5, 0xc81e1e, -9.8, 0.25, 7, 0.25);
       ball(fg, 0.6, 0x2f7d4f, -9.8, 1.05, 7);
@@ -8644,6 +8848,47 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       box(hat, 0.3, 0.08, 0.44, 0xe0b23c, 0, 0.92, 0);
       for (let i = 0; i < 3; i++) ball(hat, 0.035, 0xe0b23c, 0, 0.8 - i * 0.14, 0.23);
     }
+
+    if (k === 'valentine') {
+      const C = [0xff6b9d, 0xe84368, 0xffb8cf].map(glow);
+      blink = C;
+      // Pink & rose glowing heart garland across storefront
+      for (let i = 0; i < 56; i++) {
+        const x = -11 + i * 0.31;
+        ball(fg, 0.068, C[i % 3], x, 3.04 - Math.abs(Math.sin(i * 0.45)) * 0.22, 5.22);
+      }
+      // Rose bouquet planter & pastel gift boxes outside left corner
+      cyl(fg, 0.32, 0.45, 0xfff0f5, -9.8, 0.23, 7, 0.24);
+      ball(fg, 0.52, 0x3b8c5a, -9.8, 0.85, 7);
+      for (let i = 0; i < 14; i++) {
+        ball(
+          fg,
+          0.11,
+          i % 2 === 0 ? 0xe84368 : 0xff85b3,
+          -9.8 + Math.sin(i * 2.1) * 0.42,
+          0.7 + i * 0.04,
+          7 + Math.cos(i * 2.1) * 0.42
+        );
+      }
+      [0xff85b3, 0xe84368].forEach((c, i) => {
+        box(fg, 0.38, 0.32, 0.38, c, -9 + i * 0.48, 0.16, 7.25);
+        box(fg, 0.4, 0.33, 0.07, 0xffffff, -9 + i * 0.48, 0.16, 7.25);
+      });
+      // Pink rose wreaths on both entrance doors
+      doorsX.forEach((x) => {
+        ring(fg, 0xff6b9d, x, 1.82, 5.16);
+        ball(fg, 0.11, 0xe84368, x - 0.11, 1.9, 5.24);
+        ball(fg, 0.11, 0xe84368, x + 0.11, 1.9, 5.24);
+        cone(fg, 0.16, 0.24, 0xe84368, x, 1.72, 5.24).rotation.x = Math.PI;
+      });
+      // Bear pink vest & cute bow
+      box(hat, 0.54, 0.55, 0.42, 0xff85b3, 0, 0.65, 0);
+      ball(hat, 0.12, 0xe84368, -0.11, 1.54, 0.12);
+      ball(hat, 0.12, 0xe84368, 0.11, 1.54, 0.12);
+      ball(hat, 0.07, 0xffffff, 0, 1.54, 0.16);
+      rain(85, [0xff85b3, 0xffd1e3, 0xe84368], 0.045, 0.65);
+    }
+
     if (k === 'songkran') {
       const F5 = [0xff5c8a, 0xffd23f, 0x35c46a, 0x35a7ff, 0xff8a1f];
       for (let i = 0; i < 50; i++) {
@@ -8667,8 +8912,75 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       for (let i = 0; i < 9; i++) {
         ball(hat, 0.05, F5[i % 3], -0.17 + (i % 3) * 0.17, 0.47 + ((i / 3) | 0) * 0.18, 0.22);
       }
-      rain(120, 0x7fd0ff, 0.04, 2.4);
+      rain(90, 0x7fd0ff, 0.04, 2.4);
     }
+
+    if (k === 'mother') {
+      const MCols = [0x5dade2, 0xffffff, 0x85c1e9];
+      // Light blue & white pennant flags across storefront
+      for (let i = 0; i < 48; i++) {
+        const f = cone(fg, 0.16, 0.32, MCols[i % 3], -10.8 + i * 0.46, 2.95 - Math.abs(Math.sin(i * 0.45)) * 0.22, 5.3);
+        f.rotation.x = Math.PI;
+        f.scale.z = 0.1;
+      }
+      // Jasmine floral wreaths on entrance doors
+      doorsX.forEach((x) => {
+        ring(fg, 0xffffff, x, 1.8, 5.16);
+        for (let i = 0; i < 8; i++) {
+          ball(fg, 0.075, 0xffffff, x + Math.cos(i * 0.79) * 0.32, 1.8 + Math.sin(i * 0.79) * 0.32, 5.22);
+        }
+        box(fg, 0.12, 0.42, 0.05, 0x5dade2, x, 1.28, 5.18);
+      });
+      // Potted jasmine shrub outside
+      cyl(fg, 0.33, 0.46, 0x85c1e9, -9.8, 0.23, 7, 0.24);
+      ball(fg, 0.56, 0x2f855a, -9.8, 0.92, 7);
+      for (let i = 0; i < 16; i++) {
+        ball(fg, 0.085, 0xffffff, -9.8 + Math.sin(i * 2.2) * 0.48, 0.72 + i * 0.04, 7 + Math.cos(i * 2.2) * 0.48);
+      }
+      // Bear sky-blue shirt & white jasmine badge
+      box(hat, 0.54, 0.55, 0.42, 0x5dade2, 0, 0.65, 0);
+      ball(hat, 0.07, 0xffffff, 0.14, 0.76, 0.23);
+      rain(75, [0xffffff, 0xd6eaf8], 0.04, 0.65);
+    }
+
+    if (k === 'halloween') {
+      const C = [0xff7f27, 0x9b59b6, 0x7bed9f].map(glow);
+      blink = C;
+      // Spooky purple & orange fairy lights
+      for (let i = 0; i < 58; i++) {
+        const x = -11 + i * 0.3;
+        ball(fg, 0.07, C[i % 3], x, 3.04 - Math.abs(Math.sin(i * 0.45)) * 0.22, 5.22);
+      }
+      // Jack-o'-lantern pumpkins outside storefront
+      const drawPumpkin = (px: number, py: number, pz: number, r: number) => {
+        const body = ball(fg, r, 0xff7f27, px, py, pz);
+        body.scale.set(1.12, 0.85, 1.05);
+        cyl(fg, r * 0.15, r * 0.35, 0x3b6e22, px, py + r * 0.88, pz);
+        // Glowing eyes & smile
+        ball(fg, r * 0.14, C[0], px - r * 0.34, py + r * 0.15, pz + r * 0.92);
+        ball(fg, r * 0.14, C[0], px + r * 0.34, py + r * 0.15, pz + r * 0.92);
+        box(fg, r * 0.72, r * 0.16, r * 0.12, C[0], px, py - r * 0.22, pz + r * 0.94);
+      };
+      drawPumpkin(-9.8, 0.34, 7, 0.42);
+      drawPumpkin(-9.05, 0.24, 7.25, 0.28);
+      drawPumpkin(-9.8, 0.92, 7, 0.27);
+      drawPumpkin(6.4, 0.26, 6.2, 0.3);
+      // Cute hanging white ghosts under awning
+      [-7.4, -1.6, 4.2, 10.2].forEach((x) => {
+        ball(fg, 0.2, 0xfafafa, x, 2.42, 5.45);
+        cyl(fg, 0.2, 0.26, 0xfafafa, x, 2.24, 5.45, 0.22);
+        ball(fg, 0.032, 0x222222, x - 0.07, 2.44, 5.63);
+        ball(fg, 0.032, 0x222222, x + 0.07, 2.44, 5.63);
+      });
+      // Cute purple witch hat on bear
+      cyl(hat, 0.46, 0.05, 0x4a235a, 0, 1.48, 0);
+      cone(hat, 0.28, 0.72, 0x5b2c6f, 0, 1.85, 0);
+      cyl(hat, 0.27, 0.08, 0xff7f27, 0, 1.54, 0);
+      festForcedNight = true;
+      lightMode = 'night';
+      applyLighting();
+    }
+
     if (k === 'loy') {
       const a = glow(0xffc46b);
       const b = glow(0xff8a3d);
@@ -8692,11 +9004,131 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       box(hat, 0.54, 0.55, 0.42, 0x7a2f6b, 0, 0.65, 0);
       box(hat, 0.14, 0.7, 0.45, 0xe0b23c, 0, 0.66, 0).rotation.z = 0.75;
       cone(hat, 0.2, 0.35, 0xe0b23c, 0, 2, 0);
+      festForcedNight = true;
       lightMode = 'night';
       applyLighting();
     }
+
+    if (k === 'father') {
+      const FCols = [0xf4c430, 0xffa502, 0xfff3b0];
+      // Golden marigold yellow pennant flags across storefront
+      for (let i = 0; i < 48; i++) {
+        const f = cone(fg, 0.16, 0.32, FCols[i % 3], -10.8 + i * 0.46, 2.95 - Math.abs(Math.sin(i * 0.45)) * 0.22, 5.3);
+        f.rotation.x = Math.PI;
+        f.scale.z = 0.1;
+      }
+      // Marigold flower garlands on entrance doors
+      doorsX.forEach((x) => {
+        ring(fg, 0xf4c430, x, 1.8, 5.16);
+        for (let i = 0; i < 8; i++) {
+          ball(fg, 0.08, i % 2 === 0 ? 0xffa502 : 0xffd84d, x + Math.cos(i * 0.79) * 0.32, 1.8 + Math.sin(i * 0.79) * 0.32, 5.22);
+        }
+        box(fg, 0.12, 0.42, 0.05, 0xf4c430, x, 1.28, 5.18);
+      });
+      // Potted golden marigold display outside
+      cyl(fg, 0.33, 0.46, 0xd9a520, -9.8, 0.23, 7, 0.24);
+      ball(fg, 0.56, 0x2f7d4f, -9.8, 0.92, 7);
+      for (let i = 0; i < 16; i++) {
+        ball(fg, 0.095, i % 2 === 0 ? 0xffa502 : 0xffd84d, -9.8 + Math.sin(i * 2.3) * 0.48, 0.74 + i * 0.04, 7 + Math.cos(i * 2.3) * 0.48);
+      }
+      // Bear warm yellow shirt
+      box(hat, 0.54, 0.55, 0.42, 0xf4c430, 0, 0.65, 0);
+      rain(75, [0xffd84d, 0xffa502], 0.04, 0.7);
+    }
+
+    // Storefront 3D helium balloons (color-matched to the active festival or clean pastel palette on regular days)
+    const balloonThemeMap: Record<
+      ConcreteFestivalId,
+      { palette: number[]; weight: number; withArch: boolean; bothDoors: boolean }
+    > = {
+      normal: {
+        palette: [0x5fb894, 0xfaf6f0, 0xd96b43, 0xffd86b, 0x8fd6c0],
+        weight: 0xd8b899,
+        withArch: false,
+        bothDoors: false,
+      },
+      newyear: {
+        palette: [0xffd86b, 0xffffff, 0xff9f43, 0x5fb894],
+        weight: 0xd9a520,
+        withArch: true,
+        bothDoors: true,
+      },
+      xmas: {
+        palette: [0xd9302c, 0x2f7d4f, 0xffd23f, 0xffffff],
+        weight: 0xd9a520,
+        withArch: true,
+        bothDoors: true,
+      },
+      cny: {
+        palette: [0xc81e1e, 0xffd86b, 0xe84343],
+        weight: 0xc81e1e,
+        withArch: false,
+        bothDoors: true,
+      },
+      valentine: {
+        palette: [0xff6b9d, 0xe84368, 0xfff0f5, 0xffb8cf],
+        weight: 0xe84368,
+        withArch: true,
+        bothDoors: true,
+      },
+      songkran: {
+        palette: [0xff5c8a, 0xffd23f, 0x35c46a, 0x35a7ff, 0xff8a1f],
+        weight: 0x35a7ff,
+        withArch: true,
+        bothDoors: true,
+      },
+      mother: {
+        palette: [0x5dade2, 0xffffff, 0x85c1e9],
+        weight: 0x5dade2,
+        withArch: false,
+        bothDoors: true,
+      },
+      halloween: {
+        palette: [0xff7f27, 0x7d3c98, 0x2c2c34, 0xf39c12],
+        weight: 0x4a235a,
+        withArch: false,
+        bothDoors: true,
+      },
+      loy: {
+        palette: [0xffc46b, 0xff8a3d, 0xff8fb0],
+        weight: 0xe0b23c,
+        withArch: false,
+        bothDoors: true,
+      },
+      father: {
+        palette: [0xf4c430, 0xffa502, 0xfff3b0],
+        weight: 0xd9a520,
+        withArch: false,
+        bothDoors: true,
+      },
+    };
+    const bCfg = balloonThemeMap[k];
+    addBalloonBouquet(-5.95, 5.65, bCfg.palette, bCfg.weight);
+    addBalloonBouquet(-2.85, 5.65, bCfg.palette, bCfg.weight);
+    if (bCfg.bothDoors) {
+      addBalloonBouquet(6.55, 5.65, bCfg.palette, bCfg.weight);
+      addBalloonBouquet(9.85, 5.65, bCfg.palette, bCfg.weight);
+    }
+    if (bCfg.withArch) {
+      addBalloonArch(-4.4, 6.02, bCfg.palette);
+    }
   }
   fest(cfg.fest);
+
+  // Automatic date check every 15 minutes and when returning to tab (switches festival seamlessly at midnight)
+  const checkAutoFestivalDate = () => {
+    if (cfg.fest !== 'auto') return;
+    const nextConcrete = resolveActiveFestival('auto');
+    if (nextConcrete !== activeConcreteFest) {
+      fest('auto');
+      sound();
+    }
+  };
+  const autoFestInterval = window.setInterval(checkAutoFestivalDate, 15 * 60 * 1000);
+  const onFestVisibilityChange = () => {
+    if (!document.hidden) checkAutoFestivalDate();
+  };
+  document.addEventListener('visibilitychange', onFestVisibilityChange);
 
   let ac: AudioContext | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -8711,14 +9143,19 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (!AudioCtx) return;
     ac = ac || new AudioCtx();
     ac.resume().catch(() => {});
-    const notesMap: Record<string, number[]> = {
+    const notesMap: Record<ConcreteFestivalId, number[]> = {
       normal: [523, 659, 784, 880],
+      newyear: [523, 659, 784, 1047],
       xmas: [659, 784, 988, 1319],
       cny: [587, 659, 880, 988],
+      valentine: [523, 659, 784, 988],
       songkran: [523, 587, 698, 880],
+      mother: [440, 523, 659, 784],
+      halloween: [330, 392, 466, 523],
       loy: [392, 440, 523, 659],
+      father: [494, 587, 740, 880],
     };
-    const N = notesMap[cfg.fest] || [523, 659];
+    const N = notesMap[activeConcreteFest] || [523, 659];
     let n = 0;
     timer = setInterval(() => {
       if (!ac) return;
@@ -8740,12 +9177,22 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   window.addEventListener('pointerdown', onFirstPointer, { once: true, capture: true });
 
   function settings() {
+    const activeInfo = FESTIVAL_CATALOG[activeConcreteFest];
+    const upcoming = getNextUpcomingFestival();
+    const autoHint =
+      cfg.fest === 'auto'
+        ? activeConcreteFest === 'normal'
+          ? `ระบบอัตโนมัติ: วันนี้เป็นวันปกติ (เทศกาลถัดไป: ${upcoming.info.label} ${upcoming.dateLabel})`
+          : `ระบบอัตโนมัติ: วันนี้กำลังตกแต่งธีม ${activeInfo.label}`
+        : `เลือกธีมด้วยตนเอง: ${FEST_SETTING_LABEL_MAP[cfg.fest] || activeInfo.label}`;
+
     openDialog(
       '<h3>หน้าตั้งค่า</h3><p>ธีมเทศกาลของร้าน</p><div class="row">' +
-        Object.entries(FEST)
-          .map(([k, v]) => `<button data-f="${k}" class="${k === cfg.fest ? 'p' : ''}">${v}</button>`)
-          .join('') +
-        `</div><div class="row"><button id="snd">${
+        FESTIVAL_OPTIONS.map(
+          ({ id, label }) => `<button data-f="${id}" class="${id === cfg.fest ? 'p' : ''}">${label}</button>`
+        ).join('') +
+        `</div><small style="display:block;color:#7a6252;margin:6px 0 10px;line-height:1.45">${esc(autoHint)}</small>` +
+        `<div class="row"><button id="snd">${
           cfg.sound ? '🔊 เสียงบรรยากาศ: เปิด' : '🔇 เสียงบรรยากาศ: ปิด'
         }</button></div>` +
         `<p style="margin-top:12px">การแสดงชื่อร้าน</p>` +
@@ -8766,7 +9213,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     );
     dlg.querySelectorAll<HTMLButtonElement>('[data-f]').forEach((b) => {
       b.onclick = () => {
-        cfg.fest = b.dataset.f || 'normal';
+        cfg.fest = b.dataset.f || 'auto';
         putJson('kookkik-set', cfg);
         fest(cfg.fest);
         sound();
@@ -8921,7 +9368,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       s.scale.setScalar(0.4 + k * (1 - k) * 3);
     }
 
-    // Festival animation (drops & blinking lights)
+    // Festival animation (drops, blinking lights & gently floating 3D balloons)
     for (const d of drops) {
       d.position.y -= (d.userData.v || 1) * dt;
       if (d.position.y < 0) d.position.y = 5;
@@ -8929,6 +9376,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     blink.forEach((m, i) => {
       m.emissiveIntensity = Math.sin(t * 4 + i * 1.6) > 0 ? 1 : 0.15;
     });
+    for (let bi = 0; bi < floatingBalloons.length; bi++) {
+      const fb = floatingBalloons[bi];
+      fb.obj.position.y = fb.baseY + Math.sin(t * fb.speed + fb.phase) * fb.amp;
+      fb.obj.rotation.z = Math.sin(t * (fb.speed * 0.65) + fb.phase) * 0.055;
+    }
 
     // แอนิเมชันเปิด-ปิดประตูตู้แช่เครื่องดื่ม K1 ทั้ง 3 บานอย่างนุ่มนวล
     const doorAlpha = 1 - Math.exp(-9 * dt);
@@ -9080,6 +9532,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       exitTx.dispose();
       floorTex.dispose();
       doorHitboxMat.dispose();
+      window.clearInterval(autoFestInterval);
+      document.removeEventListener('visibilitychange', onFestVisibilityChange);
+      disposeObjectTree(fg);
+      disposeObjectTree(hat);
       oc.removeEventListener('start', onOrbitStart);
       oc.dispose();
       R.dispose();
@@ -9120,9 +9576,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       opts.onProductsChanged?.();
     },
     applyRemoteSettings(remoteSettings: ShopSettingsState) {
-      const festChanged = cfg.fest !== remoteSettings.fest;
+      const nextFest = remoteSettings.fest || 'auto';
+      const festChanged = cfg.fest !== nextFest;
       const brandChanged = cfg.showShopName !== Boolean(remoteSettings.showShopName);
-      cfg.fest = remoteSettings.fest || 'normal';
+      cfg.fest = nextFest;
       cfg.sound = Boolean(remoteSettings.sound);
       cfg.stockCountingEnabled = Boolean(remoteSettings.stockCountingEnabled);
       cfg.showShopName = Boolean(remoteSettings.showShopName);

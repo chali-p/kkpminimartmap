@@ -404,7 +404,7 @@ export async function fetchAndBootstrapSupabase(
     writeCacheMeta({ settingsSyncedAt: now });
   } else {
     finalSettings = {
-      fest: String(dbSettingsRow.fest || 'normal'),
+      fest: String(dbSettingsRow.fest || 'auto'),
       sound: Boolean(dbSettingsRow.sound),
       stockCountingEnabled: Boolean(dbSettingsRow.stock_counting_enabled),
       showShopName: dbBrandRow ? dbBrandRow.fest === 'show' : false,
@@ -581,7 +581,7 @@ export async function fetchSettingsFromSupabase(): Promise<ShopSettingsState | n
   const brandRow = rows.find((r) => r.id === 'brand_visibility');
   writeCacheMeta({ settingsSyncedAt: Date.now() });
   return {
-    fest: String(row.fest || 'normal'),
+    fest: String(row.fest || 'auto'),
     sound: Boolean(row.sound),
     stockCountingEnabled: Boolean(row.stock_counting_enabled),
     showShopName: brandRow ? brandRow.fest === 'show' : false,

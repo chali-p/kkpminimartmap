@@ -376,7 +376,7 @@ export function loadShopSettings(): ShopSettingsState {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
     if (raw && typeof raw === 'object') {
       return {
-        fest: typeof raw.fest === 'string' ? raw.fest : 'normal',
+        fest: typeof raw.fest === 'string' && raw.fest ? raw.fest : 'auto',
         sound: Boolean(raw.sound),
         stockCountingEnabled: Boolean(raw.stockCountingEnabled),
         showShopName: raw.showShopName === true,
@@ -385,7 +385,7 @@ export function loadShopSettings(): ShopSettingsState {
   } catch {
     // ignore
   }
-  return { fest: 'normal', sound: false, stockCountingEnabled: false, showShopName: false };
+  return { fest: 'auto', sound: false, stockCountingEnabled: false, showShopName: false };
 }
 
 export function saveShopSettings(next: ShopSettingsState): void {

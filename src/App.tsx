@@ -712,7 +712,21 @@ export default function App() {
           }
           engine.applyRemoteProducts(snapshot.products);
           if (snapshot.settings) {
-            engine.applyRemoteSettings(snapshot.settings);
+            const migratedKey = 'kookkik-fest-auto-migrated-v1';
+            let nextSettings = snapshot.settings;
+            try {
+              if (!localStorage.getItem(migratedKey) && nextSettings.fest === 'normal') {
+                localStorage.setItem(migratedKey, '1');
+                nextSettings = { ...nextSettings, fest: 'auto' };
+                engine.applyRemoteSettings(nextSettings);
+                void syncSettingsToSupabase(nextSettings);
+              } else {
+                localStorage.setItem(migratedKey, '1');
+                engine.applyRemoteSettings(nextSettings);
+              }
+            } catch {
+              engine.applyRemoteSettings(nextSettings);
+            }
           }
         }
 
