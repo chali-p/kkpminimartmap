@@ -18,6 +18,22 @@ import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBa
 import { ShopSpreadsheetModal } from './components/ShopSpreadsheetModal';
 import { StaffPinModal } from './components/StaffPinModal';
 import { StockRoomShelfModal } from './components/StockRoomShelfModal';
+import { SyncToastBanner } from './components/SyncToastBanner';
+import {
+  SyncToastPayload,
+  fetchAndBootstrapSupabase,
+  fetchCategoriesFromSupabase,
+  fetchLayoutItemsFromSupabase,
+  fetchProductsFromSupabase,
+  fetchSettingsFromSupabase,
+  formatSupabaseError,
+  subscribeShopRealtime,
+  syncCategoriesToSupabase,
+  syncLayoutItemsToSupabase,
+  syncProductsToSupabase,
+  syncSettingsToSupabase,
+  unsubscribeShopRealtime,
+} from './lib/supabaseShopSync';
 import {
   CartItem,
   ShopSettingsState,
@@ -93,6 +109,186 @@ export default function App() {
     2: false,
     3: false,
   });
+  const [syncToast, setSyncToast] = useState<SyncToastPayload | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const knownLayoutIdsRef = useRef<Set<string>>(new Set());
+  const knownProductIdsRef = useRef<Set<string>>(new Set());
+  const productSyncTimerRef = useRef<number | null>(null);
+  const pendingProductsRef = useRef<ShopProduct[] | null>(null);
+  const supabaseReadyRef = useRef(false);
+  const lastLocalWriteRef = useRef({
+    layout: 0,
+    products: 0,
+    categories: 0,
+    settings: 0,
+  });
+  const realtimeDebounceRef = useRef<{
+    layout: number | null;
+    products: number | null;
+    categories: number | null;
+    settings: number | null;
+  }>({
+    layout: null,
+    products: null,
+    categories: null,
+    settings: null,
+  });
+
+  const showSyncToast = useCallback((payload: SyncToastPayload) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setSyncToast(payload);
+    if (payload.kind === 'success') {
+      toastTimerRef.current = window.setTimeout(() => {
+        setSyncToast(null);
+        toastTimerRef.current = null;
+      }, 2800);
+    } else if (payload.kind === 'error') {
+      toastTimerRef.current = window.setTimeout(() => {
+        setSyncToast(null);
+        toastTimerRef.current = null;
+      }, 6500);
+    }
+  }, []);
+
+  const dismissSyncToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setSyncToast(null);
+  }, []);
+
+  const pushLayoutToSupabase = useCallback(
+    async (nextItems: ShopItem[]) => {
+      showSyncToast({
+        kind: 'loading',
+        message: 'กำลังบันทึกผังร้าน 3D ขึ้น Supabase...',
+      });
+      lastLocalWriteRef.current.layout = Date.now();
+      try {
+        knownLayoutIdsRef.current = await syncLayoutItemsToSupabase(
+          nextItems,
+          knownLayoutIdsRef.current
+        );
+        lastLocalWriteRef.current.layout = Date.now();
+        supabaseReadyRef.current = true;
+        showSyncToast({
+          kind: 'success',
+          message: 'อัปเดตผังร้าน 3D บน Supabase สำเร็จ',
+        });
+      } catch (err) {
+        showSyncToast({
+          kind: 'error',
+          message: 'บันทึกผังร้าน 3D ขึ้น Supabase ไม่สำเร็จ',
+          detail: formatSupabaseError(err),
+        });
+      }
+    },
+    [showSyncToast]
+  );
+
+  const flushProductsToSupabase = useCallback(
+    async (nextProducts: ShopProduct[]) => {
+      showSyncToast({
+        kind: 'loading',
+        message: 'กำลังบันทึกข้อมูลสินค้าและสต็อกขึ้น Supabase...',
+      });
+      lastLocalWriteRef.current.products = Date.now();
+      try {
+        knownProductIdsRef.current = await syncProductsToSupabase(
+          nextProducts,
+          knownProductIdsRef.current
+        );
+        lastLocalWriteRef.current.products = Date.now();
+        supabaseReadyRef.current = true;
+        showSyncToast({
+          kind: 'success',
+          message: 'บันทึกข้อมูลสินค้าขึ้น Supabase สำเร็จ',
+        });
+      } catch (err) {
+        showSyncToast({
+          kind: 'error',
+          message: 'บันทึกข้อมูลสินค้าขึ้น Supabase ไม่สำเร็จ',
+          detail: formatSupabaseError(err),
+        });
+      }
+    },
+    [showSyncToast]
+  );
+
+  const scheduleProductsSyncToSupabase = useCallback(
+    (nextProducts: ShopProduct[]) => {
+      pendingProductsRef.current = nextProducts;
+      if (productSyncTimerRef.current !== null) {
+        window.clearTimeout(productSyncTimerRef.current);
+      }
+      productSyncTimerRef.current = window.setTimeout(() => {
+        productSyncTimerRef.current = null;
+        const latest = pendingProductsRef.current;
+        pendingProductsRef.current = null;
+        if (latest) {
+          void flushProductsToSupabase(latest);
+        }
+      }, 500);
+    },
+    [flushProductsToSupabase]
+  );
+
+  const pushCategoriesToSupabase = useCallback(
+    async (nextMap: Record<string, string[]>) => {
+      showSyncToast({
+        kind: 'loading',
+        message: 'กำลังบันทึกหมวดหมู่สินค้าขึ้น Supabase...',
+      });
+      lastLocalWriteRef.current.categories = Date.now();
+      try {
+        await syncCategoriesToSupabase(nextMap);
+        lastLocalWriteRef.current.categories = Date.now();
+        supabaseReadyRef.current = true;
+        showSyncToast({
+          kind: 'success',
+          message: 'บันทึกหมวดหมู่สินค้าขึ้น Supabase สำเร็จ',
+        });
+      } catch (err) {
+        showSyncToast({
+          kind: 'error',
+          message: 'บันทึกหมวดหมู่สินค้าขึ้น Supabase ไม่สำเร็จ',
+          detail: formatSupabaseError(err),
+        });
+      }
+    },
+    [showSyncToast]
+  );
+
+  const pushSettingsToSupabase = useCallback(
+    async (nextSettings: ShopSettingsState) => {
+      showSyncToast({
+        kind: 'loading',
+        message: 'กำลังบันทึกการตั้งค่าร้านขึ้น Supabase...',
+      });
+      lastLocalWriteRef.current.settings = Date.now();
+      try {
+        await syncSettingsToSupabase(nextSettings);
+        lastLocalWriteRef.current.settings = Date.now();
+        supabaseReadyRef.current = true;
+        showSyncToast({
+          kind: 'success',
+          message: 'บันทึกการตั้งค่าร้านขึ้น Supabase สำเร็จ',
+        });
+      } catch (err) {
+        showSyncToast({
+          kind: 'error',
+          message: 'บันทึกการตั้งค่าร้านขึ้น Supabase ไม่สำเร็จ',
+          detail: formatSupabaseError(err),
+        });
+      }
+    },
+    [showSyncToast]
+  );
 
   const memberStoreRef = useRef(memberStore);
   memberStoreRef.current = memberStore;
@@ -274,14 +470,23 @@ export default function App() {
           syncCartWithProducts(nextProducts, nextItems);
         }
       },
+      onLayoutMutated: (nextItems) => {
+        void pushLayoutToSupabase(nextItems);
+      },
+      onProductsMutated: (nextProducts) => {
+        scheduleProductsSyncToSupabase(nextProducts);
+      },
       onOpenShelf: (payload) => {
         setHoveredShelf(null);
         setCartOpen(false);
         setMemberModalOpen(false);
         setActiveShelfPanel(payload);
       },
-      onSettingsChanged: (nextSettings) => {
+      onSettingsChanged: (nextSettings, isRemote) => {
         setShopSettings(nextSettings);
+        if (!isRemote) {
+          void pushSettingsToSupabase(nextSettings);
+        }
       },
       onHoverShelf: (info) => {
         setHoveredShelf(info);
@@ -343,7 +548,161 @@ export default function App() {
       engine.destroy();
       engineRef.current = null;
     };
-  }, [handleToggleFav, syncCartWithProducts]);
+  }, [
+    handleToggleFav,
+    syncCartWithProducts,
+    pushLayoutToSupabase,
+    scheduleProductsSyncToSupabase,
+    pushSettingsToSupabase,
+  ]);
+
+  // Initial Supabase bootstrap + live Real-time subscription across devices
+  const syncFromSupabase = useCallback(
+    async (manualTrigger = false) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+
+      showSyncToast({
+        kind: 'loading',
+        message: manualTrigger
+          ? 'กำลังซิงค์ข้อมูลล่าสุดจาก Supabase...'
+          : 'กำลังเชื่อมต่อฐานข้อมูล Supabase (kkpminimart)...',
+      });
+
+      try {
+        const snapshot = await fetchAndBootstrapSupabase({
+          items: engine.getItems(),
+          products: engine.getProducts(),
+          categoriesMap: loadShelfCategoriesMap(),
+          settings: engine.getSettings(),
+        });
+
+        knownLayoutIdsRef.current = new Set(snapshot.items.map((i) => i.id));
+        knownProductIdsRef.current = new Set(
+          snapshot.products.map((p) => String(p.id || ''))
+        );
+        supabaseReadyRef.current = true;
+
+        if (!snapshot.seededFresh) {
+          if (snapshot.items.length > 0) {
+            engine.applyRemoteLayoutItems(snapshot.items);
+          }
+          engine.applyRemoteProducts(snapshot.products);
+          if (snapshot.settings) {
+            engine.applyRemoteSettings(snapshot.settings);
+          }
+        }
+
+        if (Object.keys(snapshot.categoriesMap).length > 0) {
+          setCustomCategoriesMap(snapshot.categoriesMap);
+          saveShelfCategoriesMap(snapshot.categoriesMap);
+        }
+
+        showSyncToast({
+          kind: 'success',
+          message: snapshot.seededFresh
+            ? 'เชื่อมต่อและนำเข้าผังร้าน 3D + สินค้าขึ้น Supabase สำเร็จ'
+            : manualTrigger
+            ? 'ซิงค์ข้อมูลล่าสุดจาก Supabase สำเร็จ'
+            : 'เชื่อมต่อ Supabase Real-time (kkpminimart) สำเร็จ',
+        });
+      } catch (err) {
+        showSyncToast({
+          kind: 'error',
+          message: 'เชื่อมต่อ Supabase ไม่สำเร็จ',
+          detail: formatSupabaseError(err),
+        });
+      }
+    },
+    [showSyncToast]
+  );
+
+  useEffect(() => {
+    void syncFromSupabase(false);
+
+    const scheduleRemoteRefresh = (
+      key: 'layout' | 'products' | 'categories' | 'settings',
+      task: () => Promise<void>
+    ) => {
+      if (Date.now() - lastLocalWriteRef.current[key] < 1600) return;
+      const existing = realtimeDebounceRef.current[key];
+      if (existing !== null) window.clearTimeout(existing);
+      realtimeDebounceRef.current[key] = window.setTimeout(() => {
+        realtimeDebounceRef.current[key] = null;
+        void task();
+      }, 280);
+    };
+
+    const channel = subscribeShopRealtime({
+      onLayoutChanged: () =>
+        scheduleRemoteRefresh('layout', async () => {
+          try {
+            const remoteItems = await fetchLayoutItemsFromSupabase();
+            if (remoteItems.length > 0) {
+              knownLayoutIdsRef.current = new Set(remoteItems.map((i) => i.id));
+              engineRef.current?.applyRemoteLayoutItems(remoteItems);
+              showSyncToast({
+                kind: 'success',
+                message: 'อัปเดตผังร้าน 3D แบบ Real-time แล้ว',
+              });
+            }
+          } catch {
+            // silent retry on next event
+          }
+        }),
+      onProductsChanged: () =>
+        scheduleRemoteRefresh('products', async () => {
+          try {
+            const remoteProducts = await fetchProductsFromSupabase();
+            knownProductIdsRef.current = new Set(
+              remoteProducts.map((p) => String(p.id || ''))
+            );
+            engineRef.current?.applyRemoteProducts(remoteProducts);
+            showSyncToast({
+              kind: 'success',
+              message: 'อัปเดตข้อมูลสินค้าและสต็อกแบบ Real-time แล้ว',
+            });
+          } catch {
+            // silent retry on next event
+          }
+        }),
+      onCategoriesChanged: () =>
+        scheduleRemoteRefresh('categories', async () => {
+          try {
+            const remoteMap = await fetchCategoriesFromSupabase();
+            setCustomCategoriesMap(remoteMap);
+            saveShelfCategoriesMap(remoteMap);
+          } catch {
+            // ignore
+          }
+        }),
+      onSettingsChanged: () =>
+        scheduleRemoteRefresh('settings', async () => {
+          try {
+            const remoteSettings = await fetchSettingsFromSupabase();
+            if (remoteSettings) {
+              engineRef.current?.applyRemoteSettings(remoteSettings);
+            }
+          } catch {
+            // ignore
+          }
+        }),
+    });
+
+    return () => {
+      unsubscribeShopRealtime(channel);
+      if (productSyncTimerRef.current !== null) {
+        window.clearTimeout(productSyncTimerRef.current);
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      (['layout', 'products', 'categories', 'settings'] as const).forEach((k) => {
+        const t = realtimeDebounceRef.current[k];
+        if (t !== null) window.clearTimeout(t);
+      });
+    };
+  }, [syncFromSupabase, showSyncToast]);
 
   // Close owner settings dropdown when clicking outside or pressing Escape
   useEffect(() => {
@@ -597,43 +956,51 @@ export default function App() {
     []
   );
 
-  const handleAddCustomCategory = useCallback((zoneCode: string, categoryName: string) => {
-    const code = zoneCode.toUpperCase().trim();
-    const clean = categoryName.trim();
-    if (!code || !clean) return;
-    setCustomCategoriesMap((prev) => {
-      const existing = prev[code] || [];
-      if (existing.includes(clean)) return prev;
-      const next = { ...prev, [code]: [...existing, clean] };
-      saveShelfCategoriesMap(next);
-      return next;
-    });
-  }, []);
+  const handleAddCustomCategory = useCallback(
+    (zoneCode: string, categoryName: string) => {
+      const code = zoneCode.toUpperCase().trim();
+      const clean = categoryName.trim();
+      if (!code || !clean) return;
+      setCustomCategoriesMap((prev) => {
+        const existing = prev[code] || [];
+        if (existing.includes(clean)) return prev;
+        const next = { ...prev, [code]: [...existing, clean] };
+        saveShelfCategoriesMap(next);
+        void pushCategoriesToSupabase(next);
+        return next;
+      });
+    },
+    [pushCategoriesToSupabase]
+  );
 
-  const handleAddCategoriesBatch = useCallback((categoriesByZone: Record<string, string[]>) => {
-    const entries = Object.entries(categoriesByZone);
-    if (entries.length === 0) return;
-    setCustomCategoriesMap((prev) => {
-      let changed = false;
-      const next: Record<string, string[]> = { ...prev };
-      for (const [rawZone, cats] of entries) {
-        const zone = rawZone.toUpperCase().trim();
-        if (!zone || !cats.length) continue;
-        const existing = next[zone] ? [...next[zone]] : [];
-        for (const rawCat of cats) {
-          const clean = rawCat.trim();
-          if (clean && !existing.includes(clean)) {
-            existing.push(clean);
-            changed = true;
+  const handleAddCategoriesBatch = useCallback(
+    (categoriesByZone: Record<string, string[]>) => {
+      const entries = Object.entries(categoriesByZone);
+      if (entries.length === 0) return;
+      setCustomCategoriesMap((prev) => {
+        let changed = false;
+        const next: Record<string, string[]> = { ...prev };
+        for (const [rawZone, cats] of entries) {
+          const zone = rawZone.toUpperCase().trim();
+          if (!zone || !cats.length) continue;
+          const existing = next[zone] ? [...next[zone]] : [];
+          for (const rawCat of cats) {
+            const clean = rawCat.trim();
+            if (clean && !existing.includes(clean)) {
+              existing.push(clean);
+              changed = true;
+            }
           }
+          next[zone] = existing;
         }
-        next[zone] = existing;
-      }
-      if (!changed) return prev;
-      saveShelfCategoriesMap(next);
-      return next;
-    });
-  }, []);
+        if (!changed) return prev;
+        saveShelfCategoriesMap(next);
+        void pushCategoriesToSupabase(next);
+        return next;
+      });
+    },
+    [pushCategoriesToSupabase]
+  );
 
   const handleSaveProducts = useCallback((nextProducts: ShopProduct[]) => {
     engineRef.current?.setProducts(nextProducts);
@@ -886,6 +1253,18 @@ export default function App() {
             >
               🏷️ พิมพ์ป้าย QR เชลฟ์
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="kk-mint"
+              onClick={() => {
+                setOwnerMenuOpen(false);
+                void syncFromSupabase(true);
+              }}
+              aria-label="ซิงค์ข้อมูลล่าสุดจาก Supabase"
+            >
+              🔄 ซิงค์ Supabase ทันที
+            </button>
 
             <div className="my-1 border-t border-[#efe3d4]" />
 
@@ -1073,6 +1452,9 @@ export default function App() {
         onGoToZone={handleGoToZone}
         onFocusMyAvatar={handleFocusMyAvatar}
       />
+
+      {/* Real-time Supabase Loading / Success / Error Notification Toast */}
+      <SyncToastBanner toast={syncToast} onDismiss={dismissSyncToast} />
     </div>
   );
 }

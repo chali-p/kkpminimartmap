@@ -76,10 +76,12 @@ export interface ShopEngineOptions {
   getCurrentMemberFavs: () => string[] | null;
   onToggleMemberFav: (productId: string) => void;
   onProductsChanged?: () => void;
+  onLayoutMutated?: (items: ShopItem[]) => void;
+  onProductsMutated?: (products: ShopProduct[]) => void;
   onHoverShelf?: (info: HoveredShelfInfo | null) => void;
   onFocusChange?: (info: FocusedObjectInfo | null) => void;
   onOpenShelf?: (payload: OpenShelfPayload) => void;
-  onSettingsChanged?: (settings: ShopSettingsState) => void;
+  onSettingsChanged?: (settings: ShopSettingsState, isRemote?: boolean) => void;
   onRequestStaffPin?: () => void;
   onStockLockChanged?: (unlocked: boolean) => void;
   onEnterOwnerMode?: () => void;
@@ -93,6 +95,9 @@ export interface ShopEngineController {
   getProducts: () => ShopProduct[];
   setProducts: (nextProducts: ShopProduct[]) => void;
   getItems: () => ShopItem[];
+  applyRemoteLayoutItems: (remoteItems: ShopItem[]) => void;
+  applyRemoteProducts: (remoteProducts: ShopProduct[]) => void;
+  applyRemoteSettings: (remoteSettings: ShopSettingsState) => void;
   getSettings: () => ShopSettingsState;
   setStockCountingEnabled: (enabled: boolean) => void;
   goToZone: (zoneCode: string) => boolean;
@@ -182,6 +187,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       getProducts: () => [],
       setProducts: () => {},
       getItems: () => [],
+      applyRemoteLayoutItems: () => {},
+      applyRemoteProducts: () => {},
+      applyRemoteSettings: () => {},
       getSettings: () => ({ fest: 'normal', sound: false, stockCountingEnabled: false }),
       setStockCountingEnabled: () => {},
       goToZone: () => false,
@@ -6229,11 +6237,17 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     return normalizeProduct(p, matchedItem?.name);
   });
 
-  const save = () => {
+  const save = (scope: 'local' | 'layout' | 'products' | 'both' = 'local') => {
     putJson('kookkik', data);
     opts.onProductsChanged?.();
+    if (scope === 'layout' || scope === 'both') {
+      opts.onLayoutMutated?.(data.items.map((it) => ({ ...it })));
+    }
+    if (scope === 'products' || scope === 'both') {
+      opts.onProductsMutated?.(data.products.map((p) => ({ ...p })));
+    }
   };
-  save();
+  save('local');
 
   let steam: THREE.Object3D[] = [];
   let groups: THREE.Group[] = [];
@@ -6696,7 +6710,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     const q = <T extends HTMLElement>(s: string) => dlg.querySelector<T>(s);
     const re = () => {
-      save();
+      save('both');
       draw();
       editor(it);
     };
@@ -6722,7 +6736,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (nmInput) {
       nmInput.onchange = () => {
         it.name = nmInput.value;
-        save();
+        save('layout');
       };
     }
 
@@ -6738,7 +6752,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (rotBtn) {
       rotBtn.onclick = () => {
         it.rot += Math.PI / 2;
-        save();
+        save('layout');
         draw();
       };
     }
@@ -6754,7 +6768,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         data.items = data.items.filter((o) => o !== it);
         data.products = data.products.filter((p) => !P.includes(p));
         select(null);
-        save();
+        save('both');
         draw();
         dlg.close();
       };
@@ -6792,7 +6806,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           } else if (k === 'name' || k === 'size' || k === 'barcode' || k === 'image_url') {
             p[k] = el.value;
           }
-          save();
+          save('products');
         };
       });
       const rmBtn = f.querySelector<HTMLButtonElement>('[data-rm]');
@@ -7458,7 +7472,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         );
         data.items.push(it);
         sel = it;
-        save();
+        save('layout');
         draw();
         dlg.close();
       };
@@ -7728,7 +7742,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (drag) {
       drag = null;
       oc.enabled = !door;
-      save();
+      save('layout');
     } else if (
       e.type === 'pointerup' &&
       !edit &&
@@ -8359,10 +8373,39 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         const matchedItem = data.items.find((it) => it.code && it.code.toUpperCase() === p.zone.toUpperCase());
         return normalizeProduct(p, matchedItem?.name);
       });
-      save();
+      save('products');
     },
     getItems() {
       return data.items.map((it) => ({ ...it }));
+    },
+    applyRemoteLayoutItems(remoteItems: ShopItem[]) {
+      if (!Array.isArray(remoteItems) || remoteItems.length === 0) return;
+      if (drag) return; // Skip replacing while actively dragging a shelf
+      const prevSelId = sel?.id || null;
+      data.items = remoteItems.map((it) => ({ ...it }));
+      sel = prevSelId ? data.items.find((i) => i.id === prevSelId) || null : null;
+      putJson('kookkik', data);
+      draw();
+      opts.onProductsChanged?.();
+    },
+    applyRemoteProducts(remoteProducts: ShopProduct[]) {
+      if (!Array.isArray(remoteProducts)) return;
+      data.products = remoteProducts.map((p) => {
+        const matchedItem = data.items.find((it) => it.code && it.code.toUpperCase() === p.zone.toUpperCase());
+        return normalizeProduct(p, matchedItem?.name);
+      });
+      putJson('kookkik', data);
+      opts.onProductsChanged?.();
+    },
+    applyRemoteSettings(remoteSettings: ShopSettingsState) {
+      const festChanged = cfg.fest !== remoteSettings.fest;
+      cfg.fest = remoteSettings.fest || 'normal';
+      cfg.sound = Boolean(remoteSettings.sound);
+      cfg.stockCountingEnabled = Boolean(remoteSettings.stockCountingEnabled);
+      putJson('kookkik-set', cfg);
+      if (festChanged) fest(cfg.fest);
+      sound();
+      opts.onSettingsChanged?.({ ...cfg }, true);
     },
     getSettings() {
       return { ...cfg };
@@ -8370,7 +8413,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     setStockCountingEnabled(enabled: boolean) {
       cfg.stockCountingEnabled = Boolean(enabled);
       putJson('kookkik-set', cfg);
-      opts.onSettingsChanged?.({ ...cfg });
+      opts.onSettingsChanged?.({ ...cfg }, false);
     },
     goToZone(zoneCode: string) {
       const code = zoneCode.toUpperCase();

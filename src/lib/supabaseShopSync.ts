@@ -1,0 +1,485 @@
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
+import {
+  normalizeProduct,
+  type ShopSettingsState,
+} from '../shop3d/catalogStore';
+import { STOCK_RACKS } from '../shop3d/stockData';
+import { getSupabaseClient } from './supabaseClient';
+
+export type SyncToastKind = 'loading' | 'success' | 'error';
+
+export interface SyncToastPayload {
+  kind: SyncToastKind;
+  message: string;
+  detail?: string;
+}
+
+export interface DbLayoutItemRow {
+  id: string;
+  item_type: string;
+  code: string;
+  name: string;
+  room_zone: 'room1' | 'room2' | 'exterior';
+  shelf_tiers: number;
+  door_count: number;
+  qr_path: string;
+  x: number;
+  z: number;
+  rot: number;
+  sx: number;
+  sz: number;
+  color: string;
+}
+
+export interface DbProductRow {
+  id: string;
+  name: string;
+  size: string;
+  price: number;
+  zone: string;
+  category: string;
+  shelf_level: number | null;
+  fridge_tier: number | null;
+  barcode: string;
+  image_url: string;
+  hidden: boolean;
+  stock: number;
+}
+
+export interface DbCategoryRow {
+  zone_code: string;
+  categories: string[];
+}
+
+export interface DbSettingsRow {
+  id: string;
+  fest: string;
+  sound: boolean;
+  stock_counting_enabled: boolean;
+}
+
+const VALID_ITEM_TYPES = new Set<ShopItem['type']>([
+  'shelf',
+  'fridge',
+  'plant',
+  'counter',
+  'candy',
+  'liquor',
+  'chest',
+  'baskets',
+  'futureboard',
+  'creamrack',
+]);
+
+function inferRoomZone(item: ShopItem): 'room1' | 'room2' | 'exterior' {
+  if (item.z > 5.05) return 'exterior';
+  if (item.x > 5.8) return 'room2';
+  return 'room1';
+}
+
+function inferShelfTiers(item: ShopItem): number {
+  const code = (item.code || '').trim().toUpperCase();
+  if (code === 'K1') return 5;
+  if (item.type === 'shelf' || item.type === 'creamrack' || item.type === 'fridge') return 4;
+  return 0;
+}
+
+function inferDoorCount(item: ShopItem): number {
+  const code = (item.code || '').trim().toUpperCase();
+  if (code === 'K1' || item.type === 'fridge') return 3;
+  return 0;
+}
+
+function sanitizeFiniteNumber(value: unknown, fallback: number, min = -100, max = 100): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function mapShopItemToDbRow(item: ShopItem): DbLayoutItemRow {
+  const code = String(item.code ?? '').trim().toUpperCase();
+  return {
+    id: String(item.id || `item-${Math.random().toString(36).slice(2, 10)}`),
+    item_type: VALID_ITEM_TYPES.has(item.type) ? item.type : 'shelf',
+    code,
+    name: String(item.name ?? '').trim(),
+    room_zone: inferRoomZone(item),
+    shelf_tiers: inferShelfTiers(item),
+    door_count: inferDoorCount(item),
+    qr_path: code ? `/?shelf=${encodeURIComponent(code)}` : '',
+    x: sanitizeFiniteNumber(item.x, 0, -50, 50),
+    z: sanitizeFiniteNumber(item.z, 0, -50, 50),
+    rot: sanitizeFiniteNumber(item.rot, 0, -Math.PI * 4, Math.PI * 4),
+    sx: sanitizeFiniteNumber(item.sx, 1, 0.2, 8),
+    sz: sanitizeFiniteNumber(item.sz, 1, 0.2, 8),
+    color: String(item.color || '#D8B899').slice(0, 24),
+  };
+}
+
+export function mapDbRowToShopItem(row: DbLayoutItemRow): ShopItem {
+  const safeType = VALID_ITEM_TYPES.has(row.item_type as ShopItem['type'])
+    ? (row.item_type as ShopItem['type'])
+    : 'shelf';
+  return {
+    id: String(row.id),
+    type: safeType,
+    code: String(row.code ?? '').trim().toUpperCase(),
+    name: String(row.name ?? '').trim(),
+    x: sanitizeFiniteNumber(row.x, 0, -50, 50),
+    z: sanitizeFiniteNumber(row.z, 0, -50, 50),
+    rot: sanitizeFiniteNumber(row.rot, 0, -Math.PI * 4, Math.PI * 4),
+    sx: sanitizeFiniteNumber(row.sx, 1, 0.2, 8),
+    sz: sanitizeFiniteNumber(row.sz, 1, 0.2, 8),
+    color: String(row.color || '#D8B899'),
+  };
+}
+
+export function mapShopProductToDbRow(product: ShopProduct): DbProductRow {
+  const norm = normalizeProduct(product);
+  const zone = norm.zone.toUpperCase();
+  return {
+    id: String(norm.id),
+    name: norm.name || 'สินค้าไม่มีชื่อ',
+    size: norm.size,
+    price: Math.max(0, Number(norm.price) || 0),
+    zone,
+    category: norm.category || 'สินค้าทั่วไป',
+    shelf_level: norm.shelf_level,
+    fridge_tier: zone === 'K1' ? norm.fridge_tier ?? 1 : null,
+    barcode: norm.barcode,
+    image_url: norm.image_url,
+    hidden: Boolean(norm.hidden),
+    stock: Math.max(0, Math.round(Number(norm.stock) || 0)),
+  };
+}
+
+export function mapDbRowToShopProduct(row: DbProductRow): ShopProduct {
+  return normalizeProduct({
+    id: String(row.id),
+    name: String(row.name ?? ''),
+    size: String(row.size ?? ''),
+    price: Number(row.price) || 0,
+    zone: String(row.zone ?? ''),
+    category: String(row.category ?? ''),
+    shelf_level: row.shelf_level === null || row.shelf_level === undefined ? null : Number(row.shelf_level),
+    fridge_tier: row.fridge_tier === null || row.fridge_tier === undefined ? null : Number(row.fridge_tier),
+    barcode: String(row.barcode ?? ''),
+    image_url: String(row.image_url ?? ''),
+    hidden: Boolean(row.hidden),
+    stock: Number(row.stock) || 0,
+  });
+}
+
+export function formatSupabaseError(err: unknown): string {
+  if (!err) return 'เกิดข้อผิดพลาดไม่ทราบสาเหตุ';
+  const obj = err as { code?: string; message?: string; details?: string };
+  const code = String(obj.code || '');
+  const msg = String(obj.message || '');
+
+  if (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    /relation .* does not exist|Could not find the table/i.test(msg)
+  ) {
+    return 'ยังไม่ได้สร้างตารางใน Supabase (กรุณานำคำสั่ง SQL ไปกด Run ใน SQL Editor ก่อนค่ะ)';
+  }
+  if (code === '42501' || /row-level security|permission denied/i.test(msg)) {
+    return 'ยังไม่ได้เปิดสิทธิ์การอ่าน/เขียน (RLS Policy) ใน Supabase';
+  }
+  if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
+    return 'ไม่สามารถเชื่อมต่ออินเทอร์เน็ตหรือเซิร์ฟเวอร์ Supabase ได้';
+  }
+  return msg || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
+}
+
+export interface SupabaseInitialSnapshot {
+  items: ShopItem[];
+  products: ShopProduct[];
+  categoriesMap: Record<string, string[]>;
+  settings: ShopSettingsState | null;
+  seededFresh: boolean;
+}
+
+export async function fetchAndBootstrapSupabase(fallback: {
+  items: ShopItem[];
+  products: ShopProduct[];
+  categoriesMap: Record<string, string[]>;
+  settings: ShopSettingsState;
+}): Promise<SupabaseInitialSnapshot> {
+  const sb = getSupabaseClient();
+
+  const [layoutRes, prodRes, catRes, setRes] = await Promise.all([
+    sb.from('shop_layout_items').select('*'),
+    sb.from('shop_products').select('*'),
+    sb.from('shelf_categories').select('*'),
+    sb.from('shop_settings').select('*').eq('id', 'default').maybeSingle(),
+  ]);
+
+  if (layoutRes.error) throw layoutRes.error;
+  if (prodRes.error) throw prodRes.error;
+  if (catRes.error) throw catRes.error;
+  if (setRes.error) throw setRes.error;
+
+  const dbLayoutRows = (layoutRes.data || []) as DbLayoutItemRow[];
+  const dbProductRows = (prodRes.data || []) as DbProductRow[];
+  const dbCatRows = (catRes.data || []) as DbCategoryRow[];
+  const dbSettingsRow = setRes.data as DbSettingsRow | null;
+
+  let seededFresh = false;
+  let finalItems: ShopItem[];
+  let finalProducts: ShopProduct[];
+  let finalCategories: Record<string, string[]> = {};
+  let finalSettings: ShopSettingsState | null = null;
+
+  // If this is a brand-new Supabase project with empty layout/products, seed initial 3D shop & catalog automatically
+  if (dbLayoutRows.length === 0 && fallback.items.length > 0) {
+    const layoutPayload = fallback.items.map(mapShopItemToDbRow);
+    const { error } = await sb
+      .from('shop_layout_items')
+      .upsert(layoutPayload, { onConflict: 'id' });
+    if (error) throw error;
+    finalItems = fallback.items;
+    seededFresh = true;
+  } else {
+    finalItems = dbLayoutRows.map(mapDbRowToShopItem);
+  }
+
+  if (dbProductRows.length === 0 && fallback.products.length > 0) {
+    const productPayload = fallback.products.map(mapShopProductToDbRow);
+    // Upsert in chunks of 100 to stay fast and reliable
+    for (let i = 0; i < productPayload.length; i += 100) {
+      const chunk = productPayload.slice(i, i + 100);
+      const { error } = await sb
+        .from('shop_products')
+        .upsert(chunk, { onConflict: 'id' });
+      if (error) throw error;
+    }
+    finalProducts = fallback.products;
+    seededFresh = true;
+  } else {
+    finalProducts = dbProductRows.map(mapDbRowToShopProduct);
+  }
+
+  if (dbCatRows.length === 0 && Object.keys(fallback.categoriesMap).length > 0) {
+    const catPayload = Object.entries(fallback.categoriesMap).map(([zone_code, categories]) => ({
+      zone_code: zone_code.toUpperCase(),
+      categories,
+    }));
+    const { error } = await sb
+      .from('shelf_categories')
+      .upsert(catPayload, { onConflict: 'zone_code' });
+    if (error) throw error;
+    finalCategories = fallback.categoriesMap;
+  } else {
+    for (const row of dbCatRows) {
+      finalCategories[String(row.zone_code).toUpperCase()] = Array.isArray(row.categories)
+        ? row.categories.map(String)
+        : [];
+    }
+  }
+
+  if (!dbSettingsRow) {
+    const { error } = await sb.from('shop_settings').upsert(
+      {
+        id: 'default',
+        fest: fallback.settings.fest,
+        sound: fallback.settings.sound,
+        stock_counting_enabled: fallback.settings.stockCountingEnabled,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) throw error;
+    finalSettings = fallback.settings;
+  } else {
+    finalSettings = {
+      fest: String(dbSettingsRow.fest || 'normal'),
+      sound: Boolean(dbSettingsRow.sound),
+      stockCountingEnabled: Boolean(dbSettingsRow.stock_counting_enabled),
+    };
+  }
+
+  // Seed default backroom stock racks if empty (best-effort)
+  const rackCheck = await sb.from('stock_rack_counts').select('rack_code').limit(1);
+  if (!rackCheck.error && (rackCheck.data || []).length === 0) {
+    await sb.from('stock_rack_counts').upsert(
+      STOCK_RACKS.map((r) => ({
+        rack_code: r.code,
+        name: r.name,
+        target_zones: r.targetZones,
+        cartons: r.defaultCartons,
+        unit_label: r.unitLabel,
+      })),
+      { onConflict: 'rack_code' }
+    );
+  }
+
+  return {
+    items: finalItems,
+    products: finalProducts,
+    categoriesMap: finalCategories,
+    settings: finalSettings,
+    seededFresh,
+  };
+}
+
+export async function syncLayoutItemsToSupabase(
+  nextItems: ShopItem[],
+  knownDbIds: Set<string>
+): Promise<Set<string>> {
+  const sb = getSupabaseClient();
+  const payload = nextItems.map(mapShopItemToDbRow);
+  const nextIds = new Set(payload.map((r) => r.id));
+
+  if (payload.length > 0) {
+    const { error } = await sb
+      .from('shop_layout_items')
+      .upsert(payload, { onConflict: 'id' });
+    if (error) throw error;
+  }
+
+  const deletedIds = Array.from(knownDbIds).filter((id) => !nextIds.has(id));
+  if (deletedIds.length > 0) {
+    const { error } = await sb.from('shop_layout_items').delete().in('id', deletedIds);
+    if (error) throw error;
+  }
+
+  return nextIds;
+}
+
+export async function syncProductsToSupabase(
+  nextProducts: ShopProduct[],
+  knownDbIds: Set<string>
+): Promise<Set<string>> {
+  const sb = getSupabaseClient();
+  const payload = nextProducts.map(mapShopProductToDbRow);
+  const nextIds = new Set(payload.map((r) => r.id));
+
+  for (let i = 0; i < payload.length; i += 100) {
+    const chunk = payload.slice(i, i + 100);
+    const { error } = await sb.from('shop_products').upsert(chunk, { onConflict: 'id' });
+    if (error) throw error;
+  }
+
+  const deletedIds = Array.from(knownDbIds).filter((id) => !nextIds.has(id));
+  for (let i = 0; i < deletedIds.length; i += 100) {
+    const chunk = deletedIds.slice(i, i + 100);
+    const { error } = await sb.from('shop_products').delete().in('id', chunk);
+    if (error) throw error;
+  }
+
+  return nextIds;
+}
+
+export async function syncCategoriesToSupabase(
+  categoriesMap: Record<string, string[]>
+): Promise<void> {
+  const sb = getSupabaseClient();
+  const payload = Object.entries(categoriesMap).map(([zone_code, categories]) => ({
+    zone_code: zone_code.toUpperCase(),
+    categories,
+  }));
+  if (payload.length === 0) return;
+  const { error } = await sb
+    .from('shelf_categories')
+    .upsert(payload, { onConflict: 'zone_code' });
+  if (error) throw error;
+}
+
+export async function syncSettingsToSupabase(settings: ShopSettingsState): Promise<void> {
+  const sb = getSupabaseClient();
+  const { error } = await sb.from('shop_settings').upsert(
+    {
+      id: 'default',
+      fest: settings.fest,
+      sound: settings.sound,
+      stock_counting_enabled: settings.stockCountingEnabled,
+    },
+    { onConflict: 'id' }
+  );
+  if (error) throw error;
+}
+
+export async function fetchLayoutItemsFromSupabase(): Promise<ShopItem[]> {
+  const sb = getSupabaseClient();
+  const { data, error } = await sb.from('shop_layout_items').select('*');
+  if (error) throw error;
+  return ((data || []) as DbLayoutItemRow[]).map(mapDbRowToShopItem);
+}
+
+export async function fetchProductsFromSupabase(): Promise<ShopProduct[]> {
+  const sb = getSupabaseClient();
+  const { data, error } = await sb.from('shop_products').select('*');
+  if (error) throw error;
+  return ((data || []) as DbProductRow[]).map(mapDbRowToShopProduct);
+}
+
+export async function fetchCategoriesFromSupabase(): Promise<Record<string, string[]>> {
+  const sb = getSupabaseClient();
+  const { data, error } = await sb.from('shelf_categories').select('*');
+  if (error) throw error;
+  const map: Record<string, string[]> = {};
+  for (const row of (data || []) as DbCategoryRow[]) {
+    map[String(row.zone_code).toUpperCase()] = Array.isArray(row.categories)
+      ? row.categories.map(String)
+      : [];
+  }
+  return map;
+}
+
+export async function fetchSettingsFromSupabase(): Promise<ShopSettingsState | null> {
+  const sb = getSupabaseClient();
+  const { data, error } = await sb
+    .from('shop_settings')
+    .select('*')
+    .eq('id', 'default')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  const row = data as DbSettingsRow;
+  return {
+    fest: String(row.fest || 'normal'),
+    sound: Boolean(row.sound),
+    stockCountingEnabled: Boolean(row.stock_counting_enabled),
+  };
+}
+
+export function subscribeShopRealtime(handlers: {
+  onLayoutChanged: () => void;
+  onProductsChanged: () => void;
+  onCategoriesChanged: () => void;
+  onSettingsChanged: () => void;
+}): RealtimeChannel {
+  const sb = getSupabaseClient();
+  const channel = sb
+    .channel('kkpminimart-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'shop_layout_items' },
+      () => handlers.onLayoutChanged()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'shop_products' },
+      () => handlers.onProductsChanged()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'shelf_categories' },
+      () => handlers.onCategoriesChanged()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'shop_settings' },
+      () => handlers.onSettingsChanged()
+    )
+    .subscribe();
+
+  return channel;
+}
+
+export function unsubscribeShopRealtime(channel: RealtimeChannel | null): void {
+  if (!channel) return;
+  const sb = getSupabaseClient();
+  void sb.removeChannel(channel);
+}
