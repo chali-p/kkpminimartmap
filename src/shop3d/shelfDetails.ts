@@ -358,6 +358,21 @@ export function getShelfDetails(it: ShopItem): ShelfCatalogEntry {
     };
   }
 
+  // CR1 / creamrack (เชลล์ตะแกรงขายครีมซองติดกระจกด้านใน)
+  if (it.type === 'creamrack' || code === 'CR1') {
+    return {
+      title: it.name || 'เชลล์ตะแกรงครีมซอง',
+      categoryLabel: 'โซนครีมซอง & สกินแคร์ติดกระจก',
+      rows: [
+        { level: 1, label: 'เซรั่มวิตซี มะเขือเทศ ว่านหางจระเข้ คอลลาเจน ไฮยา' },
+        { level: 2, label: 'ครีมกันแดดซอง บีบี ซีซี และครีมโทนอัพ' },
+        { level: 3, label: 'เจลแต้มสิว เซรั่มลดรอย และสูตรเคลียร์สิว' },
+        { level: 4, label: 'มาส์กหน้า สครับ และเจลบำรุงผิวแบบซอง' },
+      ],
+      summary: 'เชลล์ตะแกรงแขวนครีมซองหลากสูตร พร้อมตะกร้าแผ่นมาส์กหน้าด้านล่าง',
+    };
+  }
+
   // Room 2: M/N/P/Q
   if (/^[MNPQ]\d+$/.test(code)) {
     return {

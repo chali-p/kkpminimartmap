@@ -7,11 +7,10 @@ import {
 } from './chibiModel';
 import { HoveredShelfInfo, getShelfDetails } from './shelfDetails';
 import {
-  STOCK_RACKS,
-  StockRackSpec,
-  loadStockCounts,
-  saveStockCounts,
-} from './stockData';
+  ShopSettingsState,
+  ensureStarterProducts,
+  normalizeProduct,
+} from './catalogStore';
 
 export type { HoveredShelfInfo };
 
@@ -21,9 +20,12 @@ export interface ShopProduct {
   size: string;
   price: number;
   zone: string;
-  shelf_level: number;
+  category?: string;
+  shelf_level: number | null;
   barcode: string;
   image_url: string;
+  hidden?: boolean;
+  stock?: number;
 }
 
 export interface ShopItem {
@@ -37,6 +39,21 @@ export interface ShopItem {
   code: string;
   name: string;
   color: string;
+}
+
+export interface FocusedObjectInfo {
+  id: string;
+  code: string;
+  title: string;
+  categoryLabel: string;
+  canOpenModal: boolean;
+}
+
+export interface OpenShelfPayload {
+  item: ShopItem;
+  initialCategory?: string;
+  highlightProductId?: string;
+  isStockRoomMode: boolean;
 }
 
 export interface ShopEngineOptions {
@@ -53,23 +70,40 @@ export interface ShopEngineOptions {
   addBtn: HTMLButtonElement;
   settingsBtn: HTMLButtonElement;
   isExternalModalOpen: () => boolean;
+  isStockRoomMode?: () => boolean;
   getCurrentMemberFavs: () => string[] | null;
   onToggleMemberFav: (productId: string) => void;
   onProductsChanged?: () => void;
   onHoverShelf?: (info: HoveredShelfInfo | null) => void;
+  onFocusChange?: (info: FocusedObjectInfo | null) => void;
+  onOpenShelf?: (payload: OpenShelfPayload) => void;
+  onSettingsChanged?: (settings: ShopSettingsState) => void;
   onRequestStaffPin?: () => void;
   onStockLockChanged?: (unlocked: boolean) => void;
+  onEnterOwnerMode?: () => void;
+  onExitOwnerMode?: () => void;
 }
 
 export interface ShopEngineController {
   destroy: () => void;
   getProducts: () => ShopProduct[];
+  setProducts: (nextProducts: ShopProduct[]) => void;
+  getItems: () => ShopItem[];
+  getSettings: () => ShopSettingsState;
+  setStockCountingEnabled: (enabled: boolean) => void;
   goToZone: (zoneCode: string) => boolean;
+  navigateCharacterToShelf: (
+    zoneCode: string,
+    options?: { category?: string; productId?: string; openPanel?: boolean }
+  ) => boolean;
   syncMemberAvatar: (member: { name: string; appearance: ChibiAppearance } | null) => void;
   focusMemberAvatar: () => void;
   unlockStockRoom: () => void;
   lockStockRoom: () => void;
-  focusStockRoom: () => void;
+  exitEditMode: () => void;
+  enterStockRoomShopView: () => void;
+  openFocusedModal: () => void;
+  exitFocusView: () => void;
   closeNativeDialog: () => void;
   isWebGLAvailable: () => boolean;
 }
@@ -84,6 +118,7 @@ const NAMES = {
   chest: 'ตู้แช่ของสด',
   baskets: 'ตะกร้า',
   futureboard: 'ชั้นวางฟิวเจอร์บอร์ด',
+  creamrack: 'เชลล์ตะแกรงครีมซอง',
 } as const;
 
 const FEST: Record<string, string> = {
@@ -137,12 +172,20 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     return {
       destroy: () => {},
       getProducts: () => [],
+      setProducts: () => {},
+      getItems: () => [],
+      getSettings: () => ({ fest: 'normal', sound: false, stockCountingEnabled: false }),
+      setStockCountingEnabled: () => {},
       goToZone: () => false,
+      navigateCharacterToShelf: () => false,
       syncMemberAvatar: () => {},
       focusMemberAvatar: () => {},
       unlockStockRoom: () => {},
       lockStockRoom: () => {},
-      focusStockRoom: () => {},
+      exitEditMode: () => {},
+      enterStockRoomShopView: () => {},
+      openFocusedModal: () => {},
+      exitFocusView: () => {},
       closeNativeDialog: () => {},
       isWebGLAvailable: () => false,
     };
@@ -168,8 +211,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   oc.enableDamping = true;
   oc.dampingFactor = 0.08;
   oc.rotateSpeed = 0.6;
-  oc.maxPolarAngle = 1.45;
-  oc.minDistance = 3;
+  oc.maxPolarAngle = 1.52;
+  oc.minDistance = 1.05;
   oc.maxDistance = 80;
 
   const hemi = new T.HemisphereLight(0xffffff, 0xc9b8a0, 0.75);
@@ -300,10 +343,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   wall(10.15, 5, 1.7, 0);
   wall(-11, -1, 12, Math.PI / 2);
 
-  // ผนังหลัง (z = -7) แบ่งช่องประตูหลังร้านที่ x = -4.7 กว้าง 2.0 (x = -5.7 ถึง -3.7)
-  box(S, 5.3, 2.8, 0.2, CREAM, -8.35, 1.4, -7);
-  box(S, 14.7, 2.8, 0.2, CREAM, 3.65, 1.4, -7);
-  box(S, 2.0, 0.3, 0.2, CREAM, -4.7, 2.65, -7);
+  // ผนังหลัง (z = -7) ปิดทึบเรียบร้อย (ไม่มีห้องสต็อคต่อเติมด้านหลัง)
+  box(S, 22, 2.8, 0.2, CREAM, 0, 1.4, -7);
   box(S, 22.1, 0.18, 0.3, MI, 0, 2.88, -7);
 
   for (const [w, d, x, z] of [
@@ -367,31 +408,27 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   if (document.fonts) document.fonts.load('700 90px Mali', 'ทุก').then(sign20, sign20);
   mesh(S, new T.PlaneGeometry(2.8, 0.52), mat(0xffffff, { map: t20 }), 8.2, 2.9, 5.25);
 
-  /* ประตูหลังร้าน & ห้องสต็อคสินค้า (เฉพาะพนักงาน — รหัส 6 หลัก) */
+  /* ประตูหลังร้านสำหรับกดเข้าสู่มุมมองเจ้าของร้าน (รหัส 6 หลัก) */
   let stockUnlocked = false;
-  const stockCounts = loadStockCounts();
   const backDoorInteract = new T.Group();
   S.add(backDoorInteract);
 
-  // วงกบประตูหลังร้าน (x = -4.7, z = -7)
-  box(backDoorInteract, 0.14, 2.55, 0.26, MI, -5.7, 1.275, -7);
-  box(backDoorInteract, 0.14, 2.55, 0.26, MI, -3.7, 1.275, -7);
-  box(backDoorInteract, 2.14, 0.14, 0.26, MI, -4.7, 2.52, -7);
+  // วงกบประตูหลังร้าน (x = -4.7, z = -6.92)
+  box(backDoorInteract, 0.14, 2.55, 0.22, MI, -5.7, 1.275, -6.92);
+  box(backDoorInteract, 0.14, 2.55, 0.22, MI, -3.7, 1.275, -6.92);
+  box(backDoorInteract, 2.14, 0.14, 0.22, MI, -4.7, 2.52, -6.92);
 
-  // บานประตูหลังร้านแบบหมุนเปิดเข้าไปในห้องสต็อคได้เมื่อปลดล็อก
+  // บานประตูหลังร้านแบบปิดแนบผนัง
   const backDoorPivot = new T.Group();
-  backDoorPivot.position.set(-5.65, 0, -6.96);
+  backDoorPivot.position.set(-5.65, 0, -6.9);
   backDoorInteract.add(backDoorPivot);
-  box(backDoorPivot, 1.9, 2.44, 0.1, OAK, 0.95, 1.22, 0);
+  box(backDoorPivot, 1.9, 2.44, 0.08, OAK, 0.95, 1.22, 0);
   for (const py of [0.62, 1.72]) {
-    box(backDoorPivot, 1.42, 0.78, 0.03, 0xc9a37e, 0.95, py, 0.055);
-    box(backDoorPivot, 1.42, 0.78, 0.03, 0xc9a37e, 0.95, py, -0.055);
+    box(backDoorPivot, 1.42, 0.78, 0.03, 0xc9a37e, 0.95, py, 0.048);
   }
-  // มือจับทองเหลืองทั้งสองด้าน
-  box(backDoorPivot, 0.09, 0.42, 0.08, 0xd9b24c, 1.66, 1.18, 0.08);
-  ball(backDoorPivot, 0.075, 0xd9b24c, 1.66, 1.4, 0.1);
-  box(backDoorPivot, 0.09, 0.42, 0.08, 0xd9b24c, 1.66, 1.18, -0.08);
-  ball(backDoorPivot, 0.075, 0xd9b24c, 1.66, 1.4, -0.1);
+  // มือจับทองเหลืองด้านในร้าน
+  box(backDoorPivot, 0.09, 0.42, 0.08, 0xd9b24c, 1.66, 1.18, 0.07);
+  ball(backDoorPivot, 0.075, 0xd9b24c, 1.66, 1.4, 0.09);
 
   // แป้นกดรหัส 6 หลักติดผนังข้างประตูหลังร้าน
   box(backDoorInteract, 0.28, 0.4, 0.07, 0x353c45, -3.42, 1.38, -6.86);
@@ -413,180 +450,54 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     }
   }
 
-  /* โครงสร้างห้องสต็อคด้านหลังร้าน (x: -11 ถึง +3, z: -7 ถึง -14.6) */
-  box(S, 15.2, 0.3, 8.2, 0xe6e0d5, -4, -0.3, -11.1);
-  // พื้นคอนกรีตคลังสต็อค + เส้นทางเดินปลอดภัยจากประตูหลัง
-  box(S, 13.8, 0.1, 7.4, 0xd8d4cc, -4, -0.04, -10.8);
-  box(S, 1.75, 0.015, 5.8, 0xe7e1d5, -4.7, 0.012, -10.1);
-  for (const sx of [-5.62, -3.78]) {
-    box(S, 0.07, 0.016, 5.8, 0xf2b705, sx, 0.014, -10.1);
+  // ป้ายไฟ 3D คำว่า "EXIT" เหนือประตู (แสดงเฉพาะตอนเจ้าของร้านเข้าสู่โหมดหลังร้านแล้วเท่านั้น)
+  const ownerExitSignGroup = new T.Group();
+  ownerExitSignGroup.position.set(-4.7, 2.86, -6.82);
+  ownerExitSignGroup.visible = false;
+  S.add(ownerExitSignGroup);
+
+  const exitSignFrameGeo = new T.BoxGeometry(1.22, 0.44, 0.12);
+  const exitSignFrameMat = new T.MeshStandardMaterial({
+    color: 0x166534,
+    roughness: 0.4,
+    metalness: 0.15,
+  });
+  const exitSignFrame = new T.Mesh(exitSignFrameGeo, exitSignFrameMat);
+  ownerExitSignGroup.add(exitSignFrame);
+
+  const exitCv = document.createElement('canvas');
+  exitCv.width = 512;
+  exitCv.height = 180;
+  const exitTx = new T.CanvasTexture(exitCv);
+  function drawExitSign() {
+    const c = exitCv.getContext('2d');
+    if (!c) return;
+    c.fillStyle = '#1fa865';
+    c.fillRect(0, 0, 512, 180);
+    c.strokeStyle = '#ffffff';
+    c.lineWidth = 10;
+    c.strokeRect(12, 12, 488, 156);
+    c.font = '800 104px Mali, sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#ffffff';
+    c.fillText('EXIT', 256, 95);
+    exitTx.needsUpdate = true;
   }
-  // ผนังห้องสต็อค 3 ด้าน (ซ้าย, ขวา, หลังสุด)
-  for (const [w, d, x, z] of [
-    [0.2, 7.6, -11, -10.8],
-    [0.2, 7.6, 3, -10.8],
-    [14.2, 0.2, -4, -14.6],
-  ]) {
-    box(S, w, 2.8, d, CREAM, x, 1.4, z);
-    box(S, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
-  }
+  drawExitSign();
+  if (document.fonts) document.fonts.load('800 104px Mali', 'EXIT').then(drawExitSign, drawExitSign);
 
-  // ไฟส่องสว่างในห้องสต็อค
-  const stockLamp = new T.PointLight(0xfff4df, 0.55, 16);
-  stockLamp.position.set(-4, 2.55, -10.8);
-  S.add(stockLamp);
-
-  // หลังคาปิดห้องสต็อคเรียบๆ (ไม่แสดงข้อความอธิบายให้ลูกค้า — เปิดออกเมื่อพนักงานกรอกรหัสผ่าน)
-  const stockLockCover = new T.Group();
-  S.add(stockLockCover);
-  box(stockLockCover, 14.1, 0.16, 7.6, 0xe6dfd3, -4, 2.98, -10.8);
-  box(stockLockCover, 14.2, 0.08, 7.7, MI, -4, 2.91, -10.8);
-
-  /* ภายในห้องสต็อค: ชั้นเหล็กสต็อคสินค้า 8 โซน (ST1-ST8) + พาเลท + รถเข็น + โต๊ะเช็คสต็อค */
-  const stockRackGroups: THREE.Group[] = [];
-  const stockRackPlacements: Array<{ code: string; x: number; z: number; rot: number; style: 'drink' | 'carton' | 'bulk' | 'box' }> = [
-    { code: 'ST1', x: -10.22, z: -8.35, rot: Math.PI / 2, style: 'drink' },
-    { code: 'ST2', x: -10.22, z: -10.75, rot: Math.PI / 2, style: 'carton' },
-    { code: 'ST3', x: -10.22, z: -13.15, rot: Math.PI / 2, style: 'box' },
-    { code: 'ST4', x: -7.5, z: -13.85, rot: 0, style: 'bulk' },
-    { code: 'ST5', x: -4.7, z: -13.85, rot: 0, style: 'carton' },
-    { code: 'ST6', x: -1.9, z: -13.85, rot: 0, style: 'box' },
-    { code: 'ST7', x: 2.22, z: -8.85, rot: -Math.PI / 2, style: 'drink' },
-    { code: 'ST8', x: 2.22, z: -11.45, rot: -Math.PI / 2, style: 'box' },
-  ];
-
-  const steelMat = mat(0x4b5563, { roughness: 0.45, metalness: 0.4 });
-  const beamMat = mat(OR, { roughness: 0.5 });
-  const tapeMat = mat(0xead9b5, { roughness: 0.65 });
-
-  for (const rp of stockRackPlacements) {
-    const spec = STOCK_RACKS.find((r) => r.code === rp.code);
-    if (!spec) continue;
-    const rg = new T.Group();
-    rg.position.set(rp.x, 0, rp.z);
-    rg.rotation.y = rp.rot;
-    rg.userData.stockRack = spec;
-
-    // เสาเหล็ก 4 ต้น + คานส้ม + แผ่นชั้น 4 ระดับ (สูง 2.15)
-    for (const sx of [-0.98, 0.98]) {
-      for (const sz of [-0.32, 0.32]) {
-        box(rg, 0.07, 2.15, 0.07, steelMat, sx, 1.075, sz);
-      }
-    }
-    const cartonColors = [0xc99c6b, 0xba8b59, 0xd4a978, 0xb58250];
-    const packColors = [0xe64a52, 0x3f88d6, 0x39a86b, 0xf29f38, 0x8b62cc];
-    const bulkColors = [0xf7f5f0, 0xdbeeff, 0xffe4ec, 0xe0f5ea];
-
-    for (let lv = 0; lv < 4; lv++) {
-      const py = 0.16 + lv * 0.52;
-      box(rg, 2.0, 0.05, 0.66, 0x6b7280, 0, py, 0);
-      box(rg, 2.04, 0.06, 0.04, beamMat, 0, py, 0.34);
-
-      if (rp.style === 'bulk') {
-        // แพ็คใหญ่ (ทิชชู่ / แพมเพิส)
-        for (let i = 0; i < 4; i++) {
-          const bx = -0.69 + i * 0.46;
-          const col = bulkColors[(i + lv) % bulkColors.length];
-          box(rg, 0.4, 0.36, 0.5, col, bx, py + 0.21, 0);
-          box(rg, 0.41, 0.08, 0.51, packColors[(i + lv) % packColors.length], bx, py + 0.22, 0);
-        }
-      } else if (rp.style === 'drink') {
-        // แพ็คเครื่องดื่ม/นมยกลัง
-        for (let i = 0; i < 4; i++) {
-          const bx = -0.69 + i * 0.46;
-          const col = lv % 2 === 0 ? cartonColors[(i + lv) % 4] : packColors[(i + lv) % 5];
-          box(rg, 0.4, 0.32, 0.48, col, bx, py + 0.19, 0);
-          box(rg, 0.41, 0.04, 0.08, tapeMat, bx, py + 0.35, 0);
-          box(rg, 0.16, 0.09, 0.02, 0xfaf6f0, bx, py + 0.2, 0.245);
-        }
-      } else {
-        // ลังกระดาษลูกฟูกสต็อคสินค้าพร้อมเทปปิดกล่องและป้ายบาร์โค้ด
-        for (let i = 0; i < 4; i++) {
-          const bx = -0.69 + i * 0.46;
-          const bh = 0.3 + ((i + lv) % 2) * 0.06;
-          const col = cartonColors[(i + lv) % cartonColors.length];
-          box(rg, 0.41, bh, 0.5, col, bx, py + 0.03 + bh / 2, 0);
-          box(rg, 0.42, 0.035, 0.09, tapeMat, bx, py + 0.03 + bh, 0);
-          box(rg, 0.14, 0.09, 0.018, 0xffffff, bx + 0.09, py + 0.03 + bh * 0.55, 0.252);
-          box(rg, 0.09, 0.045, 0.018, packColors[(i + lv) % 5], bx - 0.1, py + 0.03 + bh * 0.55, 0.252);
-        }
-      }
-    }
-
-    // ป้ายรหัสชั้นสต็อคด้านบน (ST1-ST8)
-    box(rg, 0.56, 0.2, 0.04, MI, 0, 2.26, 0.33);
-    S.add(rg);
-    stockRackGroups.push(rg);
-  }
-
-  // พาเลทไม้วางลังสินค้า & แพ็คน้ำดื่มกลางห้องสต็อค (2 จุด)
-  for (const [px, pz, isWater] of [
-    [-7.35, -10.2, true],
-    [-1.1, -10.5, false],
-  ] as Array<[number, number, boolean]>) {
-    box(S, 1.3, 0.12, 1.1, 0xc79b68, px, 0.06, pz);
-    for (const sx of [-0.55, 0, 0.55]) box(S, 0.1, 0.08, 1.1, 0x9c7244, px + sx, 0.04, pz);
-    if (isWater) {
-      // แพ็คน้ำดื่มพลาสติกใสเรียงซ้อน 2 ชั้น
-      for (let layer = 0; layer < 2; layer++) {
-        for (let ix = 0; ix < 2; ix++) {
-          for (let iz = 0; iz < 2; iz++) {
-            const wx = px - 0.28 + ix * 0.56;
-            const wz = pz - 0.24 + iz * 0.48;
-            const wy = 0.29 + layer * 0.34;
-            box(S, 0.48, 0.32, 0.4, 0xcceeff, wx, wy, wz);
-            box(S, 0.49, 0.08, 0.41, 0x2f88d6, wx, wy, wz);
-          }
-        }
-      }
-    } else {
-      // ลังสต็อคซ้อนกัน 2 ชั้นบนพาเลท
-      for (let layer = 0; layer < 2; layer++) {
-        for (let ix = 0; ix < 2; ix++) {
-          for (let iz = 0; iz < 2; iz++) {
-            if (layer === 1 && ix === 1 && iz === 0) continue;
-            const bx = px - 0.28 + ix * 0.56;
-            const bz = pz - 0.24 + iz * 0.48;
-            const by = 0.32 + layer * 0.38;
-            box(S, 0.5, 0.36, 0.44, (ix + iz + layer) % 2 ? 0xc99c6b : 0xb88856, bx, by, bz);
-            box(S, 0.51, 0.03, 0.09, tapeMat, bx, by + 0.18, bz);
-          }
-        }
-      }
-    }
-  }
-
-  // รถเข็นสต็อคสินค้าพร้อมลังเตรียมเติมหน้าร้าน
-  const trolley = new T.Group();
-  trolley.position.set(-3.1, 0, -8.55);
-  trolley.rotation.y = 0.35;
-  S.add(trolley);
-  box(trolley, 0.55, 0.05, 0.72, OR, 0, 0.14, 0);
-  for (const wx of [-0.22, 0.22]) {
-    for (const wz of [-0.28, 0.28]) {
-      cyl(trolley, 0.065, 0.04, 0x2d3238, wx, 0.065, wz).rotation.z = Math.PI / 2;
-    }
-  }
-  for (const hx of [-0.24, 0.24]) box(trolley, 0.04, 0.92, 0.04, 0x4b5563, hx, 0.6, -0.34);
-  box(trolley, 0.52, 0.05, 0.05, OR, 0, 1.04, -0.34);
-  box(trolley, 0.44, 0.32, 0.48, 0xd1a272, 0, 0.33, 0.04);
-  box(trolley, 0.42, 0.28, 0.44, 0xba8b59, 0, 0.63, 0.04);
-
-  // โต๊ะเช็คสต็อคพนักงาน (คอมพิวเตอร์เช็คสต็อค + คลิปบอร์ด + เก้าอี้)
-  box(S, 1.35, 0.07, 0.68, OAK, 0.75, 0.78, -7.85);
-  for (const lx of [0.15, 1.35]) {
-    for (const lz of [-8.12, -7.58]) {
-      box(S, 0.07, 0.78, 0.07, DK, lx, 0.39, lz);
-    }
-  }
-  box(S, 0.46, 0.32, 0.05, 0x2f353d, 0.85, 1.08, -7.95);
-  box(S, 0.4, 0.25, 0.02, 0x5fb894, 0.85, 1.08, -7.92);
-  box(S, 0.08, 0.14, 0.08, 0x2f353d, 0.85, 0.86, -7.95);
-  box(S, 0.36, 0.03, 0.16, 0x3b424c, 0.85, 0.83, -7.68);
-  box(S, 0.24, 0.025, 0.32, 0x8f5f3b, 0.36, 0.83, -7.75);
-  box(S, 0.2, 0.026, 0.26, 0xffffff, 0.36, 0.838, -7.75);
-  cyl(S, 0.2, 0.06, MI, 0.75, 0.46, -8.52);
-  cyl(S, 0.05, 0.44, 0x4b5563, 0.75, 0.22, -8.52);
+  const exitFaceGeo = new T.PlaneGeometry(1.12, 0.36);
+  const exitFaceMat = new T.MeshStandardMaterial({
+    map: exitTx,
+    emissive: 0xffffff,
+    emissiveMap: exitTx,
+    emissiveIntensity: 0.45,
+    roughness: 0.35,
+  });
+  const exitFaceMesh = new T.Mesh(exitFaceGeo, exitFaceMat);
+  exitFaceMesh.position.set(0, 0, 0.065);
+  ownerExitSignGroup.add(exitFaceMesh);
 
   /* ทางเท้า & เสาไฟถนน */
   box(S, 27, 0.3, 1.2, 0xe6e0d5, 0, -0.3, 11.6);
@@ -5271,6 +5182,170 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         }
       }
     },
+    creamrack(g, it) {
+      // เชลล์ตะแกรงขายครีมซองขนาดเล็ก (วางติดกระจกด้านใน ช่วงระหว่างตู้ไอศกรีม)
+      const frameMat = mat(0xf4f7fa, { roughness: 0.34, metalness: 0.42 });
+      const wireMat = mat(0xe6ecf2, { roughness: 0.32, metalness: 0.55 });
+      const hookMat = mat(0xd2dae2, { roughness: 0.2, metalness: 0.85 });
+      const footMat = mat(0x3a3e44, { roughness: 0.88, metalness: 0.05 });
+      const capMat = mat(0xffffff, { roughness: 0.28, metalness: 0.05 });
+      const labelWhite = mat(0xfffdfd, { roughness: 0.42, metalness: 0.02 });
+      const accentPink = mat(0xf58ca8, { roughness: 0.4, metalness: 0.05 });
+
+      const W = 0.92;
+      const H = 1.48;
+      const backZ = -0.1;
+
+      // 1. ขาตั้งรูปตัว L และปุ่มยางกันลื่นวางชิดพื้น (y = 0)
+      for (const sx of [-1, 1]) {
+        const px = sx * (W / 2 - 0.02);
+        // ฐานขาแนวนอน
+        box(g, 0.036, 0.032, 0.28, frameMat, px, 0.032, 0.01);
+        // ปุ่มยางกันลื่นหน้า-หลัง
+        cyl(g, 0.022, 0.018, footMat, px, 0.009, -0.11);
+        cyl(g, 0.022, 0.018, footMat, px, 0.009, 0.13);
+        // เสาตั้งด้านข้างซ้าย-ขวา
+        cyl(g, 0.018, H, frameMat, px, H / 2 + 0.02, backZ);
+        // ตัวค้ำเอียงเชื่อมฐานกับเสา
+        const brace = box(g, 0.022, 0.16, 0.022, frameMat, px, 0.11, -0.02);
+        brace.rotation.x = -0.62;
+      }
+      // คานล่าง-บนและกรอบล้อมแผงตะแกรง
+      box(g, W, 0.03, 0.03, frameMat, 0, 0.25, backZ);
+      box(g, W, 0.032, 0.032, frameMat, 0, H + 0.01, backZ);
+      box(g, W - 0.04, 0.024, 0.024, frameMat, 0, 0.045, backZ);
+
+      // 2. แผงตะแกรงเหล็กแนวตั้งและแนวนอน (ให้แสงลอดผ่านกระจกได้สมจริง)
+      const gridBottom = 0.27;
+      const gridTop = H - 0.02;
+      const gridH = gridTop - gridBottom;
+      const gridY = (gridBottom + gridTop) / 2;
+      const vCols = 11;
+      for (let c = 0; c < vCols; c++) {
+        const vx = -0.4 + (c * 0.8) / (vCols - 1);
+        box(g, 0.008, gridH, 0.008, wireMat, vx, gridY, backZ);
+      }
+      const hRows = 13;
+      for (let r = 0; r < hRows; r++) {
+        const hy = gridBottom + (r * gridH) / (hRows - 1);
+        box(g, 0.84, 0.008, 0.008, wireMat, 0, hy, backZ);
+      }
+
+      // 3. ป้ายหัวเชลล์ขนาดเล็กด้านบน ("ครีมซอง")
+      const signCv = document.createElement('canvas');
+      signCv.width = 512;
+      signCv.height = 112;
+      const sctx = signCv.getContext('2d');
+      const signTex = new T.CanvasTexture(signCv);
+      signTex.anisotropy = R.capabilities.getMaxAnisotropy();
+      const drawCreamSign = () => {
+        if (!sctx) return;
+        const grad = sctx.createLinearGradient(0, 0, 512, 0);
+        grad.addColorStop(0, '#ff8fb1');
+        grad.addColorStop(0.5, '#f7a58c');
+        grad.addColorStop(1, '#6ec9a8');
+        sctx.fillStyle = grad;
+        sctx.fillRect(0, 0, 512, 112);
+        sctx.strokeStyle = 'rgba(255,255,255,0.65)';
+        sctx.lineWidth = 6;
+        sctx.strokeRect(8, 8, 496, 96);
+        sctx.fillStyle = '#ffffff';
+        sctx.font = '700 44px Mali, sans-serif';
+        sctx.textAlign = 'center';
+        sctx.textBaseline = 'middle';
+        sctx.fillText('✨ ครีมซอง สกินแคร์ ✨', 256, 58, 470);
+        signTex.needsUpdate = true;
+      };
+      drawCreamSign();
+      if (document.fonts) document.fonts.load('700 44px Mali').then(drawCreamSign, drawCreamSign);
+      const headerSignMat = mat(0xffffff, { map: signTex, roughness: 0.45, metalness: 0.02 });
+      box(g, W - 0.04, 0.16, 0.024, accentPink, 0, H + 0.1, backZ);
+      const frontSign = new T.Mesh(new T.PlaneGeometry(W - 0.07, 0.14), headerSignMat);
+      frontSign.position.set(0, H + 0.1, backZ + 0.014);
+      g.add(frontSign);
+      const backSign = new T.Mesh(new T.PlaneGeometry(W - 0.07, 0.14), headerSignMat);
+      backSign.position.set(0, H + 0.1, backZ - 0.014);
+      backSign.rotation.y = Math.PI;
+      g.add(backSign);
+
+      // 4. ฮุคเหล็กแขวน + ครีมซองหลากสีพร้อมฝาจุกเกลียว 4 แถว x 6 คอลัมน์
+      const rowColors: number[][] = [
+        // แถว 1 (บนสุด): เซรั่มวิตซี / มะเขือเทศ / ว่านหางจระเข้ / คอลลาเจน / ไฮยา
+        [0xff9a3c, 0xf05c64, 0x54c78c, 0xf78fb3, 0xffd859, 0x62bff5],
+        // แถว 2: กันแดด / ซีซี / บีบีครีม / โทนอัพ
+        [0xffb84d, 0xf0cca5, 0xc39ef0, 0xf599b2, 0x58c6e8, 0xffa782],
+        // แถว 3: เจลแต้มสิว / เซรั่มลดรอย / เคลียร์สิว
+        [0x3fb883, 0x72d6b5, 0x4b8ee6, 0xcdeee6, 0xa584e0, 0xf27b70],
+        // แถว 4: มาส์กหน้า / สครับ / เจลบำรุงผิว
+        [0xffb0c4, 0xf5c85b, 0x7ad07a, 0xb57edc, 0xd8ecff, 0xffad82],
+      ];
+      const rowY = [1.29, 1.01, 0.73, 0.45];
+
+      for (let r = 0; r < rowY.length; r++) {
+        const yHook = rowY[r];
+        const palette = rowColors[r];
+        for (let c = 0; c < 6; c++) {
+          const x = -0.35 + c * 0.14;
+          const color = palette[c % palette.length];
+          const sachetMat = mat(color, { roughness: 0.26, metalness: 0.08 });
+
+          // แกนฮุคเหล็กยื่นออกจากตะแกรง + ปลายงอนกันหลุด
+          const hookPin = cyl(g, 0.0055, 0.15, hookMat, x, yHook, backZ + 0.075);
+          hookPin.rotation.x = Math.PI / 2;
+          box(g, 0.011, 0.028, 0.011, hookMat, x, yHook + 0.01, backZ + 0.152);
+          // แป้นเกี่ยวหลังตะแกรง
+          box(g, 0.028, 0.036, 0.012, hookMat, x, yHook - 0.006, backZ + 0.006);
+
+          // แขวนครีมซองซ้อน 3 ซองต่อฮุค (หน้าสุดชัดเจน + 2 ซองซ้อนด้านหลัง)
+          for (let s = 0; s < 3; s++) {
+            const sz = backZ + 0.036 + s * 0.034;
+            const sy = yHook - 0.086;
+            // ตัวซองครีม (สี่เหลี่ยมบางมุมมน)
+            box(g, 0.104, 0.152, 0.018, sachetMat, x, sy, sz);
+            // ขอบซีลบน-ล่างของซอง
+            box(g, 0.106, 0.012, 0.008, sachetMat, x, sy + 0.078, sz);
+            box(g, 0.106, 0.01, 0.008, sachetMat, x, sy - 0.078, sz);
+            // ฝาจุกเกลียวสีขาวด้านบนซอง (เอกลักษณ์ครีมซองไทย)
+            const capOffsetX = (c + r) % 2 === 0 ? 0.022 : 0;
+            cyl(g, 0.009, 0.018, capMat, x + capOffsetX, sy + 0.091, sz, 0.011);
+            // ลายแถบฉลากและวงกลมไอคอนด้านหน้าเฉพาะซองหน้าสุด
+            if (s === 2) {
+              box(g, 0.084, 0.044, 0.004, labelWhite, x, sy + 0.016, sz + 0.01);
+              cyl(g, 0.016, 0.004, it.color || MI, x, sy - 0.032, sz + 0.01).rotation.x = Math.PI / 2;
+            }
+          }
+        }
+      }
+
+      // 5. ตะกร้าตะแกรงด้านล่างวางซองมาส์กหน้าและกล่องครีมเล็ก
+      const bY = 0.15;
+      box(g, W - 0.08, 0.014, 0.18, wireMat, 0, bY - 0.05, 0.02);
+      // ขอบตะกร้าหน้า-ข้าง
+      box(g, W - 0.06, 0.012, 0.012, frameMat, 0, bY + 0.04, 0.11);
+      box(g, W - 0.06, 0.01, 0.01, wireMat, 0, bY - 0.005, 0.11);
+      for (const sx of [-1, 1]) {
+        box(g, 0.012, 0.095, 0.2, frameMat, sx * (W / 2 - 0.04), bY, 0.01);
+      }
+      for (let i = 0; i < 9; i++) {
+        box(g, 0.007, 0.09, 0.007, wireMat, -0.38 + i * 0.095, bY - 0.005, 0.11);
+      }
+      // ซองมาส์กและกล่องสกินแคร์ขนาดเล็กในตะกร้าล่าง
+      const basketColors = [0xffb6c9, 0x8fd6c0, 0xffe07a, 0xa8c8f5, 0xf7a47c, 0xc9aef2, 0xffd1dc];
+      for (let i = 0; i < 7; i++) {
+        const bx = -0.33 + i * 0.11;
+        const pack = box(
+          g,
+          0.082,
+          0.11,
+          0.036,
+          mat(basketColors[i % basketColors.length], { roughness: 0.32 }),
+          bx,
+          bY + 0.01,
+          0.02
+        );
+        pack.rotation.x = -0.14;
+      }
+    },
   };
 
   const F = (
@@ -5347,6 +5422,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     put('plant', -10.4, 3.9, 0, 1, '', '');
     put('fridge', -7, 5.6, 0, 1.4, 'K1', 'ตู้แช่เครื่องดื่ม');
     for (let i = 0; i < 4; i++) put('chest', -1.9 + i * 1.9, 5.7, 0, 1.1, '', 'ตู้แช่ของสด');
+    put('creamrack', -1.95, 4.74, 2 * H, 1, 'CR1', 'เชลล์ตะแกรงครีมซอง');
     return a;
   };
 
@@ -5454,9 +5530,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   if (!data.items.some((i) => i.type === 'futureboard')) {
     data.items.push(...layout().filter((i) => i.type === 'futureboard'));
   }
+  if (!data.items.some((i) => i.type === 'creamrack')) {
+    data.items.push(...layout().filter((i) => i.type === 'creamrack'));
+  }
 
-  data.products.forEach((p) => {
-    p.id = p.id || Math.random().toString(36).slice(2);
+  const seeded = ensureStarterProducts(data.products);
+  data.products = seeded.products.map((p) => {
+    const matchedItem = data.items.find((it) => it.code && it.code.toUpperCase() === p.zone.toUpperCase());
+    return normalizeProduct(p, matchedItem?.name);
   });
 
   const save = () => {
@@ -5591,6 +5672,169 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const t = new T.Vector3(meAvatar.position.x, 1.0, meAvatar.position.z);
     const p = new T.Vector3(meAvatar.position.x - 2.6, 3.6, meAvatar.position.z + 4.4);
     fly = { t, p };
+  }
+
+  /* 3D Search Navigation: Character Auto-Walk + #5FB894 Mint Highlight Ring (2.6s) */
+  interface CharacterWalkTask {
+    waypoints: Array<[number, number]>;
+    stepIndex: number;
+    faceX: number;
+    faceZ: number;
+    item: ShopItem;
+    group: THREE.Group;
+    category?: string;
+    productId?: string;
+    openPanel: boolean;
+  }
+  let characterWalk: CharacterWalkTask | null = null;
+
+  const navBox = new T.Box3();
+  const navSize = new T.Vector3();
+  const navCenter = new T.Vector3();
+  const navHelper = new T.Box3Helper(navBox, new T.Color(0x5fb894));
+  navHelper.visible = false;
+  navHelper.raycast = () => {};
+  S.add(navHelper);
+
+  const navGlowGeo = new T.BoxGeometry(1, 1, 1);
+  const navGlowMat = new T.MeshBasicMaterial({
+    color: 0x5fb894,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+  });
+  const navGlow = new T.Mesh(navGlowGeo, navGlowMat);
+  navGlow.visible = false;
+  navGlow.raycast = () => {};
+  S.add(navGlow);
+
+  const navRingGeo = new T.RingGeometry(0.62, 0.92, 40);
+  navRingGeo.rotateX(-Math.PI / 2);
+  const navRingMat = new T.MeshBasicMaterial({
+    color: 0x5fb894,
+    transparent: true,
+    opacity: 0.72,
+    side: T.DoubleSide,
+    depthWrite: false,
+  });
+  const navRing = new T.Mesh(navRingGeo, navRingMat);
+  navRing.visible = false;
+  navRing.raycast = () => {};
+  S.add(navRing);
+
+  let navHighlightTimer = 0;
+  const NAV_HIGHLIGHT_DURATION = 2.6;
+
+  function triggerShelfMintHighlight(group: THREE.Object3D) {
+    navBox.setFromObject(group);
+    navBox.expandByScalar(0.06);
+    navBox.getCenter(navCenter);
+    navBox.getSize(navSize);
+    navHelper.visible = true;
+    navGlow.position.copy(navCenter);
+    navGlow.scale.copy(navSize);
+    navGlow.visible = true;
+    const radiusScale = Math.max(0.9, Math.max(navSize.x, navSize.z) * 0.65);
+    navRing.position.set(navCenter.x, 0.05, navCenter.z);
+    navRing.scale.set(radiusScale, 1, radiusScale);
+    navRing.visible = true;
+    navHighlightTimer = NAV_HIGHLIGHT_DURATION;
+  }
+
+  function buildWalkWaypoints(startX: number, startZ: number, goalX: number, goalZ: number): Array<[number, number]> {
+    const pts: Array<[number, number]> = [];
+    const startRoom2 = startX > 5.8;
+    const goalRoom2 = goalX > 5.8;
+
+    if (startRoom2 !== goalRoom2) {
+      // เปลี่ยนห้องผ่านทางเดินด้านหน้าร้าน
+      const exitDoorX = startRoom2 ? 8.2 : -4.4;
+      const enterDoorX = goalRoom2 ? 8.2 : -4.4;
+      pts.push([startX, 3.85], [exitDoorX, 4.1], [exitDoorX, 6.2], [enterDoorX, 6.2], [enterDoorX, 4.0]);
+      if (Math.abs(enterDoorX - goalX) > 1.0) {
+        const crossZ = goalZ < -1.5 ? -5.35 : 3.85;
+        pts.push([enterDoorX, crossZ], [goalX, crossZ]);
+      }
+      pts.push([goalX, goalZ]);
+      return pts;
+    }
+
+    if (Math.abs(startX - goalX) > 1.15 && startZ > -5.6 && startZ < 4.5) {
+      // เดินอ้อมหัวแถวหรือท้ายแถวของเชลฟ์แถวกลางเพื่อไม่ให้เดินทะลุชั้นวาง
+      const distFront = Math.abs(startZ - 3.85) + Math.abs(goalZ - 3.85);
+      const distBack = Math.abs(startZ - -5.35) + Math.abs(goalZ - -5.35);
+      const crossZ = distFront <= distBack ? 3.85 : -5.35;
+      pts.push([startX, crossZ], [goalX, crossZ]);
+    }
+    pts.push([goalX, goalZ]);
+    return pts;
+  }
+
+  function navigateCharacterToShelf(
+    zoneCode: string,
+    options?: { category?: string; productId?: string; openPanel?: boolean }
+  ): boolean {
+    const code = zoneCode.toUpperCase().trim();
+    const it = data.items.find((i) => i.code && i.code.toUpperCase() === code);
+    if (!it) return false;
+    const targetGroup = groups.find((gr) => gr.userData.it === it);
+    if (!targetGroup) return false;
+
+    clearHover();
+    if (dlg.open) dlg.close();
+    if (door) setDoor(false);
+
+    focusBox.setFromObject(targetGroup);
+    focusBox.getCenter(focusCenter);
+    focusBox.getSize(focusSize);
+    const n = new T.Vector3(Math.sin(it.rot), 0, Math.cos(it.rot)).normalize();
+    const frontHalfD = Math.abs(n.x) * focusSize.x * 0.5 + Math.abs(n.z) * focusSize.z * 0.5;
+
+    let standX = focusCenter.x + n.x * (frontHalfD + 0.68);
+    let standZ = focusCenter.z + n.z * (frontHalfD + 0.68);
+
+    // ให้อยู่ภายในขอบเขตพื้นที่เดินที่ปลอดภัย
+    if (it.x > 5.8) {
+      standX = Math.min(10.3, Math.max(6.4, standX));
+      standZ = Math.min(4.4, Math.max(-5.8, standZ));
+    } else if (it.z > 5.1) {
+      standX = Math.min(9.8, Math.max(-10.2, standX));
+      standZ = Math.min(7.8, Math.max(5.9, standZ));
+    } else {
+      standX = Math.min(5.3, Math.max(-10.1, standX));
+      standZ = Math.min(4.35, Math.max(-5.9, standZ));
+    }
+
+    const meAvatar = folks[0];
+    if (meAvatar) {
+      meAvatar.wait = 0;
+      const waypoints = buildWalkWaypoints(meAvatar.position.x, meAvatar.position.z, standX, standZ);
+      characterWalk = {
+        waypoints,
+        stepIndex: 0,
+        faceX: focusCenter.x,
+        faceZ: focusCenter.z,
+        item: it,
+        group: targetGroup,
+        category: options?.category,
+        productId: options?.productId,
+        openPanel: options?.openPanel !== false,
+      };
+    }
+
+    // แสดงวงแสงไฮไลต์สีเขียวมิ้นที่เชลฟ์ทันทีและให้กล้องโฟกัสตามไปที่หน้าเชลฟ์
+    triggerShelfMintHighlight(targetGroup);
+    focusItem(it, targetGroup, false);
+
+    if (!meAvatar && options?.openPanel !== false) {
+      opts.onOpenShelf?.({
+        item: it,
+        initialCategory: options?.category,
+        highlightProductId: options?.productId,
+        isStockRoomMode: Boolean(opts.isStockRoomMode?.()),
+      });
+    }
+    return true;
   }
 
   /* UI Dialogs (Shelf, Editor, Add, Settings) */
@@ -5898,56 +6142,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     aim(e);
 
-    // ตรวจจับการชี้/สัมผัสประตูหลังร้านและชั้นสต็อค
-    const backTargets: THREE.Object3D[] = stockUnlocked
-      ? [backDoorInteract, ...stockRackGroups]
+    // ตรวจจับการชี้/สัมผัสประตูหลังร้านสำหรับเข้าสู่มุมมองเจ้าของร้าน
+    const backTargets = ownerExitSignGroup.visible
+      ? [backDoorInteract, ownerExitSignGroup]
       : [backDoorInteract];
     const backHit = ray.intersectObjects(backTargets, true)[0];
     const shelfHits = ray.intersectObjects(groups, true);
     const firstShelfDist = shelfHits[0]?.distance ?? Infinity;
 
     if (backHit && backHit.distance < firstShelfDist) {
-      if (!stockUnlocked) {
-        // ไม่แสดงข้อความอธิบายใดๆ ให้ลูกค้า แค่เปลี่ยนเคอร์เซอร์เมื่อชี้โดนประตูหลัง
-        clearHover();
-        el.style.cursor = 'pointer';
-        return false;
-      }
-
-      // เมื่อพนักงานปลดล็อกแล้ว ชี้โดนชั้นสต็อค ST1-ST8 ให้แสดงรายละเอียดสต็อค
-      let sr: THREE.Object3D | null = backHit.object;
-      while (sr && !sr.userData.stockRack) sr = sr.parent;
-      if (sr && sr.userData.stockRack) {
-        const rack = sr.userData.stockRack as StockRackSpec;
-        const count = stockCounts[rack.code] ?? rack.defaultCartons;
-        hoverBox.setFromObject(sr);
-        hoverBox.expandByScalar(0.04);
-        hoverHelper.visible = true;
-        hoverBox.getSize(hoverSize);
-        hoverBox.getCenter(hoverCenter);
-        hoverGlow.position.copy(hoverCenter);
-        hoverGlow.scale.copy(hoverSize);
-        hoverGlow.visible = true;
-        el.style.cursor = 'pointer';
-        activeHoverId = `stock-${rack.code}`;
-        opts.onHoverShelf?.({
-          id: activeHoverId,
-          code: rack.code,
-          title: rack.name,
-          categoryLabel: `📦 ห้องสต็อค • คงเหลือ ${count} ${rack.unitLabel}`,
-          itemType: 'shelf',
-          hoveredLevel: null,
-          rows: rack.items.map((label, idx) => ({ level: idx + 1, label })),
-          summary: `${rack.targetZones} • คงเหลือ ${count} ${rack.unitLabel}`,
-          products: [],
-          x: e.clientX,
-          y: e.clientY,
-          canOpenModal: true,
-          isTouch: e.pointerType !== 'mouse',
-        });
-        return true;
-      }
-
       clearHover();
       el.style.cursor = 'pointer';
       return false;
@@ -5980,6 +6183,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       else if (hitPointY >= 0.9) hoveredLevel = 2;
       else if (hitPointY >= 0.48) hoveredLevel = 3;
       else hoveredLevel = 4;
+    } else if (it.type === 'creamrack') {
+      if (hitPointY >= 1.15) hoveredLevel = 1;
+      else if (hitPointY >= 0.87) hoveredLevel = 2;
+      else if (hitPointY >= 0.59) hoveredLevel = 3;
+      else hoveredLevel = 4;
     }
 
     hoverBox.setFromObject(hitGroup);
@@ -5990,11 +6198,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     hoverGlow.position.copy(hoverCenter);
     hoverGlow.scale.copy(hoverSize);
     hoverGlow.visible = true;
-    el.style.cursor = it.code ? 'pointer' : '';
+    el.style.cursor = 'pointer';
 
     const details = getShelfDetails(it);
+    const inStockMode = Boolean(opts.isStockRoomMode?.());
     const matchingProducts = it.code
-      ? data.products.filter((p) => p.zone.toUpperCase() === it.code.toUpperCase())
+      ? data.products.filter(
+          (p) => p.zone.toUpperCase() === it.code.toUpperCase() && (inStockMode || !p.hidden)
+        )
       : [];
 
     activeHoverId = it.id;
@@ -6035,10 +6246,29 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     door?: number;
     g?: THREE.Object3D;
     backDoorHit?: boolean;
-    stockRack?: StockRackSpec;
   }
 
   let down: DownState | null = null;
+  let focusedItemId: string | null = null;
+  let focusedItemRef: ShopItem | null = null;
+  const focusBox = new T.Box3();
+  const focusSize = new T.Vector3();
+  const focusCenter = new T.Vector3();
+  const focusRay = new T.Raycaster();
+
+  function setFocusedState(
+    info: FocusedObjectInfo | null,
+    item: ShopItem | null = null
+  ) {
+    focusedItemId = info ? info.id : null;
+    focusedItemRef = item;
+    opts.onFocusChange?.(info);
+  }
+
+  const onOrbitStart = () => {
+    fly = null;
+  };
+  oc.addEventListener('start', onOrbitStart);
   let drag: { g: THREE.Group; dx?: number; dz?: number; axis?: 'x' | 'z' } | null = null;
   let door = false;
   let lastX = 0;
@@ -6065,83 +6295,25 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (room) {
       tp.x = Math.min(10.5, Math.max(6.5, tp.x));
       tp.z = Math.min(4.4, Math.max(-6, tp.z));
-    } else if (!stockUnlocked) {
-      // ลูกค้าถูกจำกัดพื้นที่ไม่ให้ข้ามประตูหลังเข้าไปห้องสต็อค
+    } else {
       tp.x = Math.min(5.3, Math.max(-10, tp.x));
       tp.z = Math.min(4.4, Math.max(-6, tp.z));
-    } else {
-      // พนักงานปลดล็อกแล้ว สามารถเดินผ่านช่องประตูหลัง (x = -5.3 ถึง -4.1) เข้าห้องสต็อคได้
-      if (tp.z < -7.35) {
-        tp.x = Math.min(1.6, Math.max(-9.4, tp.x));
-        tp.z = Math.max(-13.2, tp.z);
-      } else if (tp.z < -6.1) {
-        tp.x = Math.min(-4.1, Math.max(-5.3, tp.x));
-      } else {
-        tp.x = Math.min(5.3, Math.max(-10, tp.x));
-        tp.z = Math.min(4.4, tp.z);
-      }
     }
     tp.y = 1.7;
     wp = Math.min(0.6, Math.max(-0.8, wp));
   };
 
-  function openStockRackDialog(rack: StockRackSpec) {
-    const count = stockCounts[rack.code] ?? rack.defaultCartons;
-    openDialog(
-      `<h3>📦 ${esc(rack.code)} ${esc(rack.name)}</h3>` +
-        `<p style="margin:6px 0;color:#6b4f3f;font-size:13px">${esc(rack.targetZones)}</p>` +
-        `<div class="row" style="justify-content:center;gap:10px;margin:10px 0">` +
-        `<button id="st-minus">− 1 ${esc(rack.unitLabel)}</button>` +
-        `<b style="font-size:18px;color:#5FB894;min-width:96px;text-align:center">${count} ${esc(rack.unitLabel)}</b>` +
-        `<button id="st-plus" class="p">+ 1 ${esc(rack.unitLabel)}</button>` +
-        `</div>` +
-        `<div style="background:#fff;border:2px solid #eadbc8;border-radius:14px;padding:10px 12px;margin:8px 0;font-size:13px;line-height:1.6">` +
-        rack.items.map((item) => `<div>• ${esc(item)}</div>`).join('') +
-        `</div>`
-    );
-    const minus = dlg.querySelector<HTMLButtonElement>('#st-minus');
-    const plus = dlg.querySelector<HTMLButtonElement>('#st-plus');
-    if (minus) {
-      minus.onclick = () => {
-        stockCounts[rack.code] = Math.max(0, (stockCounts[rack.code] ?? rack.defaultCartons) - 1);
-        saveStockCounts(stockCounts);
-        openStockRackDialog(rack);
-      };
-    }
-    if (plus) {
-      plus.onclick = () => {
-        stockCounts[rack.code] = (stockCounts[rack.code] ?? rack.defaultCartons) + 1;
-        saveStockCounts(stockCounts);
-        openStockRackDialog(rack);
-      };
-    }
-  }
-
-  function focusStockRoom() {
-    if (!stockUnlocked) {
-      opts.onRequestStaffPin?.();
-      return;
-    }
-    clearHover();
-    setDoor(false);
-    fly = {
-      t: new T.Vector3(-4.0, 1.0, -10.8),
-      p: new T.Vector3(-4.0, 9.2, -3.2),
-    };
-  }
-
   function unlockStockRoom() {
     stockUnlocked = true;
-    stockLockCover.visible = false;
     keypadLedMat.color.setHex(0x2ecc71);
     keypadLedMat.emissive.setHex(0x2ecc71);
     opts.onStockLockChanged?.(true);
-    focusStockRoom();
+    // เปิดมุมมองเจ้าของร้านบนผังร้าน 3D เดียวกันกับลูกค้าทันที
+    opts.onEnterOwnerMode?.();
   }
 
   function lockStockRoom() {
     stockUnlocked = false;
-    stockLockCover.visible = true;
     keypadLedMat.color.setHex(0xff3b30);
     keypadLedMat.emissive.setHex(0xff3b30);
     if (edit) {
@@ -6152,15 +6324,6 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     }
     clearHover();
     if (dlg.open) dlg.close();
-    if (door && tp.z < -6) {
-      tp.set(-4.7, 1.7, -5.2);
-      wy = yaw = Math.PI;
-    } else if (!door && oc.target.z < -6.8) {
-      const p = new T.Vector3(-13, 18, 23).multiplyScalar(
-        window.innerWidth < window.innerHeight ? 1.6 : 1
-      );
-      fly = { p, t: new T.Vector3() };
-    }
     opts.onStockLockChanged?.(false);
   }
 
@@ -6186,6 +6349,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
   function setDoor(on: boolean, move?: boolean, x?: number) {
     next = null;
+    if (on || move) setFocusedState(null);
     if (door && !on) oc.target.copy(cam.position).addScaledVector(sight(), 3);
     door = on;
     edge = 0;
@@ -6236,27 +6400,121 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     walk(Math.max(0, Math.hypot(dx, dz) - 1.8));
   }
 
-  function zoom(e: PointerEvent) {
+  function focusSpot(e: PointerEvent) {
     aim(e);
     const h = ray
       .intersectObjects(S.children, true)
-      .find((hit) => !((hit.object as THREE.Mesh).material as THREE.Material)?.transparent);
+      .find((hit) => {
+        if (hit.object === hoverHelper || hit.object === hoverGlow) return false;
+        const m = (hit.object as THREE.Mesh).material as THREE.Material | undefined;
+        return !m || !m.transparent;
+      });
     if (!h) return;
-    setDoor(false);
+    if (door) setDoor(false);
     const t = h.point.clone();
-    t.y = Math.min(1.6, Math.max(0.4, t.y));
+    t.y = Math.min(2.1, Math.max(0.45, t.y));
     const v = cam.position.clone().sub(t);
-    const d = Math.max(4, v.length() * 0.5);
-    const p = t.clone().add(v.setLength(d));
-    p.y = Math.max(p.y, t.y + d * 0.35);
+    v.y = 0;
+    if (v.lengthSq() < 0.001) v.set(0, 0, 1);
+    v.normalize();
+    const d = 2.6;
+    const p = t.clone().addScaledVector(v, d);
+    p.y = Math.max(1.15, t.y + 0.55);
+    setFocusedState({
+      id: `spot-${Math.round(t.x * 10)}-${Math.round(t.z * 10)}`,
+      code: '',
+      title: 'มุมมองเฉพาะจุดที่เลือก',
+      categoryLabel: 'มุมมองใกล้เฉพาะจุด',
+      canOpenModal: false,
+    });
     fly = { t, p };
   }
 
-  function go(it: ShopItem) {
-    setDoor(false);
-    const n = new T.Vector3(Math.sin(it.rot), 0, Math.cos(it.rot));
-    const t = new T.Vector3(it.x, 0.9, it.z);
-    fly = { t, p: t.clone().addScaledVector(n, 5).setY(4.5), it };
+  function focusItem(it: ShopItem, group?: THREE.Object3D | null, openModalAfter = false) {
+    if (door) setDoor(false);
+    const targetGroup = group || groups.find((gr) => gr.userData.it === it);
+    const n = new T.Vector3(Math.sin(it.rot), 0, Math.cos(it.rot)).normalize();
+
+    if (targetGroup) {
+      focusBox.setFromObject(targetGroup);
+      focusBox.getCenter(focusCenter);
+      focusBox.getSize(focusSize);
+    } else {
+      focusCenter.set(it.x, 0.95, it.z);
+      focusSize.set(1.6, 1.8, 0.6);
+    }
+
+    const frontHalfD = Math.abs(n.x) * focusSize.x * 0.5 + Math.abs(n.z) * focusSize.z * 0.5;
+    const spanW = Math.abs(n.z) * focusSize.x + Math.abs(n.x) * focusSize.z;
+    const spanH = Math.max(0.65, focusSize.y);
+
+    const vFov = T.MathUtils.degToRad(cam.fov);
+    const tanHalfV = Math.tan(vFov / 2);
+    const tanHalfH = tanHalfV * cam.aspect;
+    const distV = (spanH * 0.5) / tanHalfV;
+    const distH = (Math.max(0.75, spanW) * 0.5) / tanHalfH;
+
+    let camDist = Math.max(distV, distH) * 1.2 + frontHalfD;
+    camDist = Math.min(4.0, Math.max(frontHalfD + 1.15, camDist));
+
+    if (it.type === 'counter') {
+      camDist = Math.max(camDist, 2.55);
+    }
+
+    // ตรวจจับชั้นวางฝั่งตรงข้ามเพื่อไม่ให้กล้องถอยเข้าไปติดหรือถูกบัง
+    const rayOrigin = focusCenter.clone().addScaledVector(n, frontHalfD + 0.08);
+    rayOrigin.y = Math.max(0.7, focusCenter.y);
+    focusRay.set(rayOrigin, n);
+    focusRay.far = camDist + 0.3;
+    const blockers = groups.filter((gr) => {
+      if (gr === targetGroup) return false;
+      const other = gr.userData.it as ShopItem | undefined;
+      if (!other || other.type === 'plant') return false;
+      if (it.type === 'counter' && other.type === 'candy') return false;
+      return true;
+    });
+    const blockHit = focusRay.intersectObjects(blockers, true)[0];
+    if (blockHit) {
+      const safeDist = blockHit.distance + frontHalfD - 0.16;
+      camDist = Math.max(1.15, Math.min(camDist, safeDist));
+    }
+
+    const t = focusCenter.clone();
+    const p = focusCenter.clone().addScaledVector(n, camDist);
+
+    if (it.type === 'chest') {
+      t.y = Math.max(0.72, focusCenter.y - 0.05);
+      p.y = focusCenter.y + 0.85;
+    } else if (it.type === 'counter') {
+      t.y = 0.92;
+      p.y = 1.68;
+    } else if (it.type === 'candy' || it.type === 'baskets') {
+      t.y = focusCenter.y;
+      p.y = focusCenter.y + 0.5;
+    } else if (it.type === 'creamrack') {
+      t.y = focusCenter.y + 0.02;
+      p.y = focusCenter.y + 0.08;
+    } else {
+      t.y = focusCenter.y;
+      p.y = focusCenter.y + 0.1;
+    }
+
+    const details = getShelfDetails(it);
+    setFocusedState(
+      {
+        id: it.id,
+        code: it.code,
+        title: details.title,
+        categoryLabel: details.categoryLabel,
+        canOpenModal: Boolean(it.code),
+      },
+      it
+    );
+    fly = { t, p, it: openModalAfter ? it : undefined };
+  }
+
+  function go(it: ShopItem, openModalAfter = false) {
+    focusItem(it, null, openModalAfter);
   }
 
   function route() {
@@ -6268,7 +6526,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const it = data.items.find((i) => i.code && i.code === c);
     if (it) {
       if (dlg.open) dlg.close();
-      go(it);
+      go(it, false);
     }
   }
 
@@ -6283,6 +6541,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (door) setDoor(false, true);
     edit = !edit;
     clearHover();
+    setFocusedState(null);
     select(null);
     opts.modeBtn.textContent = edit ? '🚶 เดินเล่น' : '🛠️ จัดร้าน';
     opts.addBtn.hidden = !edit;
@@ -6305,7 +6564,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           0,
           0,
           0,
-          k === 'shelf' || k === 'fridge' || k === 'futureboard' ? 'N' + n : '',
+          k === 'shelf' || k === 'fridge' || k === 'futureboard' || k === 'creamrack' ? 'N' + n : '',
           NAMES[k]
         );
         data.items.push(it);
@@ -6493,7 +6752,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     } else {
       const v = cam.position.clone().sub(oc.target);
       if (!e.ctrlKey) v.applyAxisAngle(floor.normal, dx * 0.0025);
-      v.setLength(Math.min(80, Math.max(3, v.length() * Math.exp(dy * (e.ctrlKey ? 0.01 : 0.0015)))));
+      v.setLength(Math.min(80, Math.max(1.05, v.length() * Math.exp(dy * (e.ctrlKey ? 0.01 : 0.0015)))));
       cam.position.copy(oc.target).add(v);
     }
   };
@@ -6514,19 +6773,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     edge = 0;
     aim(e);
     down.door = ray.intersectObject(doors, true)[0]?.point.x;
-    const backClickTargets: THREE.Object3D[] = stockUnlocked
-      ? [backDoorInteract, ...stockRackGroups]
+    const backClickTargets = ownerExitSignGroup.visible
+      ? [backDoorInteract, ownerExitSignGroup]
       : [backDoorInteract];
     const backClickHit = ray.intersectObjects(backClickTargets, true)[0];
     const shelfClickHit = ray.intersectObjects(groups, true)[0];
     if (backClickHit && (!shelfClickHit || backClickHit.distance < shelfClickHit.distance)) {
-      let sr: THREE.Object3D | null = backClickHit.object;
-      while (sr && !sr.userData.stockRack) sr = sr.parent;
-      if (sr && sr.userData.stockRack && stockUnlocked) {
-        down.stockRack = sr.userData.stockRack as StockRackSpec;
-      } else {
-        down.backDoorHit = true;
-      }
+      down.backDoorHit = true;
     }
     let o: THREE.Object3D | null = shelfClickHit?.object || null;
     while (o && !o.userData.it) o = o.parent;
@@ -6579,36 +6832,41 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         down = null;
         return;
       }
-      if (down.stockRack && stockUnlocked) {
+      if (down.backDoorHit) {
         clearHover();
-        openStockRackDialog(down.stockRack);
-      } else if (down.backDoorHit) {
-        clearHover();
+        setFocusedState(null);
         if (!stockUnlocked) {
           opts.onRequestStaffPin?.();
-        } else if (door) {
-          // ในโหมดเดินเล่น พนักงานคลิกประตูหลังเพื่อเดินเข้าห้องสต็อคทันที
-          tp.set(-4.7, 1.7, -9.2);
-          wy = yaw = 0;
-          wp = pitch = -0.1;
+        } else if (opts.isStockRoomMode?.()) {
+          // กดป้าย EXIT หรือประตูขณะอยู่ในโหมดเจ้าของร้าน เพื่อออกกลับไปหน้าแรกลูกค้าทันที
+          opts.onExitOwnerMode?.();
         } else {
-          focusStockRoom();
+          // กดที่ประตูเมื่อปลดล็อกแล้ว เพื่อสลับเข้ามุมมองเจ้าของร้านทันที
+          opts.onEnterOwnerMode?.();
         }
       } else {
         const it = down.g?.userData.it as ShopItem | undefined;
-        if (it?.code) {
+        if (it) {
           clearHover();
-          if (door) shelf(it);
-          else go(it);
-        } else if (door) {
-          clearHover();
-          walkTo(e);
+          if (it.code) {
+            focusItem(it, down.g, false);
+            if (opts.onOpenShelf) {
+              opts.onOpenShelf({
+                item: it,
+                isStockRoomMode: Boolean(opts.isStockRoomMode?.()),
+              });
+            } else if (focusedItemId === it.id) {
+              shelf(it);
+            }
+          } else {
+            focusItem(it, down.g, false);
+          }
         } else if (down.door != null) {
           clearHover();
           setDoor(true, true, down.door);
         } else {
           clearHover();
-          zoom(e);
+          focusSpot(e);
         }
       }
     }
@@ -6637,8 +6895,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
   route();
 
-  /* เทศกาล & เสียงบรรยากาศ */
-  const cfg = loadJson<{ fest: string; sound: boolean }>('kookkik-set', { fest: 'normal', sound: false });
+  /* เทศกาล, เสียงบรรยากาศ & โหมดนับสต็อก */
+  const loadedCfg = loadJson<Partial<ShopSettingsState>>('kookkik-set', {});
+  const cfg: ShopSettingsState = {
+    fest: typeof loadedCfg.fest === 'string' ? loadedCfg.fest : 'normal',
+    sound: Boolean(loadedCfg.sound),
+    stockCountingEnabled: Boolean(loadedCfg.stockCountingEnabled),
+  };
   let fg = new T.Group();
   let drops: THREE.Mesh[] = [];
   let blink: THREE.MeshStandardMaterial[] = [];
@@ -6835,7 +7098,18 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           .join('') +
         `</div><div class="row"><button id="snd">${
           cfg.sound ? '🔊 เสียงบรรยากาศ: เปิด' : '🔇 เสียงบรรยากาศ: ปิด'
-        }</button></div>`
+        }</button></div>` +
+        `<p style="margin-top:12px">ระบบนับสต็อกสินค้า</p>` +
+        `<div class="row"><button id="stk-toggle" class="${cfg.stockCountingEnabled ? 'p' : ''}">${
+          cfg.stockCountingEnabled
+            ? '📦 ระบบนับสต็อกสินค้า: เปิด (โหมดนับสต็อก)'
+            : '📋 ระบบนับสต็อกสินค้า: ปิด (โหมดไม่นับสต็อก)'
+        }</button></div>` +
+        `<small style="display:block;color:#7a6252;margin-bottom:8px;line-height:1.5">${
+          cfg.stockCountingEnabled
+            ? 'แสดงช่องจำนวนคงเหลือในห้องสต็อค และแสดงสถานะจำนวนคงเหลือให้ลูกค้าเห็น'
+            : 'ค่าเริ่มต้น: ซ่อนช่องจำนวนคงเหลือทั้งฝั่งห้องสต็อคและฝั่งลูกค้า เน้นดูตำแหน่งของและลองคำนวณราคา'
+        }</small>`
     );
     dlg.querySelectorAll<HTMLButtonElement>('[data-f]').forEach((b) => {
       b.onclick = () => {
@@ -6843,6 +7117,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         putJson('kookkik-set', cfg);
         fest(cfg.fest);
         sound();
+        opts.onSettingsChanged?.({ ...cfg });
         settings();
       };
     });
@@ -6852,6 +7127,16 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         cfg.sound = !cfg.sound;
         putJson('kookkik-set', cfg);
         sound();
+        opts.onSettingsChanged?.({ ...cfg });
+        settings();
+      };
+    }
+    const stkBtn = dlg.querySelector<HTMLButtonElement>('#stk-toggle');
+    if (stkBtn) {
+      stkBtn.onclick = () => {
+        cfg.stockCountingEnabled = !cfg.stockCountingEnabled;
+        putJson('kookkik-set', cfg);
+        opts.onSettingsChanged?.({ ...cfg });
         settings();
       };
     }
@@ -6870,7 +7155,51 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
 
-    for (const f of folks) {
+    for (let fi = 0; fi < folks.length; fi++) {
+      const f = folks[fi];
+      if (fi === 0 && characterWalk) {
+        const [wx, wz] = characterWalk.waypoints[characterWalk.stepIndex];
+        const dx = wx - f.position.x;
+        const dz = wz - f.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.09) {
+          f.position.x = wx;
+          f.position.z = wz;
+          if (characterWalk.stepIndex < characterWalk.waypoints.length - 1) {
+            characterWalk.stepIndex++;
+          } else {
+            // ถึงหน้าเชลฟ์เป้าหมายแล้ว: หันหน้าเข้าหาเชลฟ์ หยุดนิ่ง เปล่งแสงสีเขียวมิ้น และเปิดรายการหมวดนั้น
+            f.rotation.y = Math.atan2(characterWalk.faceX - f.position.x, characterWalk.faceZ - f.position.z);
+            f.rotation.z = 0;
+            f.legs[0].rotation.x = 0;
+            f.legs[1].rotation.x = 0;
+            f.wait = 7.5;
+            const arrived = characterWalk;
+            characterWalk = null;
+            triggerShelfMintHighlight(arrived.group);
+            if (arrived.openPanel) {
+              opts.onOpenShelf?.({
+                item: arrived.item,
+                initialCategory: arrived.category,
+                highlightProductId: arrived.productId,
+                isStockRoomMode: Boolean(opts.isStockRoomMode?.()),
+              });
+            }
+            continue;
+          }
+        } else {
+          const step = Math.min(d, dt * 4.4);
+          f.position.x += (dx / d) * step;
+          f.position.z += (dz / d) * step;
+          f.rotation.y = Math.atan2(dx, dz);
+          const w = Math.sin(t * 14) * 0.72;
+          f.rotation.z = w * 0.08;
+          f.legs[0].rotation.x = w;
+          f.legs[1].rotation.x = -w;
+        }
+        continue;
+      }
+
       const idx = f.n ?? 0;
       const [x, z] = PATH[idx];
       const dx = x - f.position.x;
@@ -6895,6 +7224,24 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       f.legs[1].rotation.x = -w;
     }
 
+    // แอนิเมชันวงแสงไฮไลต์สีเขียวมิ้น (#5FB894) เมื่อนำทางไปที่เชลฟ์ 2-3 วินาที
+    if (navHighlightTimer > 0) {
+      navHighlightTimer = Math.max(0, navHighlightTimer - dt);
+      const progress = 1 - navHighlightTimer / NAV_HIGHLIGHT_DURATION;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 7.5);
+      const fade = navHighlightTimer < 0.55 ? navHighlightTimer / 0.55 : 1;
+      navGlowMat.opacity = (0.14 + pulse * 0.16) * fade;
+      navRingMat.opacity = (0.45 + pulse * 0.4) * fade;
+      const baseScale = Math.max(0.9, Math.max(navSize.x, navSize.z) * 0.65);
+      const ringScale = baseScale * (1 + Math.sin(progress * Math.PI * 3) * 0.12);
+      navRing.scale.set(ringScale, 1, ringScale);
+      if (navHighlightTimer <= 0) {
+        navHelper.visible = false;
+        navGlow.visible = false;
+        navRing.visible = false;
+      }
+    }
+
     bear.position.y = Math.abs(Math.sin(t * 2.5)) * 0.06;
     bear.rotation.z = Math.sin(t * 2) * 0.07;
 
@@ -6914,14 +7261,16 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       m.emissiveIntensity = Math.sin(t * 4 + i * 1.6) > 0 ? 1 : 0.15;
     });
 
-    // แอนิเมชันหมุนเปิด/ปิดประตูหลังร้าน (ห้องสต็อค)
-    const targetBackDoorAngle = stockUnlocked ? Math.PI * 0.56 : 0;
-    backDoorPivot.rotation.y += (targetBackDoorAngle - backDoorPivot.rotation.y) * Math.min(1, dt * 7);
+    // แสดงป้าย EXIT เหนือประตูเฉพาะเมื่อเจ้าของร้านล็อกอินเข้าสู่โหมดหลังร้านแล้วเท่านั้น
+    ownerExitSignGroup.visible = stockUnlocked && Boolean(opts.isStockRoomMode?.());
 
     if (fly) {
-      cam.position.lerp(fly.p, 0.08);
-      oc.target.lerp(fly.t, 0.08);
-      if (cam.position.distanceTo(fly.p) < 0.15) {
+      const fAlpha = 1 - Math.exp(-9.5 * dt);
+      cam.position.lerp(fly.p, fAlpha);
+      oc.target.lerp(fly.t, fAlpha);
+      if (cam.position.distanceTo(fly.p) < 0.04 && oc.target.distanceTo(fly.t) < 0.04) {
+        cam.position.copy(fly.p);
+        oc.target.copy(fly.t);
         const i = fly.it;
         fly = null;
         if (i) shelf(i);
@@ -6983,6 +7332,18 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       (hoverHelper.material as THREE.Material).dispose();
       hoverGlowGeo.dispose();
       hoverGlowMat.dispose();
+      navHelper.geometry.dispose();
+      (navHelper.material as THREE.Material).dispose();
+      navGlowGeo.dispose();
+      navGlowMat.dispose();
+      navRingGeo.dispose();
+      navRingMat.dispose();
+      exitSignFrameGeo.dispose();
+      exitSignFrameMat.dispose();
+      exitFaceGeo.dispose();
+      exitFaceMat.dispose();
+      exitTx.dispose();
+      oc.removeEventListener('start', onOrbitStart);
       oc.dispose();
       R.dispose();
       if (R.domElement.parentElement) {
@@ -6992,19 +7353,70 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     getProducts() {
       return data.products.map((p) => ({ ...p }));
     },
+    setProducts(nextProducts: ShopProduct[]) {
+      data.products = nextProducts.map((p) => {
+        const matchedItem = data.items.find((it) => it.code && it.code.toUpperCase() === p.zone.toUpperCase());
+        return normalizeProduct(p, matchedItem?.name);
+      });
+      save();
+    },
+    getItems() {
+      return data.items.map((it) => ({ ...it }));
+    },
+    getSettings() {
+      return { ...cfg };
+    },
+    setStockCountingEnabled(enabled: boolean) {
+      cfg.stockCountingEnabled = Boolean(enabled);
+      putJson('kookkik-set', cfg);
+      opts.onSettingsChanged?.({ ...cfg });
+    },
     goToZone(zoneCode: string) {
       const code = zoneCode.toUpperCase();
       const it = data.items.find((i) => i.code && i.code.toUpperCase() === code);
       if (!it) return false;
       if (dlg.open) dlg.close();
-      go(it);
+      go(it, false);
       return true;
     },
+    navigateCharacterToShelf,
     syncMemberAvatar,
     focusMemberAvatar,
     unlockStockRoom,
     lockStockRoom,
-    focusStockRoom,
+    exitEditMode() {
+      if (edit) {
+        edit = false;
+        select(null);
+        opts.modeBtn.textContent = '🛠️ จัดร้าน';
+        opts.addBtn.hidden = true;
+      }
+      clearHover();
+      if (dlg.open) dlg.close();
+    },
+    enterStockRoomShopView() {
+      clearHover();
+      if (dlg.open) dlg.close();
+      setFocusedState(null);
+      setDoor(false, true);
+    },
+    openFocusedModal() {
+      if (focusedItemRef && focusedItemRef.code) {
+        if (opts.onOpenShelf) {
+          opts.onOpenShelf({
+            item: focusedItemRef,
+            isStockRoomMode: Boolean(opts.isStockRoomMode?.()),
+          });
+        } else {
+          shelf(focusedItemRef);
+        }
+      }
+    },
+    exitFocusView() {
+      clearHover();
+      setFocusedState(null);
+      setDoor(false, true);
+    },
     closeNativeDialog() {
       clearHover();
       if (dlg.open) dlg.close();

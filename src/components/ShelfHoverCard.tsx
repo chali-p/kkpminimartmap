@@ -57,7 +57,7 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
       ref={cardRef}
       role="status"
       aria-live="polite"
-      className="fixed z-40 pointer-events-none select-none w-[286px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#FAF6F0]/95 backdrop-blur-md border-2 border-[#5FB894] shadow-[0_12px_32px_rgba(74,58,48,0.22)] px-3.5 py-3 text-[#4a3a30] transition-[opacity,transform] duration-150"
+      className="fixed z-40 pointer-events-none select-none w-[286px] max-w-[calc(100vw-24px)] rounded-2xl bg-[#FAF6F0] border-2 border-[#5FB894] shadow-[0_12px_32px_rgba(74,58,48,0.22)] px-3.5 py-3 text-[#4a3a30] transition-[opacity,transform] duration-150"
       style={{
         left: `${pos.left}px`,
         top: `${pos.top}px`,
@@ -133,9 +133,10 @@ export function ShelfHoverCard({ info }: ShelfHoverCardProps) {
                 className="flex items-center justify-between gap-2 text-[11.5px] bg-white/80 rounded-lg px-2 py-1 border border-[#eee0d0]"
               >
                 <span className="truncate text-[#4a3a30] font-medium">
-                  ชั้น {p.shelf_level} · {p.name}
+                  {p.shelf_level != null ? `ชั้น ${p.shelf_level} · ` : ''}
+                  {p.name}
                 </span>
-                <span className="shrink-0 font-bold text-[#D96B43]">
+                <span className="shrink-0 font-bold text-[#D96B43] tabular-nums">
                   {p.price}฿
                 </span>
               </div>

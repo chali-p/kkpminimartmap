@@ -7,13 +7,29 @@ import {
   loadMemberStore,
   saveMemberStore,
 } from './member/memberStore';
+import { CartModal } from './components/CartModal';
 import { ChibiPortrait } from './components/ChibiPortrait';
+import { CustomerShelfModal } from './components/CustomerShelfModal';
 import { MemberModal } from './components/MemberModal';
 import { ShelfHoverCard } from './components/ShelfHoverCard';
+import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
 import { StaffPinModal } from './components/StaffPinModal';
+import { StockRoomShelfModal } from './components/StockRoomShelfModal';
 import {
+  CartItem,
+  ShopSettingsState,
+  loadCart,
+  loadShelfCategoriesMap,
+  loadShopSettings,
+  saveCart,
+  saveShelfCategoriesMap,
+} from './shop3d/catalogStore';
+import {
+  FocusedObjectInfo,
   HoveredShelfInfo,
+  OpenShelfPayload,
   ShopEngineController,
+  ShopItem,
   ShopProduct,
   createShopEngine,
 } from './shop3d/createShopEngine';
@@ -38,9 +54,24 @@ export default function App() {
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [staffPinModalOpen, setStaffPinModalOpen] = useState(false);
   const [stockUnlocked, setStockUnlocked] = useState(false);
+  const [stockRoomMode, setStockRoomMode] = useState(false);
+  const [ownerMenuOpen, setOwnerMenuOpen] = useState(false);
+  const ownerMenuRef = useRef<HTMLDivElement | null>(null);
+  const [shopSettings, setShopSettings] = useState<ShopSettingsState>(() => loadShopSettings());
+
+  const [shopItems, setShopItems] = useState<ShopItem[]>([]);
   const [products, setProducts] = useState<ShopProduct[]>([]);
+  const [customCategoriesMap, setCustomCategoriesMap] = useState<Record<string, string[]>>(() =>
+    loadShelfCategoriesMap()
+  );
+
+  const [cart, setCart] = useState<CartItem[]>(() => loadCart());
+  const [cartOpen, setCartOpen] = useState(false);
+  const [activeShelfPanel, setActiveShelfPanel] = useState<OpenShelfPayload | null>(null);
+
   const [webglError, setWebglError] = useState(false);
   const [hoveredShelf, setHoveredShelf] = useState<HoveredShelfInfo | null>(null);
+  const [focusedObject, setFocusedObject] = useState<FocusedObjectInfo | null>(null);
 
   const memberStoreRef = useRef(memberStore);
   memberStoreRef.current = memberStore;
@@ -51,6 +82,15 @@ export default function App() {
   const staffPinModalOpenRef = useRef(staffPinModalOpen);
   staffPinModalOpenRef.current = staffPinModalOpen;
 
+  const cartOpenRef = useRef(cartOpen);
+  cartOpenRef.current = cartOpen;
+
+  const stockRoomModeRef = useRef(stockRoomMode);
+  stockRoomModeRef.current = stockRoomMode;
+
+  const activeShelfPanelRef = useRef(activeShelfPanel);
+  activeShelfPanelRef.current = activeShelfPanel;
+
   const updateMemberStore = useCallback((updater: (prev: MemberStoreState) => MemberStoreState) => {
     setMemberStore((prev) => {
       const next = updater(prev);
@@ -59,9 +99,22 @@ export default function App() {
     });
   }, []);
 
+  const updateCart = useCallback((updater: (prev: CartItem[]) => CartItem[]) => {
+    setCart((prev) => {
+      const next = updater(prev);
+      saveCart(next);
+      return next;
+    });
+  }, []);
+
   const currentMember: Member | null = useMemo(
     () => memberStore.list.find((m) => m.pin === memberStore.cur) || null,
     [memberStore]
+  );
+
+  const cartTotalCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.qty, 0),
+    [cart]
   );
 
   const handleToggleFav = useCallback(
@@ -82,6 +135,57 @@ export default function App() {
       });
     },
     [updateMemberStore]
+  );
+
+  // Sync updated product prices/names into the customer's cart whenever owner edits catalog
+  const syncCartWithProducts = useCallback(
+    (nextProducts: ShopProduct[], items: ShopItem[]) => {
+      const productById = new Map<string, ShopProduct>();
+      for (const p of nextProducts) {
+        if (p.id) productById.set(p.id, p);
+      }
+      const shelfNameByCode = new Map<string, string>();
+      for (const it of items) {
+        if (it.code) shelfNameByCode.set(it.code.toUpperCase(), it.name || `เชลฟ์ ${it.code}`);
+      }
+      updateCart((prev) => {
+        let changed = false;
+        const next: CartItem[] = [];
+        for (const c of prev) {
+          const live = productById.get(c.productId);
+          if (!live) {
+            changed = true;
+            continue;
+          }
+          const nextZone = live.zone.toUpperCase();
+          const nextShelfName = shelfNameByCode.get(nextZone) || c.shelfName;
+          const nextCategory = live.category || c.category;
+          if (
+            c.name !== live.name ||
+            c.price !== live.price ||
+            c.zone !== nextZone ||
+            c.shelfName !== nextShelfName ||
+            c.shelfLevel !== live.shelf_level ||
+            c.category !== nextCategory
+          ) {
+            changed = true;
+            next.push({
+              ...c,
+              name: live.name,
+              price: live.price,
+              zone: nextZone,
+              shelfName: nextShelfName,
+              shelfLevel: live.shelf_level,
+              category: nextCategory,
+            });
+          } else {
+            next.push(c);
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [updateCart]
   );
 
   useEffect(() => {
@@ -115,7 +219,12 @@ export default function App() {
       dayBtn: dayBtnRef.current,
       addBtn: addBtnRef.current,
       settingsBtn: settingsBtnRef.current,
-      isExternalModalOpen: () => memberModalOpenRef.current || staffPinModalOpenRef.current,
+      isExternalModalOpen: () =>
+        memberModalOpenRef.current ||
+        staffPinModalOpenRef.current ||
+        cartOpenRef.current ||
+        Boolean(activeShelfPanelRef.current?.isStockRoomMode),
+      isStockRoomMode: () => stockRoomModeRef.current,
       getCurrentMemberFavs: () => {
         const cur = memberStoreRef.current.cur;
         if (!cur) return null;
@@ -125,18 +234,54 @@ export default function App() {
       onToggleMemberFav: handleToggleFav,
       onProductsChanged: () => {
         if (engineRef.current) {
-          setProducts(engineRef.current.getProducts());
+          const nextProducts = engineRef.current.getProducts();
+          const nextItems = engineRef.current.getItems();
+          setProducts(nextProducts);
+          setShopItems(nextItems);
+          syncCartWithProducts(nextProducts, nextItems);
         }
+      },
+      onOpenShelf: (payload) => {
+        setHoveredShelf(null);
+        setCartOpen(false);
+        setMemberModalOpen(false);
+        setActiveShelfPanel(payload);
+      },
+      onSettingsChanged: (nextSettings) => {
+        setShopSettings(nextSettings);
       },
       onHoverShelf: (info) => {
         setHoveredShelf(info);
       },
+      onFocusChange: (info) => {
+        setFocusedObject(info);
+      },
       onRequestStaffPin: () => {
         setHoveredShelf(null);
+        setActiveShelfPanel(null);
         setStaffPinModalOpen(true);
       },
       onStockLockChanged: (unlocked) => {
         setStockUnlocked(unlocked);
+        if (!unlocked) {
+          setStockRoomMode(false);
+          setActiveShelfPanel((prev) => (prev?.isStockRoomMode ? null : prev));
+        }
+      },
+      onEnterOwnerMode: () => {
+        setHoveredShelf(null);
+        setCartOpen(false);
+        setMemberModalOpen(false);
+        setActiveShelfPanel(null);
+        setOwnerMenuOpen(false);
+        setStockRoomMode(true);
+      },
+      onExitOwnerMode: () => {
+        setOwnerMenuOpen(false);
+        setStockRoomMode(false);
+        setActiveShelfPanel(null);
+        setHoveredShelf(null);
+        engineRef.current?.exitEditMode();
       },
     });
 
@@ -145,6 +290,8 @@ export default function App() {
       setWebglError(true);
     } else {
       setProducts(engine.getProducts());
+      setShopItems(engine.getItems());
+      setShopSettings(engine.getSettings());
       // Sync initial logged-in member's 3D chibi avatar into the shop immediately
       const cur = memberStoreRef.current.cur;
       const active = cur ? memberStoreRef.current.list.find((m) => m.pin === cur) || null : null;
@@ -155,7 +302,26 @@ export default function App() {
       engine.destroy();
       engineRef.current = null;
     };
-  }, [handleToggleFav]);
+  }, [handleToggleFav, syncCartWithProducts]);
+
+  // Close owner settings dropdown when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!ownerMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (ownerMenuRef.current && !ownerMenuRef.current.contains(e.target as Node)) {
+        setOwnerMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOwnerMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [ownerMenuOpen]);
 
   // Automatically sync logged-in member's 3D chibi outfit into the walking 3D shop character
   useEffect(() => {
@@ -173,6 +339,8 @@ export default function App() {
   const handleOpenMemberModal = () => {
     setHoveredShelf(null);
     setStaffPinModalOpen(false);
+    setCartOpen(false);
+    setActiveShelfPanel(null);
     engineRef.current?.closeNativeDialog();
     if (engineRef.current) {
       setProducts(engineRef.current.getProducts());
@@ -180,24 +348,134 @@ export default function App() {
     setMemberModalOpen(true);
   };
 
-  const handleStockButtonClick = () => {
+  const handleOpenCart = () => {
     setHoveredShelf(null);
+    setStaffPinModalOpen(false);
+    setMemberModalOpen(false);
     engineRef.current?.closeNativeDialog();
-    if (stockUnlocked) {
-      engineRef.current?.focusStockRoom();
-    } else {
-      setStaffPinModalOpen(true);
-    }
+    setCartOpen(true);
+  };
+
+  const handleExitStockRoomMode = () => {
+    setOwnerMenuOpen(false);
+    setStockRoomMode(false);
+    setActiveShelfPanel(null);
+    setHoveredShelf(null);
+    engineRef.current?.exitEditMode();
   };
 
   const handleStaffPinSuccess = () => {
     setStaffPinModalOpen(false);
+    setOwnerMenuOpen(false);
     engineRef.current?.unlockStockRoom();
   };
 
   const handleLockStockRoom = () => {
+    setOwnerMenuOpen(false);
+    setStockRoomMode(false);
+    setActiveShelfPanel(null);
     engineRef.current?.lockStockRoom();
   };
+
+  const handleAddToCart = useCallback(
+    (product: ShopProduct, shelfItem: ShopItem) => {
+      const pid = product.id || `${product.zone}-${product.name}`;
+      const zone = (product.zone || shelfItem.code || '').toUpperCase();
+      updateCart((prev) => {
+        const existing = prev.find((c) => c.productId === pid);
+        if (existing) {
+          return prev.map((c) => (c.productId === pid ? { ...c, qty: c.qty + 1 } : c));
+        }
+        return [
+          ...prev,
+          {
+            productId: pid,
+            name: product.name,
+            price: product.price,
+            qty: 1,
+            zone,
+            shelfName: shelfItem.name || `เชลฟ์ ${zone}`,
+            shelfLevel: product.shelf_level,
+            category: product.category || 'สินค้าทั่วไป',
+          },
+        ];
+      });
+    },
+    [updateCart]
+  );
+
+  const handleIncrementCart = useCallback(
+    (productId: string) => {
+      updateCart((prev) =>
+        prev.map((c) => (c.productId === productId ? { ...c, qty: c.qty + 1 } : c))
+      );
+    },
+    [updateCart]
+  );
+
+  const handleDecrementCart = useCallback(
+    (productId: string) => {
+      updateCart((prev) =>
+        prev
+          .map((c) => (c.productId === productId ? { ...c, qty: c.qty - 1 } : c))
+          .filter((c) => c.qty > 0)
+      );
+    },
+    [updateCart]
+  );
+
+  const handleRemoveCartItem = useCallback(
+    (productId: string) => {
+      updateCart((prev) => prev.filter((c) => c.productId !== productId));
+    },
+    [updateCart]
+  );
+
+  const handleClearCart = useCallback(() => {
+    updateCart(() => []);
+  }, [updateCart]);
+
+  const handleSearchSelect = useCallback((target: SearchNavigationTarget) => {
+    setHoveredShelf(null);
+    setCartOpen(false);
+    setMemberModalOpen(false);
+    setActiveShelfPanel(null);
+    engineRef.current?.navigateCharacterToShelf(target.zone, {
+      category: target.category,
+      productId: target.productId,
+      openPanel: true,
+    });
+  }, []);
+
+  const handleNavigateFromCart = useCallback(
+    (zoneCode: string, category?: string, productId?: string) => {
+      setCartOpen(false);
+      setActiveShelfPanel(null);
+      engineRef.current?.navigateCharacterToShelf(zoneCode, {
+        category,
+        productId,
+        openPanel: true,
+      });
+    },
+    []
+  );
+
+  const handleAddCustomCategory = useCallback((zoneCode: string, categoryName: string) => {
+    const code = zoneCode.toUpperCase().trim();
+    const clean = categoryName.trim();
+    if (!code || !clean) return;
+    setCustomCategoriesMap((prev) => {
+      const existing = prev[code] || [];
+      if (existing.includes(clean)) return prev;
+      const next = { ...prev, [code]: [...existing, clean] };
+      saveShelfCategoriesMap(next);
+      return next;
+    });
+  }, []);
+
+  const handleSaveProducts = useCallback((nextProducts: ShopProduct[]) => {
+    engineRef.current?.setProducts(nextProducts);
+  }, []);
 
   const handleLogin = (pin: string): string | null => {
     if (!/^\d{4}$/.test(pin)) return 'กรอกตัวเลขให้ครบ 4 หลัก';
@@ -263,12 +541,18 @@ export default function App() {
   };
 
   const handleGoToZone = (zoneCode: string) => {
-    engineRef.current?.goToZone(zoneCode);
+    engineRef.current?.navigateCharacterToShelf(zoneCode, { openPanel: true });
   };
 
   const handleFocusMyAvatar = () => {
     engineRef.current?.focusMemberAvatar();
   };
+
+  const anyBlockingModalOpen =
+    memberModalOpen ||
+    staffPinModalOpen ||
+    cartOpen ||
+    Boolean(activeShelfPanel?.isStockRoomMode);
 
   return (
     <div ref={containerRef} className="kk-root relative w-full h-full overflow-hidden">
@@ -283,7 +567,18 @@ export default function App() {
         </div>
       )}
 
-      {/* Top-right toolbar: customers see only navigation & member card signup; all settings unlock via the back stock door */}
+      {/* Top-left customer product/category search with 3D character auto-walk */}
+      {!stockRoomMode && !webglError && (
+        <ShopSearchBar
+          items={shopItems}
+          products={products}
+          customCategoriesMap={customCategoriesMap}
+          disabled={anyBlockingModalOpen}
+          onSelectTarget={handleSearchSelect}
+        />
+      )}
+
+      {/* Top-right toolbar: front page shows only navigation, member card (+ cart when items added); Owner Mode collapses all settings into a clean dropdown */}
       <div id="bar" ref={barRef}>
         <button
           id="door"
@@ -303,62 +598,133 @@ export default function App() {
         >
           OUT
         </button>
-        <button
-          id="member-btn"
-          type="button"
-          onClick={handleOpenMemberModal}
-          className={currentMember ? 'border-[#5FB894]!' : ''}
-          aria-label={
-            currentMember ? `บัตรสมาชิกคุณ ${currentMember.name}` : 'เข้าสู่ระบบ / สมัครสมาชิก'
+        {!stockRoomMode && cartTotalCount > 0 && (
+          <button
+            id="cart-btn"
+            type="button"
+            onClick={handleOpenCart}
+            className="border-[#D96B43]!"
+            aria-label={`ตะกร้าจำลองทดราคา (${cartTotalCount} ชิ้น)`}
+          >
+            <span>🛒 ตะกร้า</span>
+            <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#D96B43] text-white text-[11px] font-bold tabular-nums">
+              {cartTotalCount}
+            </span>
+          </button>
+        )}
+        {!stockRoomMode && (
+          <button
+            id="member-btn"
+            type="button"
+            onClick={handleOpenMemberModal}
+            className={currentMember ? 'border-[#5FB894]!' : ''}
+            aria-label={
+              currentMember ? `บัตรสมาชิกคุณ ${currentMember.name}` : 'เข้าสู่ระบบ / สมัครสมาชิก'
+            }
+          >
+            {currentMember ? (
+              <>
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#FAF6F0] border border-[#5FB894] overflow-hidden shrink-0">
+                  <ChibiPortrait
+                    appearance={currentMember.card.avatar}
+                    className="w-6 h-6 scale-125"
+                  />
+                </span>
+                <span>{currentMember.name}</span>
+              </>
+            ) : (
+              '🪪 สมาชิก / บัตรสมาชิก'
+            )}
+          </button>
+        )}
+
+        {/* Owner back-of-shop settings dropdown (always mounted for engine button refs, visible only in Owner Mode) */}
+        <div
+          ref={ownerMenuRef}
+          className={
+            stockRoomMode && stockUnlocked ? 'relative pointer-events-auto' : 'hidden'
           }
         >
-          {currentMember ? (
-            <>
-              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#FAF6F0] border border-[#5FB894] overflow-hidden shrink-0">
-                <ChibiPortrait
-                  appearance={currentMember.card.avatar}
-                  className="w-6 h-6 scale-125"
-                />
-              </span>
-              <span>{currentMember.name}</span>
-            </>
-          ) : (
-            '🪪 สมาชิก / บัตรสมาชิก'
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setOwnerMenuOpen((v) => !v)}
+            className="bg-[#D96B43]! border-[#b84c25]! text-white! font-bold"
+            aria-expanded={ownerMenuOpen}
+            aria-haspopup="menu"
+          >
+            <span>⚙️ ตั้งค่าหลังร้าน</span>
+            <span className="text-xs ml-0.5">{ownerMenuOpen ? '▲' : '▼'}</span>
+          </button>
 
-        {/* Staff-only store settings & stock controls (hidden until unlocked at the back stock door) */}
-        <div className={stockUnlocked ? 'contents' : 'hidden'}>
-          <button id="mode" ref={modeBtnRef} type="button">
-            🛠️ จัดร้าน
-          </button>
-          <button id="add" ref={addBtnRef} type="button" hidden>
-            + เพิ่มของ
-          </button>
-          <button id="day" ref={dayBtnRef} type="button" aria-label="กลางวัน/กลางคืน">
-            🌙
-          </button>
-          <button id="settings" ref={settingsBtnRef} type="button" aria-label="ตั้งค่า">
-            ⚙️
-          </button>
-          <button
-            id="stock-btn"
-            type="button"
-            onClick={handleStockButtonClick}
-            className="border-[#5FB894]!"
-            aria-label="เข้าชมห้องสต็อคสินค้า"
+          <div
+            role="menu"
+            aria-label="เมนูตั้งค่าหลังร้าน"
+            className={`kk-owner-dropdown absolute right-0 mt-2 w-60 rounded-2xl bg-white border-2 border-[#D8B899] shadow-xl p-1.5 flex-col gap-0.5 z-30 ${
+              ownerMenuOpen ? 'flex' : 'hidden'
+            }`}
           >
-            📦 ห้องสต็อค
-          </button>
-          <button
-            id="stock-lock-btn"
-            type="button"
-            onClick={handleLockStockRoom}
-            className="border-[#D96B43]!"
-            aria-label="ล็อกประตูห้องสต็อค"
-          >
-            🔒 ล็อกสต็อค
-          </button>
+            <div className="px-2.5 py-1.5 text-[11px] font-bold text-[#8a7160] border-b border-[#efe3d4] mb-0.5">
+              เมนูเจ้าของร้าน
+            </div>
+
+            <button
+              id="mode"
+              ref={modeBtnRef}
+              type="button"
+              role="menuitem"
+            >
+              🛠️ จัดร้าน
+            </button>
+            <button
+              id="add"
+              ref={addBtnRef}
+              type="button"
+              role="menuitem"
+              hidden
+            >
+              + เพิ่มของ
+            </button>
+            <button
+              id="day"
+              ref={dayBtnRef}
+              type="button"
+              role="menuitem"
+              aria-label="สลับกลางวัน/กลางคืน"
+            >
+              🌙 กลางวัน / กลางคืน
+            </button>
+            <button
+              id="settings"
+              ref={settingsBtnRef}
+              type="button"
+              role="menuitem"
+              onClick={() => setOwnerMenuOpen(false)}
+              aria-label="ตั้งค่าร้านและระบบนับสต็อก"
+            >
+              ⚙️ ตั้งค่าร้าน &amp; นับสต็อก
+            </button>
+
+            <div className="my-1 border-t border-[#efe3d4]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              className="kk-mint"
+              onClick={handleExitStockRoomMode}
+            >
+              👁️ กลับหน้าแรกลูกค้า
+            </button>
+            <button
+              id="stock-lock-btn"
+              type="button"
+              role="menuitem"
+              className="kk-danger"
+              onClick={handleLockStockRoom}
+              aria-label="ล็อกหลังร้านและกลับหน้าแรก"
+            >
+              🔒 ล็อกหลังร้าน
+            </button>
+          </div>
         </div>
       </div>
 
@@ -374,9 +740,84 @@ export default function App() {
       </button>
 
       {/* Instant hover / touch shelf detail preview card */}
-      <ShelfHoverCard info={memberModalOpen || staffPinModalOpen ? null : hoveredShelf} />
+      <ShelfHoverCard
+        info={anyBlockingModalOpen || activeShelfPanel ? null : hoveredShelf}
+      />
 
-      {/* Native dialog for shelves, furniture editor, add item, and festival settings */}
+      {/* Compact bottom-center focus dock when inspecting a clicked object */}
+      {focusedObject && !anyBlockingModalOpen && !activeShelfPanel && (
+        <div
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 max-w-[94vw] px-3.5 py-2 rounded-full bg-[#FAF6F0] border-2 border-[#e6d5c1] shadow-lg text-[#4a3a30]"
+          role="region"
+          aria-label="มุมมองเฉพาะจุด"
+        >
+          {focusedObject.code && (
+            <span className="px-2 py-0.5 rounded-full bg-[#5FB894] text-white text-xs font-bold shrink-0">
+              {focusedObject.code}
+            </span>
+          )}
+          <span className="text-sm font-bold truncate max-w-[42vw] sm:max-w-[260px]">
+            {focusedObject.title}
+          </span>
+          {focusedObject.canOpenModal && (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.openFocusedModal()}
+              className="px-3 py-1 rounded-full bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 active:scale-95 transition shrink-0 cursor-pointer"
+            >
+              {stockRoomMode ? '📦 จัดการสินค้า' : '📋 ดูสินค้า'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => engineRef.current?.exitFocusView()}
+            className="px-3 py-1 rounded-full bg-white border border-[#dccab5] text-[#6b4f3f] text-xs font-bold hover:bg-[#f3eae0] active:scale-95 transition shrink-0 cursor-pointer"
+          >
+            ✕ ภาพรวม
+          </button>
+        </div>
+      )}
+
+      {/* Customer category-first shelf drawer */}
+      <CustomerShelfModal
+        item={activeShelfPanel && !activeShelfPanel.isStockRoomMode ? activeShelfPanel.item : null}
+        initialCategory={activeShelfPanel?.initialCategory}
+        highlightProductId={activeShelfPanel?.highlightProductId}
+        products={products}
+        customCategoriesMap={customCategoriesMap}
+        stockCountingEnabled={shopSettings.stockCountingEnabled}
+        cart={cart}
+        memberFavs={currentMember ? currentMember.favs : null}
+        onAddToCart={handleAddToCart}
+        onToggleFav={handleToggleFav}
+        onOpenCart={handleOpenCart}
+        onClose={() => setActiveShelfPanel(null)}
+      />
+
+      {/* Owner Stock Room Mode shelf category + table editor + bulk import modal */}
+      <StockRoomShelfModal
+        item={activeShelfPanel && activeShelfPanel.isStockRoomMode ? activeShelfPanel.item : null}
+        products={products}
+        customCategoriesMap={customCategoriesMap}
+        stockCountingEnabled={shopSettings.stockCountingEnabled}
+        onAddCategory={handleAddCustomCategory}
+        onSaveProducts={handleSaveProducts}
+        onClose={() => setActiveShelfPanel(null)}
+      />
+
+      {/* Price-Estimator Cart Modal (no online checkout) */}
+      <CartModal
+        open={cartOpen}
+        items={cart}
+        onIncrement={handleIncrementCart}
+        onDecrement={handleDecrementCart}
+        onRemove={handleRemoveCartItem}
+        onClearAll={handleClearCart}
+        onNavigateToShelf={handleNavigateFromCart}
+        onClose={() => setCartOpen(false)}
+      />
+
+      {/* Native dialog for furniture editor, add item, stock racks, and festival/stock-counting settings */}
       <dialog id="dlg" ref={dlgRef} />
 
       {/* Staff-only 6-digit PIN modal for Backroom Stock Area */}

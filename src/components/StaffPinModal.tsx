@@ -107,10 +107,10 @@ export function StaffPinModal({ open, onClose, onSuccess }: StaffPinModalProps) 
             </div>
             <div>
               <h3 className="text-[18px] font-bold text-[#4a3a30] leading-tight">
-                ห้องสต็อคสินค้า
+                โหมดเจ้าของร้าน / จัดการสินค้า
               </h3>
               <p className="text-[12.5px] font-bold text-[#D96B43] mt-0.5">
-                ขอสงวนเข้าได้แค่พนักงาน
+                เฉพาะเจ้าของร้านและพนักงาน
               </p>
             </div>
           </div>

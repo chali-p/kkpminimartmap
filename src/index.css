@@ -97,6 +97,43 @@
   display: none !important;
 }
 
+#bar .kk-owner-dropdown button {
+  width: 100%;
+  justify-content: flex-start;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-align: left;
+}
+
+#bar .kk-owner-dropdown button:hover {
+  background: #FAF6F0;
+  border-color: #eadbc8;
+  filter: none;
+}
+
+#bar .kk-owner-dropdown button.kk-danger {
+  color: #b83d1c;
+}
+
+#bar .kk-owner-dropdown button.kk-danger:hover {
+  background: #fdeee9;
+  border-color: #f3c4b3;
+}
+
+#bar .kk-owner-dropdown button.kk-mint {
+  color: #1f6b4e;
+}
+
+#bar .kk-owner-dropdown button.kk-mint:hover {
+  background: #eaf7f1;
+  border-color: #bfe4d3;
+}
+
 #pen,
 .h {
   position: fixed;
