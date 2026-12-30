@@ -1704,8 +1704,10 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Real-time Supabase Loading / Success / Error Notification Toast */}
-      <SyncToastBanner toast={syncToast} onDismiss={dismissSyncToast} />
+      {/* Real-time Supabase Loading / Success / Error Notification Toast (Staff Mode only) */}
+      {stockUnlocked && (stockRoomMode || (Boolean(qrShelfCode) && qrShelfMode === 'staff')) && (
+        <SyncToastBanner toast={syncToast} onDismiss={dismissSyncToast} />
+      )}
     </div>
   );
 }
