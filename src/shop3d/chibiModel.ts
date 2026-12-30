@@ -101,7 +101,7 @@ function roundedBoxGeo(w: number, h: number, d: number): THREE.ExtrudeGeometry {
     depth: d - 2 * b,
     bevelThickness: b,
     bevelSize: b,
-    bevelSegments: 2,
+    bevelSegments: 1,
   });
   g.translate(0, 0, -(d - 2 * b) / 2);
   return (sharedGeoCache[k] = g);
@@ -329,7 +329,7 @@ function ensurePortraitPipeline() {
       antialias: true,
       preserveDrawingBuffer: true,
     });
-    portraitRenderer.setSize(320, 320);
+    portraitRenderer.setSize(224, 224);
     portraitRenderer.setPixelRatio(1);
     portraitRenderer.setClearColor(0x000000, 0);
 
@@ -371,7 +371,10 @@ export function renderChibiPortraitDataUrl(
 
   portraitScene.add(rig);
   portraitRenderer.render(portraitScene, portraitCamera);
-  const dataUrl = portraitRenderer.domElement.toDataURL('image/png');
+  let dataUrl = portraitRenderer.domElement.toDataURL('image/webp', 0.8);
+  if (!dataUrl.startsWith('data:image/webp')) {
+    dataUrl = portraitRenderer.domElement.toDataURL('image/png');
+  }
   portraitScene.remove(rig);
 
   // Dispose per-render materials & unique geometries to keep memory flat

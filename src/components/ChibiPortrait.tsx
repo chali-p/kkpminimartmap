@@ -58,6 +58,8 @@ export const ChibiPortrait: React.FC<ChibiPortraitProps> = ({
     <img
       src={dataUrl}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       draggable={false}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

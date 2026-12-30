@@ -193,19 +193,57 @@ export function formatSupabaseError(err: unknown): string {
   return msg || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
 }
 
-const PAGE_SIZE = 1000;
+const PAGE_SIZE = 200;
+
+const LAYOUT_COLUMNS =
+  'id,item_type,code,name,room_zone,shelf_tiers,door_count,qr_path,x,z,rot,sx,sz,color';
+const PRODUCT_COLUMNS =
+  'id,name,size,price,zone,category,shelf_level,fridge_tier,barcode,image_url,hidden,stock';
+const CATEGORY_COLUMNS = 'zone_code,categories';
+const SETTINGS_COLUMNS = 'id,fest,sound,stock_counting_enabled';
+
+const CACHE_META_KEY = 'kkp_sb_cache_meta_v1';
+const BASELINE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes TTL for low-churn baseline tables
+
+interface CacheMetaState {
+  racksSeeded?: boolean;
+  categoriesSyncedAt?: number;
+  settingsSyncedAt?: number;
+}
+
+function readCacheMeta(): CacheMetaState {
+  try {
+    const raw = localStorage.getItem(CACHE_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as CacheMetaState;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCacheMeta(patch: Partial<CacheMetaState>): void {
+  try {
+    const next = { ...readCacheMeta(), ...patch };
+    localStorage.setItem(CACHE_META_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 async function fetchAllTableRows<T>(table: 'shop_layout_items' | 'shop_products'): Promise<T[]> {
   const sb = getSupabaseClient();
+  const columns: string = table === 'shop_layout_items' ? LAYOUT_COLUMNS : PRODUCT_COLUMNS;
   const rows: T[] = [];
   let from = 0;
   while (true) {
     const { data, error } = await sb
       .from(table)
-      .select('*')
+      .select(columns)
+      .order('id', { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
     if (error) throw error;
-    const batch = (data || []) as T[];
+    const batch = (data || []) as unknown as T[];
     rows.push(...batch);
     if (batch.length < PAGE_SIZE) break;
     from += PAGE_SIZE;
@@ -221,15 +259,16 @@ async function fetchAllTableIds(table: 'shop_layout_items' | 'shop_products'): P
     const { data, error } = await sb
       .from(table)
       .select('id')
-      .range(from, from + PAGE_SIZE - 1);
+      .order('id', { ascending: true })
+      .range(from, from + 1000 - 1);
     if (error) throw error;
     const batch = (data || []) as Array<{ id: string | null }>;
     for (const row of batch) {
       const cleanId = String(row.id || '').trim();
       if (cleanId) ids.add(cleanId);
     }
-    if (batch.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
+    if (batch.length < 1000) break;
+    from += 1000;
   }
   return ids;
 }
@@ -242,26 +281,46 @@ export interface SupabaseInitialSnapshot {
   seededFresh: boolean;
 }
 
-export async function fetchAndBootstrapSupabase(fallback: {
-  items: ShopItem[];
-  products: ShopProduct[];
-  categoriesMap: Record<string, string[]>;
-  settings: ShopSettingsState;
-}): Promise<SupabaseInitialSnapshot> {
+export async function fetchAndBootstrapSupabase(
+  fallback: {
+    items: ShopItem[];
+    products: ShopProduct[];
+    categoriesMap: Record<string, string[]>;
+    settings: ShopSettingsState;
+  },
+  options: { forceRefresh?: boolean } = {}
+): Promise<SupabaseInitialSnapshot> {
   const sb = getSupabaseClient();
+  const meta = readCacheMeta();
+  const now = Date.now();
+  const useCachedCategories =
+    !options.forceRefresh &&
+    Object.keys(fallback.categoriesMap).length > 0 &&
+    typeof meta.categoriesSyncedAt === 'number' &&
+    now - meta.categoriesSyncedAt < BASELINE_CACHE_TTL_MS;
+  const useCachedSettings =
+    !options.forceRefresh &&
+    typeof meta.settingsSyncedAt === 'number' &&
+    now - meta.settingsSyncedAt < BASELINE_CACHE_TTL_MS;
 
   const [dbLayoutRows, dbProductRows, catRes, setRes] = await Promise.all([
     fetchAllTableRows<DbLayoutItemRow>('shop_layout_items'),
     fetchAllTableRows<DbProductRow>('shop_products'),
-    sb.from('shelf_categories').select('*'),
-    sb.from('shop_settings').select('*').eq('id', 'default').maybeSingle(),
+    useCachedCategories
+      ? Promise.resolve({ data: null, error: null })
+      : sb.from('shelf_categories').select(CATEGORY_COLUMNS),
+    useCachedSettings
+      ? Promise.resolve({ data: null, error: null })
+      : sb.from('shop_settings').select(SETTINGS_COLUMNS).in('id', ['default', 'brand_visibility']),
   ]);
 
   if (catRes.error) throw catRes.error;
   if (setRes.error) throw setRes.error;
 
   const dbCatRows = (catRes.data || []) as DbCategoryRow[];
-  const dbSettingsRow = setRes.data as DbSettingsRow | null;
+  const dbSettingsRows = (setRes.data || []) as DbSettingsRow[];
+  const dbSettingsRow = dbSettingsRows.find((r) => r.id === 'default') || null;
+  const dbBrandRow = dbSettingsRows.find((r) => r.id === 'brand_visibility') || null;
 
   let seededFresh = false;
   let finalItems: ShopItem[];
@@ -298,7 +357,9 @@ export async function fetchAndBootstrapSupabase(fallback: {
     finalProducts = dbProductRows.map(mapDbRowToShopProduct);
   }
 
-  if (dbCatRows.length === 0 && Object.keys(fallback.categoriesMap).length > 0) {
+  if (useCachedCategories) {
+    finalCategories = fallback.categoriesMap;
+  } else if (dbCatRows.length === 0 && Object.keys(fallback.categoriesMap).length > 0) {
     const catPayload = Object.entries(fallback.categoriesMap).map(([zone_code, categories]) => ({
       zone_code: zone_code.toUpperCase(),
       categories,
@@ -308,47 +369,67 @@ export async function fetchAndBootstrapSupabase(fallback: {
       .upsert(catPayload, { onConflict: 'zone_code' });
     if (error) throw error;
     finalCategories = fallback.categoriesMap;
+    writeCacheMeta({ categoriesSyncedAt: now });
   } else {
     for (const row of dbCatRows) {
       finalCategories[String(row.zone_code).toUpperCase()] = Array.isArray(row.categories)
         ? row.categories.map(String)
         : [];
     }
+    writeCacheMeta({ categoriesSyncedAt: now });
   }
 
-  if (!dbSettingsRow) {
+  if (useCachedSettings) {
+    finalSettings = fallback.settings;
+  } else if (!dbSettingsRow) {
     const { error } = await sb.from('shop_settings').upsert(
-      {
-        id: 'default',
-        fest: fallback.settings.fest,
-        sound: fallback.settings.sound,
-        stock_counting_enabled: fallback.settings.stockCountingEnabled,
-      },
+      [
+        {
+          id: 'default',
+          fest: fallback.settings.fest,
+          sound: fallback.settings.sound,
+          stock_counting_enabled: fallback.settings.stockCountingEnabled,
+        },
+        {
+          id: 'brand_visibility',
+          fest: fallback.settings.showShopName ? 'show' : 'hide',
+          sound: Boolean(fallback.settings.showShopName),
+          stock_counting_enabled: false,
+        },
+      ],
       { onConflict: 'id' }
     );
     if (error) throw error;
     finalSettings = fallback.settings;
+    writeCacheMeta({ settingsSyncedAt: now });
   } else {
     finalSettings = {
       fest: String(dbSettingsRow.fest || 'normal'),
       sound: Boolean(dbSettingsRow.sound),
       stockCountingEnabled: Boolean(dbSettingsRow.stock_counting_enabled),
+      showShopName: dbBrandRow ? dbBrandRow.fest === 'show' : false,
     };
+    writeCacheMeta({ settingsSyncedAt: now });
   }
 
-  // Seed default backroom stock racks if empty (best-effort)
-  const rackCheck = await sb.from('stock_rack_counts').select('rack_code').limit(1);
-  if (!rackCheck.error && (rackCheck.data || []).length === 0) {
-    await sb.from('stock_rack_counts').upsert(
-      STOCK_RACKS.map((r) => ({
-        rack_code: r.code,
-        name: r.name,
-        target_zones: r.targetZones,
-        cartons: r.defaultCartons,
-        unit_label: r.unitLabel,
-      })),
-      { onConflict: 'rack_code' }
-    );
+  // Seed default backroom stock racks once (skip redundant query once cached in localStorage)
+  if (!meta.racksSeeded || options.forceRefresh) {
+    const rackCheck = await sb.from('stock_rack_counts').select('rack_code').limit(1);
+    if (!rackCheck.error) {
+      if ((rackCheck.data || []).length === 0) {
+        await sb.from('stock_rack_counts').upsert(
+          STOCK_RACKS.map((r) => ({
+            rack_code: r.code,
+            name: r.name,
+            target_zones: r.targetZones,
+            cartons: r.defaultCartons,
+            unit_label: r.unitLabel,
+          })),
+          { onConflict: 'rack_code' }
+        );
+      }
+      writeCacheMeta({ racksSeeded: true });
+    }
   }
 
   return {
@@ -444,12 +525,20 @@ export async function syncCategoriesToSupabase(
 export async function syncSettingsToSupabase(settings: ShopSettingsState): Promise<void> {
   const sb = getSupabaseClient();
   const { error } = await sb.from('shop_settings').upsert(
-    {
-      id: 'default',
-      fest: settings.fest,
-      sound: settings.sound,
-      stock_counting_enabled: settings.stockCountingEnabled,
-    },
+    [
+      {
+        id: 'default',
+        fest: settings.fest,
+        sound: settings.sound,
+        stock_counting_enabled: settings.stockCountingEnabled,
+      },
+      {
+        id: 'brand_visibility',
+        fest: settings.showShopName ? 'show' : 'hide',
+        sound: Boolean(settings.showShopName),
+        stock_counting_enabled: false,
+      },
+    ],
     { onConflict: 'id' }
   );
   if (error) throw error;
@@ -467,7 +556,7 @@ export async function fetchProductsFromSupabase(): Promise<ShopProduct[]> {
 
 export async function fetchCategoriesFromSupabase(): Promise<Record<string, string[]>> {
   const sb = getSupabaseClient();
-  const { data, error } = await sb.from('shelf_categories').select('*');
+  const { data, error } = await sb.from('shelf_categories').select(CATEGORY_COLUMNS);
   if (error) throw error;
   const map: Record<string, string[]> = {};
   for (const row of (data || []) as DbCategoryRow[]) {
@@ -475,6 +564,7 @@ export async function fetchCategoriesFromSupabase(): Promise<Record<string, stri
       ? row.categories.map(String)
       : [];
   }
+  writeCacheMeta({ categoriesSyncedAt: Date.now() });
   return map;
 }
 
@@ -482,16 +572,19 @@ export async function fetchSettingsFromSupabase(): Promise<ShopSettingsState | n
   const sb = getSupabaseClient();
   const { data, error } = await sb
     .from('shop_settings')
-    .select('*')
-    .eq('id', 'default')
-    .maybeSingle();
+    .select(SETTINGS_COLUMNS)
+    .in('id', ['default', 'brand_visibility']);
   if (error) throw error;
-  if (!data) return null;
-  const row = data as DbSettingsRow;
+  const rows = (data || []) as DbSettingsRow[];
+  const row = rows.find((r) => r.id === 'default');
+  if (!row) return null;
+  const brandRow = rows.find((r) => r.id === 'brand_visibility');
+  writeCacheMeta({ settingsSyncedAt: Date.now() });
   return {
     fest: String(row.fest || 'normal'),
     sound: Boolean(row.sound),
     stockCountingEnabled: Boolean(row.stock_counting_enabled),
+    showShopName: brandRow ? brandRow.fest === 'show' : false,
   };
 }
 

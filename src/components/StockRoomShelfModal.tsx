@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Camera,
   Check,
   ClipboardPaste,
   Download,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
 import { getCategoriesForShelf } from '../shop3d/catalogStore';
+import { compressImageFile, formatKbLabel } from '../lib/imageCompressor';
 import {
   ParsedImportRow,
   downloadImportTemplateCsv,
@@ -82,6 +84,14 @@ export function StockRoomShelfModal({
   const [draftLevel, setDraftLevel] = useState<string>('');
   const [draftTier, setDraftTier] = useState<string>('1');
   const [draftStock, setDraftStock] = useState('10');
+  const [draftImageUrl, setDraftImageUrl] = useState('');
+  const [imageCompressNote, setImageCompressNote] = useState<string | null>(null);
+  const [uploadingImageKey, setUploadingImageKey] = useState<string | null>(null);
+
+  // Progressive pagination for large tables (e.g. K1 99+ drinks)
+  const TABLE_PAGE_SIZE = 25;
+  const [visibleRowCount, setVisibleRowCount] = useState(TABLE_PAGE_SIZE);
+  const loadMoreRowsRef = useRef<HTMLDivElement | null>(null);
 
   // Bulk import state
   const [pasteText, setPasteText] = useState('');
@@ -104,6 +114,9 @@ export function StockRoomShelfModal({
     setK1Search('');
     setDraftLevel(openingK1 ? '1' : '');
     setDraftTier('1');
+    setDraftImageUrl('');
+    setImageCompressNote(null);
+    setVisibleRowCount(TABLE_PAGE_SIZE);
     setPasteText('');
     setPreviewRows([]);
     setImportError(null);
@@ -165,6 +178,32 @@ export function StockRoomShelfModal({
     return zoneProducts.filter((p) => (p.category || 'สินค้าทั่วไป') === selectedCategory);
   }, [isK1, k1FilteredProducts, zoneProducts, selectedCategory]);
 
+  useEffect(() => {
+    setVisibleRowCount(TABLE_PAGE_SIZE);
+  }, [selectedCategory, k1DoorFilter, k1TierFilter, k1Search, tab]);
+
+  const visibleCategoryProducts = useMemo(
+    () => categoryProducts.slice(0, visibleRowCount),
+    [categoryProducts, visibleRowCount]
+  );
+  const hasMoreRows = visibleRowCount < categoryProducts.length;
+
+  useEffect(() => {
+    if (!hasMoreRows || tab !== 'products') return;
+    const sentinel = loadMoreRowsRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleRowCount((prev) => Math.min(categoryProducts.length, prev + TABLE_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreRows, tab, categoryProducts.length]);
+
   if (!item) return null;
 
   const activeCategoryLabel = isK1
@@ -204,7 +243,7 @@ export function StockRoomShelfModal({
       shelf_level: isK1 ? k1DoorNum : draftLevel ? Number(draftLevel) : null,
       fridge_tier: isK1 ? k1TierNum : null,
       barcode: draftBarcode.trim(),
-      image_url: '',
+      image_url: draftImageUrl,
       hidden: false,
       stock: Math.max(0, Math.round(Number(draftStock) || 0)),
     };
@@ -212,6 +251,7 @@ export function StockRoomShelfModal({
     setDraftName('');
     setDraftPrice('');
     setDraftBarcode('');
+    setDraftImageUrl('');
     setDraftLevel(isK1 ? String(k1DoorFilter === 'all' ? k1DoorNum : k1DoorFilter) : '');
     if (isK1) {
       setDraftTier(String(k1TierFilter === 'all' ? k1TierNum : k1TierFilter));
@@ -224,6 +264,38 @@ export function StockRoomShelfModal({
     onSaveProducts(
       products.map((p) => (p.id === productId ? { ...p, ...patch } : p))
     );
+  };
+
+  const handleCompressedImagePick = async (
+    file: File | null,
+    target: { kind: 'draft' } | { kind: 'row'; productId: string }
+  ) => {
+    if (!file) return;
+    const key = target.kind === 'draft' ? '__draft__' : target.productId;
+    setUploadingImageKey(key);
+    setImageCompressNote(null);
+    try {
+      const result = await compressImageFile(file, {
+        maxWidth: 800,
+        quality: 0.75,
+        maxBytes: 150 * 1024,
+      });
+      if (target.kind === 'draft') {
+        setDraftImageUrl(result.dataUrl);
+      } else {
+        handleUpdateProduct(target.productId, { image_url: result.dataUrl });
+      }
+      const extLabel = result.mimeType === 'image/webp' ? 'WebP' : 'JPEG';
+      setImageCompressNote(
+        `บีบอัดรูปอัตโนมัติสำเร็จ (${extLabel} ${result.width}×${result.height}px · ${formatKbLabel(
+          result.compressedBytes
+        )})`
+      );
+    } catch {
+      setImageCompressNote('ไม่สามารถบีบอัดรูปภาพนี้ได้ กรุณาลองไฟล์รูปภาพอื่น');
+    } finally {
+      setUploadingImageKey(null);
+    }
   };
 
   const handleDeleteProduct = (productId: string) => {
@@ -729,13 +801,61 @@ export function StockRoomShelfModal({
                     เพิ่ม
                   </button>
                 </div>
+
+                {/* Optional auto-compressed photo upload for new product */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#f3eadf]">
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer">
+                      <Camera className="w-3.5 h-3.5 text-[#5FB894]" />
+                      {uploadingImageKey === '__draft__'
+                        ? 'กำลังบีบอัดรูป...'
+                        : draftImageUrl
+                        ? 'เปลี่ยนรูปสินค้า'
+                        : 'แนบ/ถ่ายรูปสินค้า (ย่อ WebP อัตโนมัติ)'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] || null;
+                          e.target.value = '';
+                          void handleCompressedImagePick(file, { kind: 'draft' });
+                        }}
+                      />
+                    </label>
+                    {draftImageUrl && (
+                      <div className="flex items-center gap-1.5">
+                        <img
+                          src={draftImageUrl}
+                          alt="ตัวอย่างรูปสินค้า"
+                          loading="lazy"
+                          decoding="async"
+                          className="w-8 h-8 rounded-lg object-cover border border-[#dccab5]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setDraftImageUrl('')}
+                          className="text-[11px] font-bold text-[#c9413b] hover:underline cursor-pointer"
+                        >
+                          ลบรูป
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {imageCompressNote && (
+                    <span className="text-[11px] font-semibold text-[#1f6b4e]">
+                      {imageCompressNote}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Single Editable Table */}
               <div className="rounded-2xl bg-white border border-[#e7d7c3] overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[660px]">
+                <table className="w-full text-left border-collapse min-w-[700px]">
                   <thead>
                     <tr className="bg-[#f7efe6] text-xs font-bold text-[#6b4f3f] border-b border-[#eadbc8]">
+                      <th className="py-2.5 px-2.5 w-14 text-center">รูป</th>
                       <th className="py-2.5 px-3">ชื่อสินค้า</th>
                       <th className="py-2.5 px-2.5 w-24">ราคาขาย</th>
                       <th className="py-2.5 px-2.5 w-36">บาร์โค้ด</th>
@@ -750,7 +870,7 @@ export function StockRoomShelfModal({
                     {categoryProducts.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={(stockCountingEnabled ? 7 : 6) + (isK1 ? 1 : 0)}
+                          colSpan={(stockCountingEnabled ? 8 : 7) + (isK1 ? 1 : 0)}
                           className="py-8 text-center text-xs text-[#8a7160]"
                         >
                           {isK1Searching
@@ -759,7 +879,7 @@ export function StockRoomShelfModal({
                         </td>
                       </tr>
                     ) : (
-                      categoryProducts.map((p) => {
+                      visibleCategoryProducts.map((p) => {
                         const pid = p.id || p.name;
                         const k1DoorNum = isK1 ? getK1DoorNumber(p) : null;
                         const k1TierNum = isK1 ? getK1TierNumber(p) : null;
@@ -768,6 +888,43 @@ export function StockRoomShelfModal({
                             key={pid}
                             className={p.hidden ? 'bg-[#fbf6f4] opacity-75' : 'bg-white'}
                           >
+                            <td className="py-2 px-2 text-center">
+                              <label
+                                className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-[#e2d2be] bg-[#FAF6F0] hover:border-[#5FB894] overflow-hidden cursor-pointer relative"
+                                title={
+                                  p.image_url
+                                    ? 'คลิกเพื่อเปลี่ยนรูปสินค้า (บีบอัด WebP อัตโนมัติ)'
+                                    : 'อัปโหลด/ถ่ายรูปสินค้า (บีบอัด WebP อัตโนมัติ)'
+                                }
+                              >
+                                {uploadingImageKey === pid ? (
+                                  <span className="text-[10px] font-bold text-[#5FB894]">...</span>
+                                ) : p.image_url ? (
+                                  <img
+                                    src={p.image_url}
+                                    alt={p.name}
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <Camera className="w-4 h-4 text-[#9c8473]" />
+                                )}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0] || null;
+                                    e.target.value = '';
+                                    void handleCompressedImagePick(file, {
+                                      kind: 'row',
+                                      productId: pid,
+                                    });
+                                  }}
+                                />
+                              </label>
+                            </td>
                             <td className="py-2 px-3">
                               <div className="flex items-center gap-2">
                                 {k1DoorNum !== null && (
@@ -928,6 +1085,24 @@ export function StockRoomShelfModal({
                     )}
                   </tbody>
                 </table>
+                {hasMoreRows && (
+                  <div
+                    ref={loadMoreRowsRef}
+                    className="py-3 px-4 border-t border-[#f1e6d8] bg-[#fcf9f4] flex items-center justify-center"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleRowCount((prev) =>
+                          Math.min(categoryProducts.length, prev + TABLE_PAGE_SIZE)
+                        )
+                      }
+                      className="px-4 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer tabular-nums"
+                    >
+                      โหลดเพิ่มอีก {Math.min(TABLE_PAGE_SIZE, categoryProducts.length - visibleRowCount)} รายการ (แสดงแล้ว {visibleCategoryProducts.length}/{categoryProducts.length})
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

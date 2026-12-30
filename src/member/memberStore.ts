@@ -8,41 +8,22 @@ import {
 } from '../shop3d/chibiModel';
 
 export type CardBgId =
+  | 'cream'
   | 'mint'
   | 'terracotta'
-  | 'cream'
-  | 'berry'
-  | 'butter'
+  | 'matcha'
   | 'sky'
+  | 'berry'
   | 'lavender'
-  | 'matcha';
-export type CardPatternId = 'dots' | 'checker' | 'stripes' | 'none';
-export type StickerTypeId =
-  | 'star'
-  | 'heart'
-  | 'icecream'
-  | 'candy'
-  | 'basket'
-  | 'clover'
-  | 'ribbon'
-  | 'flower'
-  | 'cupcake'
-  | 'boba';
+  | 'butter';
 
-export interface StickerPlacement {
-  id: string;
-  stickerId: StickerTypeId;
-  x: number; // percentage 8..92
-  y: number; // percentage 12..88
-  scale: number; // 0.8..1.35
-  rotate: number; // -25..25 deg
-}
+export type CardPatternId = 'none';
 
 export interface MemberCardStyle {
   avatar: ChibiAppearance;
   bgTheme: CardBgId;
   pattern: CardPatternId;
-  stickers: StickerPlacement[];
+  stickers: [];
 }
 
 export interface Member {
@@ -62,140 +43,96 @@ export interface MemberStoreState {
 export interface CardBgMeta {
   id: CardBgId;
   name: string;
-  from: string;
-  to: string;
+  bg: string;
   border: string;
   textColor: string;
   subTextColor: string;
   isLight: boolean;
 }
 
-export interface CardPatternMeta {
-  id: CardPatternId;
-  name: string;
-}
-
-export interface StickerMeta {
-  id: StickerTypeId;
-  label: string;
-  emoji: string;
-}
-
 export const CARD_BGS: CardBgMeta[] = [
+  {
+    id: 'cream',
+    name: 'ครีม',
+    bg: '#F8F4EE',
+    border: '#E0D4C4',
+    textColor: '#3E322B',
+    subTextColor: '#8B796C',
+    isLight: true,
+  },
   {
     id: 'mint',
     name: 'เขียวมิ้นต์',
-    from: '#5FB894',
-    to: '#439a77',
-    border: '#3f8f6f',
-    textColor: '#ffffff',
-    subTextColor: 'rgba(255,255,255,0.88)',
+    bg: '#529C7E',
+    border: '#44896D',
+    textColor: '#FFFFFF',
+    subTextColor: 'rgba(255,255,255,0.78)',
     isLight: false,
   },
   {
     id: 'terracotta',
-    name: 'ส้มอิฐอบอุ่น',
-    from: '#D96B43',
-    to: '#bd522d',
-    border: '#a84725',
-    textColor: '#ffffff',
-    subTextColor: 'rgba(255,255,255,0.88)',
-    isLight: false,
-  },
-  {
-    id: 'cream',
-    name: 'ครีมวานิลลา',
-    from: '#FAF6F0',
-    to: '#EFE3D1',
-    border: '#D8B899',
-    textColor: '#4a3a30',
-    subTextColor: '#7b6252',
-    isLight: true,
-  },
-  {
-    id: 'berry',
-    name: 'ชมพูสตรอว์ฯ',
-    from: '#ee8ea6',
-    to: '#d86d89',
-    border: '#c75c78',
-    textColor: '#ffffff',
-    subTextColor: 'rgba(255,255,255,0.9)',
-    isLight: false,
-  },
-  {
-    id: 'butter',
-    name: 'เหลืองพุดดิ้ง',
-    from: '#f9d976',
-    to: '#ecb846',
-    border: '#d6a02e',
-    textColor: '#4a3a30',
-    subTextColor: '#6f553c',
-    isLight: true,
-  },
-  {
-    id: 'sky',
-    name: 'ฟ้าโซดา',
-    from: '#72aee4',
-    to: '#518ec8',
-    border: '#437db5',
-    textColor: '#ffffff',
-    subTextColor: 'rgba(255,255,255,0.9)',
-    isLight: false,
-  },
-  {
-    id: 'lavender',
-    name: 'ม่วงเผือกนุ่ม',
-    from: '#b094e0',
-    to: '#8f70c7',
-    border: '#7e5fb8',
-    textColor: '#ffffff',
-    subTextColor: 'rgba(255,255,255,0.9)',
+    name: 'ส้มอิฐ',
+    bg: '#C56A4B',
+    border: '#B15A3C',
+    textColor: '#FFFFFF',
+    subTextColor: 'rgba(255,255,255,0.78)',
     isLight: false,
   },
   {
     id: 'matcha',
-    name: 'มัทฉะลาเต้',
-    from: '#88b475',
-    to: '#669454',
-    border: '#578246',
-    textColor: '#ffffff',
-    subTextColor: 'rgba(255,255,255,0.9)',
+    name: 'มัทฉะ',
+    bg: '#6E8E64',
+    border: '#5E7C55',
+    textColor: '#FFFFFF',
+    subTextColor: 'rgba(255,255,255,0.78)',
+    isLight: false,
+  },
+  {
+    id: 'sky',
+    name: 'ฟ้าหม่น',
+    bg: '#628DB5',
+    border: '#527BA1',
+    textColor: '#FFFFFF',
+    subTextColor: 'rgba(255,255,255,0.78)',
+    isLight: false,
+  },
+  {
+    id: 'berry',
+    name: 'ชมพูตุ่น',
+    bg: '#B67785',
+    border: '#A26573',
+    textColor: '#FFFFFF',
+    subTextColor: 'rgba(255,255,255,0.78)',
+    isLight: false,
+  },
+  {
+    id: 'lavender',
+    name: 'ม่วงหม่น',
+    bg: '#857AA3',
+    border: '#746990',
+    textColor: '#FFFFFF',
+    subTextColor: 'rgba(255,255,255,0.78)',
+    isLight: false,
+  },
+  {
+    id: 'butter',
+    name: 'โกโก้',
+    bg: '#473B34',
+    border: '#382E28',
+    textColor: '#FAF6F0',
+    subTextColor: 'rgba(250,246,240,0.72)',
     isLight: false,
   },
 ];
 
-export const CARD_PATTERNS: CardPatternMeta[] = [
-  { id: 'dots', name: 'จุดน่ารัก' },
-  { id: 'checker', name: 'ตารางร้าน' },
-  { id: 'stripes', name: 'ลายทาง' },
-  { id: 'none', name: 'พื้นเรียบ' },
-];
-
-export const STICKERS: StickerMeta[] = [
-  { id: 'star', label: 'ดาว', emoji: '⭐' },
-  { id: 'heart', label: 'หัวใจ', emoji: '💖' },
-  { id: 'icecream', label: 'ไอศกรีม', emoji: '🍦' },
-  { id: 'candy', label: 'ลูกอม', emoji: '🍬' },
-  { id: 'basket', label: 'ตะกร้า', emoji: '🧺' },
-  { id: 'clover', label: 'โคลเวอร์', emoji: '🍀' },
-  { id: 'ribbon', label: 'โบว์', emoji: '🎀' },
-  { id: 'flower', label: 'ดอกไม้', emoji: '🌸' },
-  { id: 'cupcake', label: 'คัพเค้ก', emoji: '🧁' },
-  { id: 'boba', label: 'ชานม', emoji: '🧋' },
-];
-
-export const MAX_STICKERS = 6;
 const STORAGE_KEY = 'kookkik-mem';
 
 export function createDefaultCardStyle(): MemberCardStyle {
   return {
     avatar: createDefaultChibiAppearance(),
-    bgTheme: 'mint',
-    pattern: 'dots',
-    stickers: [
-      { id: 'st-init-1', stickerId: 'star', x: 86, y: 22, scale: 1, rotate: 12 },
-      { id: 'st-init-2', stickerId: 'heart', x: 78, y: 74, scale: 0.95, rotate: -10 },
-    ],
+    bgTheme: 'cream',
+    pattern: 'none',
+    stickers: [],
   };
 }
 
@@ -206,10 +143,6 @@ export function generateMemberNo(existingCount: number): string {
 
 export function getCardBgMeta(id?: string): CardBgMeta {
   return CARD_BGS.find((b) => b.id === id) || CARD_BGS[0];
-}
-
-export function getStickerMeta(id?: string): StickerMeta {
-  return STICKERS.find((s) => s.id === id) || STICKERS[0];
 }
 
 export function getAccessoryLabel(id?: AccessoryId): string {
@@ -247,25 +180,9 @@ function normalizeMember(raw: Partial<Member>, index: number): Member {
   const bgTheme = CARD_BGS.some((b) => b.id === rawCard?.bgTheme)
     ? (rawCard!.bgTheme as CardBgId)
     : fallback.bgTheme;
-  const pattern = CARD_PATTERNS.some((p) => p.id === rawCard?.pattern)
-    ? (rawCard!.pattern as CardPatternId)
-    : fallback.pattern;
-  const stickers = Array.isArray(rawCard?.stickers)
-    ? rawCard!.stickers
-        .filter((s) => s && STICKERS.some((k) => k.id === s.stickerId))
-        .slice(0, MAX_STICKERS)
-        .map((s, i) => ({
-          id: s.id || `st-${i}-${Date.now()}`,
-          stickerId: s.stickerId,
-          x: Math.min(92, Math.max(8, Number(s.x) || 50)),
-          y: Math.min(88, Math.max(12, Number(s.y) || 50)),
-          scale: Math.min(1.35, Math.max(0.75, Number(s.scale) || 1)),
-          rotate: Math.min(30, Math.max(-30, Number(s.rotate) || 0)),
-        }))
-    : fallback.stickers;
 
   return {
-    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'สมาชิกกุ๊กกิ๊ก',
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'สมาชิก',
     pin: typeof raw.pin === 'string' ? raw.pin : '0000',
     memberNo:
       typeof raw.memberNo === 'string' && raw.memberNo.trim()
@@ -277,8 +194,8 @@ function normalizeMember(raw: Partial<Member>, index: number): Member {
     card: {
       avatar,
       bgTheme,
-      pattern,
-      stickers,
+      pattern: 'none',
+      stickers: [],
     },
   };
 }

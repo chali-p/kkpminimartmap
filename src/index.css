@@ -266,67 +266,6 @@
   margin: 8px 0;
 }
 
-/* Digital Member Card surface & pattern utilities */
-.kk-card-pattern-dots {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.24) 2px, transparent 2px);
-  background-size: 16px 16px;
-}
-
-.kk-card-pattern-dots-dark {
-  background-image: radial-gradient(rgba(74, 58, 48, 0.11) 2px, transparent 2px);
-  background-size: 16px 16px;
-}
-
-.kk-card-pattern-checker {
-  background-image:
-    linear-gradient(45deg, rgba(255, 255, 255, 0.12) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(255, 255, 255, 0.12) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.12) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.12) 75%);
-  background-size: 24px 24px;
-  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
-}
-
-.kk-card-pattern-checker-dark {
-  background-image:
-    linear-gradient(45deg, rgba(74, 58, 48, 0.06) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(74, 58, 48, 0.06) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(74, 58, 48, 0.06) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(74, 58, 48, 0.06) 75%);
-  background-size: 24px 24px;
-  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
-}
-
-.kk-card-pattern-stripes {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    rgba(255, 255, 255, 0.11),
-    rgba(255, 255, 255, 0.11) 10px,
-    transparent 10px,
-    transparent 20px
-  );
-}
-
-.kk-card-pattern-stripes-dark {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    rgba(74, 58, 48, 0.06),
-    rgba(74, 58, 48, 0.06) 10px,
-    transparent 10px,
-    transparent 20px
-  );
-}
-
-.kk-card-shine {
-  background: linear-gradient(
-    125deg,
-    rgba(255, 255, 255, 0.28) 0%,
-    rgba(255, 255, 255, 0.06) 36%,
-    rgba(255, 255, 255, 0) 58%,
-    rgba(255, 255, 255, 0.14) 100%
-  );
-}
-
 /* Smooth, clearly visible scrollbar for long shelf/fridge product lists */
 .kk-scroll {
   overscroll-behavior: contain;

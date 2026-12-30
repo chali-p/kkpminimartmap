@@ -12,6 +12,7 @@ import {
   normalizeProduct,
 } from './catalogStore';
 import { K1_DOOR_CATEGORY_MAP, type K1DoorNumber } from './k1FridgeProducts';
+import { compressImageFile, formatKbLabel } from '../lib/imageCompressor';
 
 export type { HoveredShelfInfo };
 
@@ -58,6 +59,9 @@ export interface OpenShelfPayload {
   isStockRoomMode: boolean;
 }
 
+export type ShopViewMode = 'overview' | 'walk';
+export type WalkDirection = 'forward' | 'backward' | 'left' | 'right';
+
 export interface ShopEngineOptions {
   container: HTMLElement;
   barEl: HTMLElement;
@@ -88,6 +92,8 @@ export interface ShopEngineOptions {
   onExitOwnerMode?: () => void;
   onFridgeDoorsChanged?: (doors: Record<K1DoorNumber, boolean>) => void;
   onWalkOutShop?: () => void;
+  onViewModeChange?: (mode: ShopViewMode) => void;
+  onWalkActivity?: () => void;
 }
 
 export interface ShopEngineController {
@@ -100,6 +106,7 @@ export interface ShopEngineController {
   applyRemoteSettings: (remoteSettings: ShopSettingsState) => void;
   getSettings: () => ShopSettingsState;
   setStockCountingEnabled: (enabled: boolean) => void;
+  setShowShopName: (enabled: boolean) => void;
   goToZone: (zoneCode: string) => boolean;
   navigateCharacterToShelf: (
     zoneCode: string,
@@ -118,6 +125,10 @@ export interface ShopEngineController {
   setFridgeDoorOpen: (door: K1DoorNumber, open: boolean) => void;
   toggleFridgeDoor: (door: K1DoorNumber) => void;
   setAllFridgeDoorsOpen: (open: boolean) => void;
+  setViewMode: (mode: ShopViewMode) => void;
+  getViewMode: () => ShopViewMode;
+  resetWalkView: () => void;
+  setVirtualWalkInput: (dir: WalkDirection, active: boolean) => void;
   isWebGLAvailable: () => boolean;
 }
 
@@ -178,9 +189,36 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   const DK = 0x6b4f3f;
   const PAS = [0xf6a5b8, 0xffd86b, 0x8fd6c0, 0xf4a261, 0xa9c8f5, 0xc7b0ea];
 
+  const isSoftwareGl = (() => {
+    try {
+      const probe = document.createElement('canvas');
+      const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param) || '');
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    } catch {
+      return false;
+    }
+  })();
+
+  const isMobileOrTablet = (() => {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const uaTouch = /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent || '');
+    const ipadDesktopUa =
+      navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+    return coarse || uaTouch || ipadDesktopUa;
+  })();
+
   let R: THREE.WebGLRenderer;
   try {
-    R = new T.WebGLRenderer({ antialias: true });
+    R = new T.WebGLRenderer({
+      antialias: !isSoftwareGl && !isMobileOrTablet,
+      powerPreference: 'high-performance',
+    });
   } catch {
     return {
       destroy: () => {},
@@ -190,8 +228,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       applyRemoteLayoutItems: () => {},
       applyRemoteProducts: () => {},
       applyRemoteSettings: () => {},
-      getSettings: () => ({ fest: 'normal', sound: false, stockCountingEnabled: false }),
+      getSettings: () => ({ fest: 'normal', sound: false, stockCountingEnabled: false, showShopName: false }),
       setStockCountingEnabled: () => {},
+      setShowShopName: () => {},
       goToZone: () => false,
       navigateCharacterToShelf: () => false,
       syncMemberAvatar: () => {},
@@ -207,14 +246,25 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       setFridgeDoorOpen: () => {},
       toggleFridgeDoor: () => {},
       setAllFridgeDoorsOpen: () => {},
+      setViewMode: () => {},
+      getViewMode: () => 'overview',
+      resetWalkView: () => {},
+      setVirtualWalkInput: () => {},
       isWebGLAvailable: () => false,
     };
   }
 
-  R.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const shadowEnabled = !isSoftwareGl && !isMobileOrTablet;
+  const maxTexAniso = isMobileOrTablet ? 1 : Math.min(4, R.capabilities.getMaxAnisotropy());
+
+  R.setPixelRatio(
+    isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isMobileOrTablet ? 1.35 : 1.75)
+  );
   R.setSize(window.innerWidth, window.innerHeight);
-  R.shadowMap.enabled = true;
-  R.shadowMap.type = T.PCFSoftShadowMap;
+  R.shadowMap.enabled = shadowEnabled;
+  if (shadowEnabled) {
+    R.shadowMap.type = T.PCFShadowMap;
+  }
   opts.container.prepend(R.domElement);
 
   const onContextLost = (e: Event) => {
@@ -228,20 +278,23 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   if (window.innerWidth < window.innerHeight) cam.position.multiplyScalar(1.6);
 
   const oc = new OrbitControls(cam, R.domElement);
-  oc.enableDamping = true;
+  oc.enableDamping = !isSoftwareGl;
   oc.dampingFactor = 0.08;
   oc.rotateSpeed = 0.6;
   oc.maxPolarAngle = 1.52;
   oc.minDistance = 1.05;
   oc.maxDistance = 80;
 
-  const hemi = new T.HemisphereLight(0xffffff, 0xc9b8a0, 0.75);
+  const hemi = new T.HemisphereLight(0xffffff, 0xc9b8a0, shadowEnabled ? 0.75 : 0.84);
   const sun = new T.DirectionalLight(0xfff1dd, 0.6);
   sun.position.set(6, 14, 9);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.radius = 4;
-  Object.assign(sun.shadow.camera, { left: -17, right: 17, top: 17, bottom: -17 });
+  sun.castShadow = shadowEnabled;
+  if (shadowEnabled) {
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.02;
+    Object.assign(sun.shadow.camera, { left: -17, right: 17, top: 17, bottom: -17 });
+  }
   S.add(hemi, sun);
 
   const MC: Record<string, THREE.MeshStandardMaterial> = {};
@@ -250,27 +303,45 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       ? new T.MeshStandardMaterial({ color: c, roughness: 0.7, ...o })
       : MC[String(c)] || (MC[String(c)] = new T.MeshStandardMaterial({ color: c, roughness: 0.7 }));
 
-  const GC: Record<string, THREE.ExtrudeGeometry> = {};
-  function rg(w: number, h: number, d: number) {
-    const k = [w, h, d] + '';
+  // Low-poly geometry cache: small props & mobile/tablet use 12-triangle BoxGeometry;
+  // large desktop furniture uses lightweight 1-segment bevel for identical silhouette at ~65% fewer triangles.
+  const GC: Record<string, THREE.BufferGeometry> = {};
+  function rg(w: number, h: number, d: number): THREE.BufferGeometry {
+    const rw = Math.round(w * 1000) / 1000;
+    const rh = Math.round(h * 1000) / 1000;
+    const rd = Math.round(d * 1000) / 1000;
+    const k = `${rw},${rh},${rd}`;
     if (GC[k]) return GC[k];
-    const b = Math.min(0.05, w / 5, h / 5, d / 5);
-    const x = w / 2 - b;
-    const y = h / 2 - b;
+
+    const useSimpleBox =
+      isMobileOrTablet || Math.max(rw, rh, rd) <= 0.65 || Math.min(rw, rh, rd) <= 0.07;
+    if (useSimpleBox) {
+      return (GC[k] = new T.BoxGeometry(rw, rh, rd));
+    }
+
+    const b = Math.min(0.05, rw / 5, rh / 5, rd / 5);
+    const x = rw / 2 - b;
+    const y = rh / 2 - b;
     const s = new T.Shape();
     s.moveTo(-x, -y);
     s.lineTo(x, -y);
     s.lineTo(x, y);
     s.lineTo(-x, y);
     const g = new T.ExtrudeGeometry(s, {
-      depth: d - 2 * b,
+      depth: rd - 2 * b,
       bevelThickness: b,
       bevelSize: b,
-      bevelSegments: 2,
+      bevelSegments: 1,
     });
-    g.translate(0, 0, -(d - 2 * b) / 2);
+    g.translate(0, 0, -(rd - 2 * b) / 2);
     return (GC[k] = g);
   }
+
+  const CYLC: Record<string, THREE.CylinderGeometry> = {};
+  const BALLC: Record<string, THREE.SphereGeometry> = {};
+  const cylSegs = isMobileOrTablet ? 8 : 10;
+  const ballSegW = isMobileOrTablet ? 8 : 10;
+  const ballSegH = isMobileOrTablet ? 6 : 7;
 
   function mesh(
     p: THREE.Object3D,
@@ -283,8 +354,19 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const material = typeof c === 'object' ? c : mat(c);
     const m = new T.Mesh(g, material);
     m.position.set(x, y, z);
-    m.castShadow = !material.transparent;
-    m.receiveShadow = true;
+    if (shadowEnabled) {
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bb = g.boundingBox;
+      const maxDim = bb
+        ? Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z)
+        : 1;
+      const allowShadow = maxDim >= 0.72;
+      m.castShadow = allowShadow && !material.transparent;
+      m.receiveShadow = allowShadow;
+    } else {
+      m.castShadow = false;
+      m.receiveShadow = false;
+    }
     p.add(m);
     return m;
   }
@@ -309,7 +391,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     y: number,
     z: number,
     r2 = r
-  ) => mesh(p, new T.CylinderGeometry(r, r2, h, 16), c, x, y, z);
+  ) => {
+    const key = `${Math.round(r * 1000)},${Math.round(r2 * 1000)},${Math.round(h * 1000)}`;
+    const geo = CYLC[key] || (CYLC[key] = new T.CylinderGeometry(r, r2, h, cylSegs));
+    return mesh(p, geo, c, x, y, z);
+  };
 
   const ball = (
     p: THREE.Object3D,
@@ -318,7 +404,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     x: number,
     y: number,
     z: number
-  ) => mesh(p, new T.SphereGeometry(r, 14, 10), c, x, y, z);
+  ) => {
+    const key = String(Math.round(r * 1000));
+    const geo = BALLC[key] || (BALLC[key] = new T.SphereGeometry(r, ballSegW, ballSegH));
+    return mesh(p, geo, c, x, y, z);
+  };
 
   /* อาคาร (คงโครงสร้างและพิกัดเดิม 100%) */
   const CREAM = 0xf3ecdd;
@@ -326,11 +416,36 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   box(S, 27, 0.3, 19, 0xe6e0d5, 0, -0.3, 1.5);
   box(S, 27, 0.04, 3, 0x77777d, 0, -0.13, 9.5);
   for (let i = 0; i < 9; i++) box(S, 1.4, 0.02, 0.14, 0xffffff, -12 + i * 3, -0.1, 9.5);
-  for (let i = 0; i < 22; i++) {
-    for (let j = 0; j < 12; j++) {
-      box(S, 1, 0.1, 1, (i + j) % 2 ? 0xbfe0d2 : CR, -10.5 + i, -0.04, -6.5 + j);
-    }
+
+  // Replace 264 individual beveled floor tile meshes with 1 single textured checkerboard mesh (saves 263 draw calls & ~15k tris)
+  const floorCv = document.createElement('canvas');
+  floorCv.width = 64;
+  floorCv.height = 64;
+  const floorCtx = floorCv.getContext('2d');
+  if (floorCtx) {
+    floorCtx.fillStyle = '#faf6f0';
+    floorCtx.fillRect(0, 0, 64, 64);
+    floorCtx.fillStyle = '#bfe0d2';
+    floorCtx.fillRect(32, 0, 32, 32);
+    floorCtx.fillRect(0, 32, 32, 32);
   }
+  const floorTex = new T.CanvasTexture(floorCv);
+  floorTex.wrapS = T.RepeatWrapping;
+  floorTex.wrapT = T.RepeatWrapping;
+  floorTex.repeat.set(11, 6);
+  floorTex.magFilter = T.NearestFilter;
+  floorTex.minFilter = T.LinearFilter;
+  floorTex.generateMipmaps = false;
+  const floorMesh = mesh(
+    S,
+    new T.BoxGeometry(22, 0.1, 12),
+    mat(0xffffff, { map: floorTex, roughness: 0.72 }),
+    0,
+    -0.04,
+    -1
+  );
+  floorMesh.castShadow = false;
+  floorMesh.receiveShadow = shadowEnabled;
 
   const glass = mat(0xcfefff, { transparent: true, opacity: 0.14, depthWrite: false });
   const bulb = mat(0xfff0c8, { emissive: 0xffc870, emissiveIntensity: 0.2 });
@@ -338,11 +453,63 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   const doors = new T.Group();
   S.add(doors);
 
+  // กลุ่มผนังห้อง กระจก เสา และโครงอาคารสำหรับเป็นตัวบังการคลิก (Occluder) และคำนวณการชน
+  const occluderGroup = new T.Group();
+  occluderGroup.userData.isOccluder = true;
+  occluderGroup.userData.stopPropagation = true;
+  S.add(occluderGroup);
+
+  interface ColliderOBB {
+    cx: number;
+    cz: number;
+    hx: number;
+    hz: number;
+    cos: number;
+    sin: number;
+  }
+
+  const makeAxisCollider = (cx: number, cz: number, hx: number, hz: number): ColliderOBB => ({
+    cx,
+    cz,
+    hx,
+    hz,
+    cos: 1,
+    sin: 0,
+  });
+
+  // ตัวตรวจจับการชนของผนังอาคารทุกด้านและเสา (เว้นช่องประตูเลื่อนเข้า-ออกไว้ที่ x=-4.4 และ x=8.2)
+  const STATIC_WALL_COLLIDERS: ColliderOBB[] = [
+    // ผนังด้านหลัง (z = -7)
+    makeAxisCollider(0, -7, 11.1, 0.12),
+    // ผนังกระจกด้านซ้าย (x = -11)
+    makeAxisCollider(-11, -1, 0.12, 6.1),
+    // ผนังด้านขวาสุด (x = 11)
+    makeAxisCollider(11, -1, 0.12, 6.1),
+    // ผนังกั้นระหว่างห้องหลักและห้อง 20 บาท (x = 6)
+    makeAxisCollider(6, -1, 0.12, 6.1),
+    // ผนังกระจกด้านหน้าช่วงที่ 1 (-11 ถึง -5.55)
+    makeAxisCollider(-8.275, 5, 2.725, 0.12),
+    // ผนังกระจกด้านหน้าช่วงที่ 2 (-3.25 ถึง 6.0)
+    makeAxisCollider(1.375, 5, 4.625, 0.12),
+    // ผนังกระจกด้านหน้าช่วงที่ 3 (6.0 ถึง 7.05)
+    makeAxisCollider(6.525, 5, 0.525, 0.12),
+    // ผนังกระจกด้านหน้าช่วงที่ 4 (9.35 ถึง 11.0)
+    makeAxisCollider(10.175, 5, 0.825, 0.12),
+    // เสาหน้าร้านทั้ง 5 ต้น
+    makeAxisCollider(-11, 5, 0.2, 0.2),
+    makeAxisCollider(-5.6, 5, 0.2, 0.2),
+    makeAxisCollider(-3.2, 5, 0.2, 0.2),
+    makeAxisCollider(6, 5, 0.2, 0.2),
+    makeAxisCollider(11, 5, 0.2, 0.2),
+  ];
+
   function wall(x: number, z: number, w: number, ry: number) {
     const g = new T.Group();
     g.position.set(x, 0, z);
     g.rotation.y = ry;
-    S.add(g);
+    g.userData.isOccluder = true;
+    g.userData.stopPropagation = true;
+    occluderGroup.add(g);
     box(g, w, 2.2, 0.04, glass, 0, 1.55, 0);
     box(g, w, 0.16, 0.18, MI, 0, 2.72, 0);
     box(g, w, 0.1, 0.16, MI, 0, 0.55, 0);
@@ -364,23 +531,24 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   wall(-11, -1, 12, Math.PI / 2);
 
   // ผนังหลัง (z = -7) ปิดทึบเรียบร้อย (ไม่มีห้องสต็อคต่อเติมด้านหลัง)
-  box(S, 22, 2.8, 0.2, CREAM, 0, 1.4, -7);
-  box(S, 22.1, 0.18, 0.3, MI, 0, 2.88, -7);
+  box(occluderGroup, 22, 2.8, 0.2, CREAM, 0, 1.4, -7);
+  box(occluderGroup, 22.1, 0.18, 0.3, MI, 0, 2.88, -7);
 
   for (const [w, d, x, z] of [
     [0.2, 12, 11, -1],
     [0.2, 12, 6, -1],
   ]) {
-    box(S, w, 2.8, d, CREAM, x, 1.4, z);
-    box(S, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
+    box(occluderGroup, w, 2.8, d, CREAM, x, 1.4, z);
+    box(occluderGroup, w + 0.1, 0.18, d + 0.1, MI, x, 2.88, z);
   }
-  for (const x of [-11, -5.6, -3.2, 6, 11]) box(S, 0.4, 3, 0.4, CREAM, x, 1.5, 5);
+  for (const x of [-11, -5.6, -3.2, 6, 11]) box(occluderGroup, 0.4, 3, 0.4, CREAM, x, 1.5, 5);
   const entranceDoors: Array<{
     idx: number;
     x: number;
     group: THREE.Group;
     leftLeaf: THREE.Group;
     rightLeaf: THREE.Group;
+    hitbox: THREE.Mesh;
     slide: number;
   }> = [];
   const doorHitboxMat = new T.MeshBasicMaterial({
@@ -418,25 +586,35 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     // พื้นที่รับการคลิกเต็มช่องประตู (กดได้แม้บานกระจกกำลังเลื่อนเปิดอยู่)
     const hitbox = new T.Mesh(new T.BoxGeometry(2.24, 2.5, 0.28), doorHitboxMat);
     hitbox.position.set(X, 1.25, 5);
+    hitbox.userData.isDoorHitbox = true;
+    hitbox.userData.entranceDoorIdx = idx;
     doorGroup.add(hitbox);
 
-    entranceDoors.push({ idx, x: X, group: doorGroup, leftLeaf, rightLeaf, slide: 0 });
+    entranceDoors.push({ idx, x: X, group: doorGroup, leftLeaf, rightLeaf, hitbox, slide: 0 });
   });
 
+  let showShopNameFlag = loadJson<Partial<ShopSettingsState>>('kookkik-set', {}).showShopName === true;
+  const signScale = isMobileOrTablet ? 0.5 : 0.65;
   const cv = document.createElement('canvas');
-  cv.width = 1024;
-  cv.height = 192;
+  cv.width = Math.round(1024 * signScale);
+  cv.height = Math.round(192 * signScale);
   const tx = new T.CanvasTexture(cv);
+  tx.anisotropy = maxTexAniso;
   function sign() {
     const c = cv.getContext('2d');
     if (!c) return;
+    c.save();
+    c.scale(signScale, signScale);
     c.fillStyle = '#5FB894';
     c.fillRect(0, 0, 1024, 192);
-    c.font = '700 100px Mali,sans-serif';
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.fillStyle = '#fff';
-    c.fillText('kookkikminimart', 512, 100, 960);
+    if (showShopNameFlag) {
+      c.font = '700 100px Mali,sans-serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillStyle = '#fff';
+      c.fillText('kookkikminimart', 512, 100, 960);
+    }
+    c.restore();
     tx.needsUpdate = true;
   }
   sign();
@@ -447,12 +625,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   mesh(S, new T.PlaneGeometry(2.8, 0.52), signM, -4.4, 2.75, 5.92);
 
   const c20 = document.createElement('canvas');
-  c20.width = 1024;
-  c20.height = 192;
+  c20.width = Math.round(1024 * signScale);
+  c20.height = Math.round(192 * signScale);
   const t20 = new T.CanvasTexture(c20);
+  t20.anisotropy = maxTexAniso;
   function sign20() {
     const c = c20.getContext('2d');
     if (!c) return;
+    c.save();
+    c.scale(signScale, signScale);
     c.fillStyle = '#D96B43';
     c.fillRect(0, 0, 1024, 192);
     c.font = '700 90px Mali,sans-serif';
@@ -460,6 +641,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     c.textBaseline = 'middle';
     c.fillStyle = '#fff';
     c.fillText('ทุกอย่าง 20 บาทขึ้นไป', 512, 100, 970);
+    c.restore();
     t20.needsUpdate = true;
   }
   sign20();
@@ -3070,7 +3252,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     return m;
   }
 
-  /* รูปทรงขวดน้ำอัดลมโค้งเว้า (LatheGeometry สำหรับโซน A1-A3) */
+  /* รูปทรงขวดน้ำอัดลมโค้งเว้า (Low-poly LatheGeometry สำหรับโซน A1-A3 และ K2) */
+  const bottleSegs = isMobileOrTablet ? 8 : 10;
+  const capSegs = isMobileOrTablet ? 6 : 8;
   const sodaBottleGeo = new T.LatheGeometry(
     [
       new T.Vector2(0.0, 0.0),
@@ -3086,7 +3270,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       new T.Vector2(0.016, 0.273),
       new T.Vector2(0.0, 0.273),
     ],
-    14
+    bottleSegs
   );
   const sodaLabelGeo = new T.LatheGeometry(
     [
@@ -3094,16 +3278,16 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       new T.Vector2(0.0496, 0.115),
       new T.Vector2(0.0572, 0.156),
     ],
-    14
+    bottleSegs
   );
   const sodaStripeGeo = new T.LatheGeometry(
     [
       new T.Vector2(0.0532, 0.114),
       new T.Vector2(0.0558, 0.132),
     ],
-    14
+    bottleSegs
   );
-  const sodaCapGeo = new T.CylinderGeometry(0.019, 0.02, 0.022, 12);
+  const sodaCapGeo = new T.CylinderGeometry(0.019, 0.02, 0.022, capSegs);
 
   /* รูปทรงขวดน้ำหวานเฮลซ์บลูบอย (ขวดแก้วทรงสูงคอยาว) และขวดโซดา (สำหรับโซน K2 ข้างตู้แช่) */
   const syrupBottleGeo = new T.LatheGeometry(
@@ -3119,23 +3303,23 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       new T.Vector2(0.016, 0.312),
       new T.Vector2(0.0, 0.312),
     ],
-    14
+    bottleSegs
   );
   const syrupLabelGeo = new T.LatheGeometry(
     [
       new T.Vector2(0.0462, 0.052),
       new T.Vector2(0.0465, 0.145),
     ],
-    14
+    bottleSegs
   );
   const syrupBandGeo = new T.LatheGeometry(
     [
       new T.Vector2(0.0472, 0.088),
       new T.Vector2(0.0472, 0.112),
     ],
-    14
+    bottleSegs
   );
-  const syrupCapGeo = new T.CylinderGeometry(0.0175, 0.018, 0.024, 12);
+  const syrupCapGeo = new T.CylinderGeometry(0.0175, 0.018, 0.024, capSegs);
 
   const sparklingSodaGeo = new T.LatheGeometry(
     [
@@ -3149,23 +3333,23 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       new T.Vector2(0.018, 0.23),
       new T.Vector2(0.0, 0.23),
     ],
-    14
+    bottleSegs
   );
   const sparklingLabelGeo = new T.LatheGeometry(
     [
       new T.Vector2(0.04, 0.042),
       new T.Vector2(0.0395, 0.102),
     ],
-    14
+    bottleSegs
   );
   const sparklingNeckFoilGeo = new T.LatheGeometry(
     [
       new T.Vector2(0.0195, 0.18),
       new T.Vector2(0.0162, 0.218),
     ],
-    14
+    bottleSegs
   );
-  const sparklingCapGeo = new T.CylinderGeometry(0.017, 0.018, 0.014, 12);
+  const sparklingCapGeo = new T.CylinderGeometry(0.017, 0.018, 0.014, capSegs);
 
   /* เฟอร์นิเจอร์ */
   const B: Record<keyof typeof NAMES, (g: THREE.Group, it: ShopItem) => void> = {
@@ -5374,12 +5558,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       box(g, W - 0.12, 0.03, D - 0.08, shelfWhiteMat, 0, cavBottom, -0.01);
       box(g, W, canopyH, D, mintTrimMat, 0, cavTop + canopyH / 2, 0);
 
-      // ป้ายไฟด้านบนตู้แช่ (แยกหัวข้อ 3 บานชัดเจน)
+      // ป้ายไฟด้านบนตู้แช่ (แยกหัวข้อ 3 บานชัดเจน — ลดขนาด Texture เพื่อความลื่นบนมือถือ/iPad)
+      const canopyScale = isMobileOrTablet ? 0.5 : 0.65;
       const canopyCv = document.createElement('canvas');
-      canopyCv.width = 1024;
-      canopyCv.height = 148;
+      canopyCv.width = Math.round(1024 * canopyScale);
+      canopyCv.height = Math.round(148 * canopyScale);
       const canopyCtx = canopyCv.getContext('2d');
       if (canopyCtx) {
+        canopyCtx.scale(canopyScale, canopyScale);
         canopyCtx.fillStyle = '#FAF6F0';
         canopyCtx.fillRect(0, 0, 1024, 148);
         canopyCtx.fillStyle = '#5FB894';
@@ -5409,6 +5595,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         });
       }
       const canopyTex = new T.CanvasTexture(canopyCv);
+      canopyTex.anisotropy = maxTexAniso;
       const canopySign = mesh(
         g,
         new T.PlaneGeometry(W - 0.08, canopyH - 0.03),
@@ -5920,14 +6107,17 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       }
 
       // 3. ป้ายหัวเชลล์ขนาดเล็กด้านบน ("ครีมซอง")
+      const creamSignScale = isMobileOrTablet ? 0.55 : 0.75;
       const signCv = document.createElement('canvas');
-      signCv.width = 512;
-      signCv.height = 112;
+      signCv.width = Math.round(512 * creamSignScale);
+      signCv.height = Math.round(112 * creamSignScale);
       const sctx = signCv.getContext('2d');
       const signTex = new T.CanvasTexture(signCv);
-      signTex.anisotropy = R.capabilities.getMaxAnisotropy();
+      signTex.anisotropy = maxTexAniso;
       const drawCreamSign = () => {
         if (!sctx) return;
+        sctx.save();
+        sctx.scale(creamSignScale, creamSignScale);
         const grad = sctx.createLinearGradient(0, 0, 512, 0);
         grad.addColorStop(0, '#ff8fb1');
         grad.addColorStop(0.5, '#f7a58c');
@@ -5942,6 +6132,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         sctx.textAlign = 'center';
         sctx.textBaseline = 'middle';
         sctx.fillText('✨ ครีมซอง สกินแคร์ ✨', 256, 58, 470);
+        sctx.restore();
         signTex.needsUpdate = true;
       };
       drawCreamSign();
@@ -6312,11 +6503,37 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     return { door: null, isDoorMesh: false };
   }
 
-  function place(g: THREE.Group) {
+  let furnitureColliders: ColliderOBB[] = [];
+  const _colliderMeasureBox = new T.Box3();
+
+  function rebuildFurnitureColliders() {
+    const list: ColliderOBB[] = [];
+    for (const g of groups) {
+      const it = g.userData.it as ShopItem | undefined;
+      if (!it) continue;
+      const lb = g.userData.localFootprint as
+        | { minX: number; maxX: number; minZ: number; maxZ: number }
+        | undefined;
+      if (!lb) continue;
+      const localCx = (lb.minX + lb.maxX) * 0.5 * it.sx;
+      const localCz = (lb.minZ + lb.maxZ) * 0.5 * it.sz;
+      const hx = Math.max(0.12, (lb.maxX - lb.minX) * 0.5 * it.sx);
+      const hz = Math.max(0.12, (lb.maxZ - lb.minZ) * 0.5 * it.sz);
+      const cos = Math.cos(it.rot);
+      const sin = Math.sin(it.rot);
+      const cx = it.x + localCx * cos + localCz * sin;
+      const cz = it.z - localCx * sin + localCz * cos;
+      list.push({ cx, cz, hx, hz, cos, sin });
+    }
+    furnitureColliders = list;
+  }
+
+  function place(g: THREE.Group, skipColliderRebuild = false) {
     const i = g.userData.it as ShopItem;
     g.position.set(i.x, 0, i.z);
     g.rotation.y = i.rot;
     g.scale.set(i.sx, 1, i.sz);
+    if (!skipColliderRebuild) rebuildFurnitureColliders();
   }
 
   function draw() {
@@ -6325,11 +6542,35 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     groups = data.items.map((it) => {
       const g = new T.Group();
       g.userData.it = it;
+      g.userData.isOccluder = true;
+      g.userData.stopPropagation = true;
       B[it.type](g, it);
-      place(g);
+
+      // คำนวณกรอบชนจริงในพิกัดท้องถิ่นก่อนหมุนและวาง (สำหรับตู้แช่ K1 ใช้ขนาดตัวตู้คงที่เพื่อไม่ให้บานประตูที่เปิดอยู่ดีดกล้อง)
+      if (it.type === 'fridge') {
+        g.userData.localFootprint = { minX: -0.82, maxX: 0.82, minZ: -0.34, maxZ: 0.34 };
+      } else if (it.type === 'plant') {
+        g.userData.localFootprint = { minX: -0.24, maxX: 0.24, minZ: -0.24, maxZ: 0.24 };
+      } else {
+        g.updateMatrixWorld(true);
+        _colliderMeasureBox.setFromObject(g);
+        if (!_colliderMeasureBox.isEmpty()) {
+          g.userData.localFootprint = {
+            minX: _colliderMeasureBox.min.x,
+            maxX: _colliderMeasureBox.max.x,
+            minZ: _colliderMeasureBox.min.z,
+            maxZ: _colliderMeasureBox.max.z,
+          };
+        } else {
+          g.userData.localFootprint = { minX: -0.5, maxX: 0.5, minZ: -0.3, maxZ: 0.3 };
+        }
+      }
+
+      place(g, true);
       S.add(g);
       return g;
     });
+    rebuildFurnitureColliders();
   }
   draw();
 
@@ -6629,7 +6870,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
             .map(
               (p) =>
                 `<div class="card">${
-                  p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : '<div class="ic">🧺</div>'
+                  p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy" decoding="async">` : '<div class="ic">🧺</div>'
                 }<div>${esc(p.name)}</div><small>${esc(p.size)}</small><h3>${esc(p.price)} บาท</h3>${
                   p.barcode ? `<small>บาร์โค้ด ${esc(p.barcode)}</small>` : ''
                 }</div>`
@@ -6692,7 +6933,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
                   ([k, l]) =>
                     `<div class="row"><input data-k="${k}" ${
                       k === 'price' ? 'type="number" min="0" step="1"' : ''
-                    } placeholder="${l}" value="${esc(p[k])}"></div>`
+                    } placeholder="${l}" value="${esc(p[k])}">${
+                      k === 'image_url'
+                        ? `<label style="display:inline-flex;align-items:center;padding:6px 10px;border-radius:10px;background:#5FB894;color:#fff;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap">📷 อัปโหลด<input type="file" accept="image/*" data-img-upload style="display:none"></label>`
+                        : ''
+                    }</div>`
                 ).join('')}<div class="row"><select data-k="shelf_level">${[1, 2, 3, 4]
                   .map(
                     (n) =>
@@ -6809,6 +7054,30 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           save('products');
         };
       });
+      const imgUpload = f.querySelector<HTMLInputElement>('[data-img-upload]');
+      const imgUrlInput = f.querySelector<HTMLInputElement>('[data-k="image_url"]');
+      if (imgUpload) {
+        imgUpload.onchange = async () => {
+          const file = imgUpload.files?.[0];
+          imgUpload.value = '';
+          if (!file) return;
+          try {
+            const compressed = await compressImageFile(file, {
+              maxWidth: 800,
+              quality: 0.75,
+              maxBytes: 150 * 1024,
+            });
+            p.image_url = compressed.dataUrl;
+            if (imgUrlInput) {
+              imgUrlInput.value = compressed.dataUrl;
+              imgUrlInput.title = `บีบอัดแล้ว ${formatKbLabel(compressed.compressedBytes)}`;
+            }
+            save('products');
+          } catch {
+            // ignore unreadable file
+          }
+        };
+      }
       const rmBtn = f.querySelector<HTMLButtonElement>('[data-rm]');
       if (rmBtn) {
         rmBtn.onclick = () => {
@@ -6889,6 +7158,121 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   }
   onDialogOpening = clearHover;
 
+  const WALK_EYE_HEIGHT = 1.6;
+  const CAMERA_COLLISION_RADIUS = 0.42; // 0.4–0.5m buffer radius preventing clipping into walls/glass/shelves
+  const WALK_REACH_DISTANCE = 3.8; // 3–4m realistic arm's-reach interaction limit in Walk Mode
+  const WALK_START_X = -4.4;
+  const WALK_START_Z = 7.25;
+  const WALK_SPEED = 3.2;
+  const WALK_TURN_SPEED = 1.95;
+
+  const isDescendantOf = (obj: THREE.Object3D | null, root: THREE.Object3D): boolean => {
+    let cur = obj;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  const findItemGroup = (obj: THREE.Object3D | null): THREE.Object3D | null => {
+    let cur = obj;
+    while (cur) {
+      if (cur.userData && cur.userData.it) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  };
+
+  type ClosestPickResult =
+    | { kind: 'none' }
+    | { kind: 'occluder'; hit: THREE.Intersection }
+    | { kind: 'backdoor'; hit: THREE.Intersection }
+    | { kind: 'door'; hit: THREE.Intersection }
+    | { kind: 'item'; hit: THREE.Intersection; group: THREE.Object3D; item: ShopItem };
+
+  // ระบบตรวจจับ Raycaster แบบรวมตัวบังทั้งหมด (ผนัง กระจก เคาน์เตอร์ ตู้แช่ ชั้นวาง) และหยุดการแพร่กระจายทันทีที่วัตถุชิ้นแรกสุด (intersects[0])
+  function pickClosestTarget(e: PointerEvent): ClosestPickResult {
+    aim(e);
+    const targets: THREE.Object3D[] = [occluderGroup, doors, backDoorInteract, ...groups];
+    if (ownerExitSignGroup.visible) targets.push(ownerExitSignGroup);
+
+    const intersects = ray.intersectObjects(targets, true);
+    let stopped = false;
+    let resolved: ClosestPickResult = { kind: 'none' };
+
+    for (let i = 0; i < intersects.length; i++) {
+      if (stopped) break;
+      const hit = intersects[i];
+      const obj = hit.object;
+
+      // ข้ามเส้นไฮไลต์ช่วยเหลือที่ไม่ใช่วัตถุจริง
+      if (
+        obj === hoverHelper ||
+        obj === hoverGlow ||
+        obj === navHelper ||
+        obj === navGlow ||
+        obj === navRing
+      ) {
+        continue;
+      }
+
+      // ในโหมดเดินชมร้าน หากบานประตูเลื่อนเปิดอยู่ ให้ข้าม hitbox ล่องหนกลางช่องประตูเพื่อให้เอื้อมคลิกผ่านช่องประตูที่เปิดอยู่ได้จริง
+      if (door && obj.userData?.isDoorHitbox) {
+        const doorIdx = obj.userData.entranceDoorIdx as number | undefined;
+        const doorEntry = doorIdx !== undefined ? entranceDoors[doorIdx] : undefined;
+        if (doorEntry && doorEntry.slide > 0.35) {
+          continue;
+        }
+      }
+
+      // วัตถุจริงชิ้นแรกที่ใกล้กล้องที่สุด (intersects[0]) — หยุดการแพร่กระจาย (stopPropagation) ทันที ห้ามทะลุไปโดนชิ้นหลัง
+      const stopPropagation = () => {
+        stopped = true;
+      };
+
+      if (isDescendantOf(obj, occluderGroup)) {
+        stopPropagation();
+        resolved = { kind: 'occluder', hit };
+        break;
+      }
+
+      if (
+        (ownerExitSignGroup.visible && isDescendantOf(obj, ownerExitSignGroup)) ||
+        isDescendantOf(obj, backDoorInteract)
+      ) {
+        stopPropagation();
+        resolved = { kind: 'backdoor', hit };
+        break;
+      }
+
+      if (isDescendantOf(obj, doors)) {
+        stopPropagation();
+        resolved = { kind: 'door', hit };
+        break;
+      }
+
+      const itemGroup = findItemGroup(obj);
+      if (itemGroup && itemGroup.userData.it) {
+        const it = itemGroup.userData.it as ShopItem;
+        stopPropagation();
+        if (it.type === 'plant') {
+          // ต้นไม้บังด้านหน้าถือเป็น Occluder ไม่ให้คลิกทะลุไปโดนเชลฟ์ข้างหลัง
+          resolved = { kind: 'occluder', hit };
+        } else {
+          resolved = { kind: 'item', hit, group: itemGroup, item: it };
+        }
+        break;
+      }
+
+      stopPropagation();
+      resolved = { kind: 'occluder', hit };
+      break;
+    }
+
+    return resolved;
+  }
+
   function inspectShelfAt(e: PointerEvent, force = false): boolean {
     if (edit || drag || isAnyModalOpen()) {
       clearHover();
@@ -6900,29 +7284,30 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     }
     lastHoverCheck = now;
 
-    aim(e);
+    const picked = pickClosestTarget(e);
+    if (picked.kind === 'none' || picked.kind === 'occluder') {
+      clearHover();
+      return false;
+    }
 
-    // ตรวจจับการชี้/สัมผัสประตูหลังร้าน และประตูทางเข้า-ออกร้าน
-    const backTargets = ownerExitSignGroup.visible
-      ? [backDoorInteract, ownerExitSignGroup]
-      : [backDoorInteract];
-    const backHit = ray.intersectObjects(backTargets, true)[0];
-    const doorHit = ray.intersectObject(doors, true)[0];
-    const shelfHits = ray.intersectObjects(groups, true);
-    const firstShelfDist = shelfHits[0]?.distance ?? Infinity;
+    // ใน Walk Mode จำกัดระยะเอื้อมถึงไม่เกิน 3.8 เมตร (3–4 เมตร) เพื่อความสมจริง
+    if (door && picked.hit.distance > WALK_REACH_DISTANCE) {
+      clearHover();
+      return false;
+    }
 
-    if (backHit && backHit.distance < firstShelfDist && (!doorHit || backHit.distance <= doorHit.distance)) {
+    if (picked.kind === 'backdoor') {
       clearHover();
       el.style.cursor = 'pointer';
       return false;
     }
 
-    if (doorHit && doorHit.distance < firstShelfDist) {
+    if (picked.kind === 'door') {
       hoverHelper.visible = false;
       hoverGlow.visible = false;
       el.style.cursor = 'pointer';
       const inside = isCameraInsideShop();
-      const hitX = doorHit.point.x;
+      const hitX = picked.hit.point.x;
       const isTwentyDoor = hitX > 2;
       const hoverId = `entrance-door-${isTwentyDoor ? '20' : 'main'}-${inside ? 'out' : 'in'}`;
       activeHoverId = hoverId;
@@ -6933,7 +7318,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           ? 'ประตูทางเข้า-ออกร้าน'
           : isTwentyDoor
           ? 'ทางเข้าโซนทุกอย่าง 20 บาท'
-          : 'ทางเข้าร้าน kookkikminimart',
+          : showShopNameFlag
+          ? 'ทางเข้าร้าน kookkikminimart'
+          : 'ทางเข้าร้าน',
         categoryLabel: inside ? 'มุมมองเดินออกจากร้าน' : 'มุมมองเดินเข้าร้าน',
         itemType: 'door',
         hoveredLevel: null,
@@ -6950,29 +7337,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       return true;
     }
 
-    const hits = shelfHits;
-    let hitGroup: THREE.Object3D | null = null;
-    let hitObj: THREE.Object3D | null = null;
-    let hitPointY = 0;
-    for (const h of hits) {
-      let o: THREE.Object3D | null = h.object;
-      while (o && !o.userData.it) o = o.parent;
-      if (o && o.userData.it) {
-        const candidate = o.userData.it as ShopItem;
-        if (candidate.type === 'plant') continue;
-        hitGroup = o;
-        hitObj = h.object;
-        hitPointY = h.point.y;
-        break;
-      }
-    }
+    const hitGroup = picked.group;
+    const hitObj = picked.hit.object;
+    const hitPointY = picked.hit.point.y;
+    const it = picked.item;
 
-    if (!hitGroup) {
-      clearHover();
-      return false;
-    }
-
-    const it = hitGroup.userData.it as ShopItem;
     let hoveredLevel: number | null = null;
     if (it.type === 'fridge') {
       const fHit = findFridgeHitInfo(hitObj);
@@ -7121,16 +7490,138 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
   const isAnyModalOpen = () => dlg.open || opts.isExternalModalOpen();
 
-  const clampIn = () => {
-    if (room) {
-      tp.x = Math.min(10.5, Math.max(6.5, tp.x));
-      tp.z = Math.min(4.4, Math.max(-6, tp.z));
-    } else {
-      tp.x = Math.min(5.3, Math.max(-10, tp.x));
-      tp.z = Math.min(4.4, Math.max(-6, tp.z));
+  let walkEntryGliding = false;
+  const _sightVec = new T.Vector3();
+  const _lookTargetVec = new T.Vector3();
+  const walkKeys = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    strafeLeft: false,
+    strafeRight: false,
+  };
+  const virtualWalkKeys: Record<WalkDirection, boolean> = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+  };
+  let walkForwardVel = 0;
+  let walkStrafeVel = 0;
+  let walkTurnVel = 0;
+
+  const clearAllWalkInputs = () => {
+    walkKeys.forward = false;
+    walkKeys.backward = false;
+    walkKeys.left = false;
+    walkKeys.right = false;
+    walkKeys.strafeLeft = false;
+    walkKeys.strafeRight = false;
+    virtualWalkKeys.forward = false;
+    virtualWalkKeys.backward = false;
+    virtualWalkKeys.left = false;
+    virtualWalkKeys.right = false;
+    walkForwardVel = 0;
+    walkStrafeVel = 0;
+    walkTurnVel = 0;
+  };
+
+  // ตรวจจับการชนแบบวงกลมกับกล่องเอียง (Circle vs OBB) พร้อมระยะห่างขั้นต่ำ 0.42 เมตร ไม่ให้ทะลุผนัง กระจก เคาน์เตอร์ ตู้แช่ หรือชั้นวาง
+  function resolveWalkCollision(pos: THREE.Vector3, radius = CAMERA_COLLISION_RADIUS) {
+    for (let pass = 0; pass < 3; pass++) {
+      // ชนผนังอาคาร กระจก ผนังกั้นห้อง และเสา
+      for (let i = 0; i < STATIC_WALL_COLLIDERS.length; i++) {
+        const obb = STATIC_WALL_COLLIDERS[i];
+        const dx = pos.x - obb.cx;
+        const dz = pos.z - obb.cz;
+        const lx = dx * obb.cos - dz * obb.sin;
+        const lz = dx * obb.sin + dz * obb.cos;
+        const clx = Math.max(-obb.hx, Math.min(obb.hx, lx));
+        const clz = Math.max(-obb.hz, Math.min(obb.hz, lz));
+        const ox = lx - clx;
+        const oz = lz - clz;
+        const distSq = ox * ox + oz * oz;
+        if (distSq < radius * radius) {
+          let plx = 0;
+          let plz = 0;
+          if (distSq > 1e-8) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            plx = (ox / dist) * push;
+            plz = (oz / dist) * push;
+          } else {
+            const penX = obb.hx - Math.abs(lx);
+            const penZ = obb.hz - Math.abs(lz);
+            if (penX < penZ) {
+              plx = (lx >= 0 ? 1 : -1) * (penX + radius);
+            } else {
+              plz = (lz >= 0 ? 1 : -1) * (penZ + radius);
+            }
+          }
+          pos.x += plx * obb.cos + plz * obb.sin;
+          pos.z += -plx * obb.sin + plz * obb.cos;
+        }
+      }
+
+      // ชนชั้นวางสินค้า ตู้แช่ เคาน์เตอร์ ตู้แช่ของสด และเฟอร์นิเจอร์ทุกชิ้น
+      for (let i = 0; i < furnitureColliders.length; i++) {
+        const obb = furnitureColliders[i];
+        const dx = pos.x - obb.cx;
+        const dz = pos.z - obb.cz;
+        const lx = dx * obb.cos - dz * obb.sin;
+        const lz = dx * obb.sin + dz * obb.cos;
+        const clx = Math.max(-obb.hx, Math.min(obb.hx, lx));
+        const clz = Math.max(-obb.hz, Math.min(obb.hz, lz));
+        const ox = lx - clx;
+        const oz = lz - clz;
+        const distSq = ox * ox + oz * oz;
+        if (distSq < radius * radius) {
+          let plx = 0;
+          let plz = 0;
+          if (distSq > 1e-8) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            plx = (ox / dist) * push;
+            plz = (oz / dist) * push;
+          } else {
+            const penX = obb.hx - Math.abs(lx);
+            const penZ = obb.hz - Math.abs(lz);
+            if (penX < penZ) {
+              plx = (lx >= 0 ? 1 : -1) * (penX + radius);
+            } else {
+              plz = (lz >= 0 ? 1 : -1) * (penZ + radius);
+            }
+          }
+          pos.x += plx * obb.cos + plz * obb.sin;
+          pos.z += -plx * obb.sin + plz * obb.cos;
+        }
+      }
     }
-    tp.y = 1.7;
-    wp = Math.min(0.6, Math.max(-0.8, wp));
+
+    // ขอบเขตพื้นที่เดินรวมหน้าร้านและภายในร้าน
+    pos.x = Math.min(11.6, Math.max(-11.6, pos.x));
+    pos.z = Math.min(9.1, Math.max(-6.5, pos.z));
+    pos.y = WALK_EYE_HEIGHT;
+  }
+
+  // แบ่งระยะเดินเป็นขั้นย่อยเพื่อไม่ให้เดินเร็วแล้วทะลุกระจกบาง
+  function moveWalkTarget(dx: number, dz: number) {
+    const total = Math.hypot(dx, dz);
+    if (total < 1e-5) return;
+    const steps = Math.max(1, Math.ceil(total / 0.14));
+    const sx = dx / steps;
+    const sz = dz / steps;
+    for (let i = 0; i < steps; i++) {
+      tp.x += sx;
+      tp.z += sz;
+      resolveWalkCollision(tp);
+    }
+  }
+
+  const clampIn = () => {
+    resolveWalkCollision(tp);
+    wp = Math.min(0.58, Math.max(-0.68, wp));
   };
 
   function unlockStockRoom() {
@@ -7177,32 +7668,91 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       : '0 2px 6px rgba(224, 62, 62, 0.22)';
   };
 
-  function setDoor(on: boolean, move?: boolean, x?: number) {
+  function setDoor(on: boolean, move?: boolean, x?: number, startAtEntrance = false) {
     cancelWalkOut();
     next = null;
+    clearAllWalkInputs();
     if (on || move) setFocusedState(null);
     if (door && !on) oc.target.copy(cam.position).addScaledVector(sight(), 3);
+    const prevDoor = door;
     door = on;
     edge = 0;
     oc.enabled = !on;
     syncInOutButtons();
     if (on) {
+      if (edit) {
+        edit = false;
+        select(null);
+        opts.modeBtn.textContent = '🛠️ จัดร้าน';
+        opts.addBtn.hidden = true;
+      }
+      clearHover();
       fly = null;
       room = (x ?? 0) > 5 ? 1 : 0;
-      const X = room ? 8.2 : -4.4;
-      tp.set(X, 1.7, 8.5);
-      next = new T.Vector3(X, 1.7, 4);
-      yaw = wy = 0;
-      pitch = wp = -0.15;
+      const X = room ? 8.2 : WALK_START_X;
+      walkEntryGliding = true;
+      if (startAtEntrance) {
+        tp.set(X, WALK_EYE_HEIGHT, WALK_START_Z);
+        resolveWalkCollision(tp);
+        next = null;
+        wy = 0;
+        wp = -0.04;
+      } else {
+        tp.set(X, WALK_EYE_HEIGHT, 7.6);
+        next = new T.Vector3(X, WALK_EYE_HEIGHT, 3.85);
+        wy = 0;
+        wp = -0.08;
+      }
+      // เริ่มค่ามุมกล้องเริ่มต้นจากทิศมองปัจจุบันเพื่อให้เลื่อนลงมาอย่างนุ่มนวลไม่กระตุก
+      if (!prevDoor) {
+        const lookDir = _lookTargetVec.copy(oc.target).sub(cam.position);
+        const horiz = Math.hypot(lookDir.x, lookDir.z);
+        if (horiz > 0.01) {
+          yaw = Math.atan2(lookDir.x, -lookDir.z);
+          pitch = Math.max(-0.68, Math.min(0.58, Math.atan2(lookDir.y, horiz)));
+          // ทำให้ระยะหมุนไปหา wy สั้นที่สุด (shortest angular path)
+          const diff = Math.atan2(Math.sin(wy - yaw), Math.cos(wy - yaw));
+          wy = yaw + diff;
+        } else {
+          yaw = wy;
+          pitch = wp;
+        }
+      }
     } else if (move) {
+      walkEntryGliding = false;
       const p = new T.Vector3(-13, 18, 23).multiplyScalar(window.innerWidth < window.innerHeight ? 1.6 : 1);
       fly = { p, t: new T.Vector3() };
+    } else {
+      walkEntryGliding = false;
     }
+    if (prevDoor !== door) {
+      opts.onViewModeChange?.(door ? 'walk' : 'overview');
+    }
+  }
+
+  function resetWalkView() {
+    if (!door) {
+      setDoor(true, true, WALK_START_X, true);
+      return;
+    }
+    cancelWalkOut();
+    clearAllWalkInputs();
+    next = null;
+    room = 0;
+    walkEntryGliding = true;
+    tp.set(WALK_START_X, WALK_EYE_HEIGHT, WALK_START_Z);
+    resolveWalkCollision(tp);
+    const diff = Math.atan2(Math.sin(0 - yaw), Math.cos(0 - yaw));
+    wy = yaw + diff;
+    wp = -0.04;
+    clearHover();
   }
 
   function startWalkOut(doorHitX: number) {
     fly = null;
     next = null;
+    walkEntryGliding = false;
+    clearAllWalkInputs();
     clearHover();
     setFocusedState(null);
     opts.onWalkOutShop?.();
@@ -7212,10 +7762,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       ? cam.position.clone().addScaledVector(sight(), 3.2)
       : oc.target.clone();
 
+    const wasDoor = door;
     door = false;
     edge = 0;
     oc.enabled = false;
     syncInOutButtons();
+    if (wasDoor) {
+      opts.onViewModeChange?.('overview');
+    }
 
     const doorIdx = doorHitX > 2 ? 1 : 0;
     const doorX = doorIdx === 1 ? 8.2 : -4.4;
@@ -7233,15 +7787,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const posPoints: THREE.Vector3[] = needsApproach
       ? [
           startPos,
-          new T.Vector3(doorX, 1.68, Math.min(3.45, Math.max(startPos.z + 0.5, 2.35))),
-          new T.Vector3(doorX, 1.74, 8.8),
+          new T.Vector3(doorX, 1.62, Math.min(3.45, Math.max(startPos.z + 0.5, 2.35))),
+          new T.Vector3(doorX, 1.66, 8.8),
           liftPos,
           endPos,
         ]
       : [
           startPos,
-          new T.Vector3(doorX, 1.7, 6.2),
-          new T.Vector3(doorX, 1.76, 9.3),
+          new T.Vector3(doorX, 1.64, 6.2),
+          new T.Vector3(doorX, 1.68, 9.3),
           liftPos,
           endPos,
         ];
@@ -7266,34 +7820,87 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   }
 
   function look(dt: number) {
-    const k = 1 - Math.exp((next || cam.position.distanceTo(tp) > 1 ? -3.5 : -10) * dt);
-    if (next && cam.position.distanceTo(tp) < 0.4) {
+    // ประมวลผลการเดินจากคีย์บอร์ด (WASD / Arrow Keys) และปุ่มลูกศรมือถืออย่างนุ่มนวล (Smooth damping)
+    const modalBlocking = isAnyModalOpen();
+    const fwdInput = modalBlocking
+      ? 0
+      : (walkKeys.forward || virtualWalkKeys.forward ? 1 : 0) -
+        (walkKeys.backward || virtualWalkKeys.backward ? 1 : 0);
+    const turnInput = modalBlocking
+      ? 0
+      : (walkKeys.right || virtualWalkKeys.right ? 1 : 0) -
+        (walkKeys.left || virtualWalkKeys.left ? 1 : 0);
+    const strafeInput = modalBlocking
+      ? 0
+      : (walkKeys.strafeRight ? 1 : 0) - (walkKeys.strafeLeft ? 1 : 0);
+
+    if (fwdInput !== 0 || turnInput !== 0 || strafeInput !== 0) {
+      next = null;
+      walkEntryGliding = false;
+      opts.onWalkActivity?.();
+    }
+
+    const velAlpha = 1 - Math.exp(-11 * dt);
+    const targetFwdVel = fwdInput > 0 ? WALK_SPEED : fwdInput < 0 ? -WALK_SPEED * 0.85 : 0;
+    const targetStrafeVel = strafeInput * WALK_SPEED * 0.8;
+    const targetTurnVel = turnInput * WALK_TURN_SPEED;
+
+    walkForwardVel += (targetFwdVel - walkForwardVel) * velAlpha;
+    walkStrafeVel += (targetStrafeVel - walkStrafeVel) * velAlpha;
+    walkTurnVel += (targetTurnVel - walkTurnVel) * velAlpha;
+
+    if (Math.abs(walkTurnVel) > 0.0005) {
+      wy += walkTurnVel * dt;
+    }
+
+    if (Math.abs(walkForwardVel) > 0.002 || Math.abs(walkStrafeVel) > 0.002) {
+      const sinY = Math.sin(wy);
+      const cosY = Math.cos(wy);
+      const dx = (sinY * walkForwardVel + cosY * walkStrafeVel) * dt;
+      const dz = (-cosY * walkForwardVel + sinY * walkStrafeVel) * dt;
+      moveWalkTarget(dx, dz);
+    }
+
+    if (next && cam.position.distanceTo(tp) < 0.45) {
       tp.copy(next);
+      resolveWalkCollision(tp);
       next = null;
     }
-    if (!isAnyModalOpen()) wy += edge * 0.5 * dt;
-    yaw += (wy - yaw) * k;
-    pitch += (wp - pitch) * k;
-    cam.position.lerp(tp, k);
-    cam.lookAt(sight().add(cam.position));
+
+    const posRate = walkEntryGliding || next ? 5.5 : 12.5;
+    const rotRate = walkEntryGliding ? 7.5 : 14.0;
+    const kp = 1 - Math.exp(-posRate * dt);
+    const kr = 1 - Math.exp(-rotRate * dt);
+
+    yaw += (wy - yaw) * kr;
+    pitch += (wp - pitch) * kr;
+    cam.position.lerp(tp, kp);
+
+    if (walkEntryGliding) {
+      if (cam.position.distanceTo(tp) < 0.06) {
+        cam.position.copy(tp);
+        walkEntryGliding = false;
+      }
+    } else if (!next && cam.position.y <= 2.2) {
+      // ล็อกระยะห่างกล้องจริงกับวัตถุรอบข้างอย่างน้อย 0.42 เมตรทุกเฟรม กันภาพแตก/มองทะลุโมเดล
+      resolveWalkCollision(cam.position);
+    }
+
+    _sightVec.set(
+      Math.sin(yaw) * Math.cos(pitch),
+      Math.sin(pitch),
+      -Math.cos(yaw) * Math.cos(pitch)
+    );
+    _lookTargetVec.copy(cam.position).add(_sightVec);
+    cam.lookAt(_lookTargetVec);
   }
 
   function walk(d: number) {
-    tp.x += Math.sin(wy) * d;
-    tp.z -= Math.cos(wy) * d;
+    next = null;
+    walkEntryGliding = false;
+    moveWalkTarget(Math.sin(wy) * d, -Math.cos(wy) * d);
     clampIn();
-  }
-
-  function walkTo(e: PointerEvent) {
-    aim(e);
-    const h = ray
-      .intersectObjects(S.children, true)
-      .find((hit) => !(hit.object as THREE.Mesh).material || !((hit.object as THREE.Mesh).material as THREE.Material).transparent);
-    if (!h) return;
-    const dx = h.point.x - tp.x;
-    const dz = h.point.z - tp.z;
-    wy = yaw + Math.atan2(Math.sin(Math.atan2(dx, -dz) - yaw), Math.cos(Math.atan2(dx, -dz) - yaw));
-    walk(Math.max(0, Math.hypot(dx, dz) - 1.8));
+    opts.onWalkActivity?.();
   }
 
   function focusSpot(e: PointerEvent) {
@@ -7599,16 +8206,22 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   /* Event listeners */
   const onWinPointerMoveDoor = (e: PointerEvent) => {
     if (!door || !down || !e.isPrimary) return;
-    wy += DIR * (e.clientX - lastX) * 0.004;
-    wp -= DIR * (e.clientY - lastY) * 0.003;
+    const moveX = e.clientX - lastX;
+    const moveY = e.clientY - lastY;
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) {
+      next = null;
+      walkEntryGliding = false;
+      opts.onWalkActivity?.();
+    }
+    wy += DIR * moveX * 0.0042;
+    wp -= DIR * moveY * 0.0032;
     lastX = e.clientX;
     lastY = e.clientY;
     clampIn();
   };
 
   const onCanvasPointerMoveEdge = (e: PointerEvent) => {
-    const x = e.clientX / window.innerWidth;
-    edge = door && !down && e.pointerType === 'mouse' ? (x < 0.08 ? -1 : x > 0.92 ? 1 : 0) : 0;
+    edge = 0;
 
     if (edit || drag || isAnyModalOpen()) {
       clearHover();
@@ -7635,7 +8248,87 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   };
   const onWinBlur = () => {
     edge = 0;
+    clearAllWalkInputs();
     clearHover();
+  };
+
+  const isTypingTarget = (target: EventTarget | null): boolean => {
+    const elTarget = target as HTMLElement | null;
+    if (!elTarget) return false;
+    const tag = elTarget.tagName;
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      Boolean(elTarget.isContentEditable)
+    );
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!door || isAnyModalOpen() || isTypingTarget(e.target)) return;
+    switch (e.code) {
+      case 'ArrowUp':
+      case 'KeyW':
+        e.preventDefault();
+        walkKeys.forward = true;
+        break;
+      case 'ArrowDown':
+      case 'KeyS':
+        e.preventDefault();
+        walkKeys.backward = true;
+        break;
+      case 'ArrowLeft':
+      case 'KeyA':
+        e.preventDefault();
+        walkKeys.left = true;
+        break;
+      case 'ArrowRight':
+      case 'KeyD':
+        e.preventDefault();
+        walkKeys.right = true;
+        break;
+      case 'KeyQ':
+        walkKeys.strafeLeft = true;
+        break;
+      case 'KeyE':
+        walkKeys.strafeRight = true;
+        break;
+      case 'KeyR':
+        e.preventDefault();
+        resetWalkView();
+        break;
+      default:
+        break;
+    }
+  };
+
+  const onKeyUp = (e: KeyboardEvent) => {
+    switch (e.code) {
+      case 'ArrowUp':
+      case 'KeyW':
+        walkKeys.forward = false;
+        break;
+      case 'ArrowDown':
+      case 'KeyS':
+        walkKeys.backward = false;
+        break;
+      case 'ArrowLeft':
+      case 'KeyA':
+        walkKeys.left = false;
+        break;
+      case 'ArrowRight':
+      case 'KeyD':
+        walkKeys.right = false;
+        break;
+      case 'KeyQ':
+        walkKeys.strafeLeft = false;
+        break;
+      case 'KeyE':
+        walkKeys.strafeRight = false;
+        break;
+      default:
+        break;
+    }
   };
 
   const onWheel = (e: WheelEvent) => {
@@ -7678,36 +8371,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     lastX = e.clientX;
     lastY = e.clientY;
     edge = 0;
-    aim(e);
-    const doorClickHit = ray.intersectObject(doors, true)[0];
-    const backClickTargets = ownerExitSignGroup.visible
-      ? [backDoorInteract, ownerExitSignGroup]
-      : [backDoorInteract];
-    const backClickHit = ray.intersectObjects(backClickTargets, true)[0];
-    const shelfClickHit = ray.intersectObjects(groups, true)[0];
-    const shelfDist = shelfClickHit?.distance ?? Infinity;
-    const backDist = backClickHit?.distance ?? Infinity;
-    const doorDist = doorClickHit?.distance ?? Infinity;
 
-    let o: THREE.Object3D | null = null;
-    if (!edit && doorClickHit && doorDist < shelfDist && doorDist < backDist) {
-      down.door = doorClickHit.point.x;
-    } else if (!edit && backClickHit && backDist < shelfDist) {
-      down.backDoorHit = true;
-    } else {
-      if (doorClickHit) down.door = doorClickHit.point.x;
-      o = shelfClickHit?.object || null;
-      while (o && !o.userData.it) o = o.parent;
-      down.g = o || undefined;
-      if (o && (o.userData.it as ShopItem | undefined)?.code?.toUpperCase() === 'K1') {
-        const fHit = findFridgeHitInfo(shelfClickHit?.object || null);
-        if (fHit.door) {
-          down.fridgeDoor = fHit.door;
-          down.fridgeDoorMesh = fHit.isDoorMesh;
-        }
-      }
-    }
     if (edit) {
+      aim(e);
+      const editHit = ray.intersectObjects(groups, true)[0];
+      let o: THREE.Object3D | null = editHit?.object || null;
+      while (o && !o.userData.it) o = o.parent;
       clearHover();
       select(o);
       const p = o && onFloor(e);
@@ -7715,7 +8384,31 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         drag = { g: o as THREE.Group, dx: o.position.x - p.x, dz: o.position.z - p.z };
         oc.enabled = false;
       }
-    } else if (e.pointerType !== 'mouse') {
+      return;
+    }
+
+    // ตรวจจับจากวัตถุชิ้นแรกที่ใกล้กล้องที่สุดเท่านั้น (intersects[0]) รวมผนัง กระจก เคาน์เตอร์ ตู้แช่ และชั้นวางทุกชิ้นเป็น Occluder
+    const picked = pickClosestTarget(e);
+    const withinReach = !door || picked.kind === 'none' || picked.hit.distance <= WALK_REACH_DISTANCE;
+
+    if (withinReach) {
+      if (picked.kind === 'door') {
+        down.door = picked.hit.point.x;
+      } else if (picked.kind === 'backdoor') {
+        down.backDoorHit = true;
+      } else if (picked.kind === 'item') {
+        down.g = picked.group;
+        if (picked.item.code?.toUpperCase() === 'K1') {
+          const fHit = findFridgeHitInfo(picked.hit.object);
+          if (fHit.door) {
+            down.fridgeDoor = fHit.door;
+            down.fridgeDoorMesh = fHit.isDoorMesh;
+          }
+        }
+      }
+    }
+
+    if (e.pointerType !== 'mouse') {
       const hitShelf = inspectShelfAt(e, true);
       touchPinned = hitShelf;
     }
@@ -7771,40 +8464,41 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         const it = down.g?.userData.it as ShopItem | undefined;
         if (it) {
           clearHover();
+          const stayInWalk = door;
           if (it.code && it.code.toUpperCase() === 'K1') {
             const clickedDoor = down.fridgeDoor;
             const inStockMode = Boolean(opts.isStockRoomMode?.());
             if (clickedDoor && down.fridgeDoorMesh && k1FridgeDoorOpenState[clickedDoor] && !inStockMode) {
               // กดซ้ำที่บานประตูกระจกที่เปิดอยู่ เพื่อปิดประตูบานนั้นใน 3D
               setFridgeDoorOpen(clickedDoor, false);
-              focusItem(it, down.g, false);
+              if (!stayInWalk) focusItem(it, down.g, false);
             } else {
               // เปิดประตูบานที่คลิกใน 3D พร้อมโฟกัสมุมมองและเปิดรายการสินค้าของบานนั้นทันที
               if (clickedDoor && !inStockMode) {
                 setFridgeDoorOpen(clickedDoor, true);
               }
-              focusItem(it, down.g, false);
+              if (!stayInWalk) focusItem(it, down.g, false);
               if (opts.onOpenShelf) {
                 opts.onOpenShelf({
                   item: it,
                   initialCategory: clickedDoor ? K1_DOOR_CATEGORY_MAP[clickedDoor] : undefined,
                   isStockRoomMode: inStockMode,
                 });
-              } else if (focusedItemId === it.id) {
+              } else if (focusedItemId === it.id || stayInWalk) {
                 shelf(it);
               }
             }
           } else if (it.code) {
-            focusItem(it, down.g, false);
+            if (!stayInWalk) focusItem(it, down.g, false);
             if (opts.onOpenShelf) {
               opts.onOpenShelf({
                 item: it,
                 isStockRoomMode: Boolean(opts.isStockRoomMode?.()),
               });
-            } else if (focusedItemId === it.id) {
+            } else if (focusedItemId === it.id || stayInWalk) {
               shelf(it);
             }
-          } else {
+          } else if (!stayInWalk) {
             focusItem(it, down.g, false);
           }
         } else if (down.door != null) {
@@ -7814,9 +8508,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           } else {
             setDoor(true, true, down.door);
           }
-        } else {
+        } else if (!door) {
           clearHover();
           focusSpot(e);
+        } else {
+          clearHover();
         }
       }
     }
@@ -7833,6 +8529,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   el.addEventListener('pointermove', onCanvasPointerMoveEdge);
   el.addEventListener('pointerleave', onCanvasPointerLeave);
   window.addEventListener('blur', onWinBlur);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
   window.addEventListener('wheel', onWheel, { passive: false, capture: true });
   window.addEventListener('gesturestart', onPreventGesture);
   window.addEventListener('gesturechange', onPreventGesture);
@@ -7851,6 +8549,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     fest: typeof loadedCfg.fest === 'string' ? loadedCfg.fest : 'normal',
     sound: Boolean(loadedCfg.sound),
     stockCountingEnabled: Boolean(loadedCfg.stockCountingEnabled),
+    showShopName: loadedCfg.showShopName === true,
   };
   let fg = new T.Group();
   let drops: THREE.Mesh[] = [];
@@ -8049,6 +8748,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         `</div><div class="row"><button id="snd">${
           cfg.sound ? '🔊 เสียงบรรยากาศ: เปิด' : '🔇 เสียงบรรยากาศ: ปิด'
         }</button></div>` +
+        `<p style="margin-top:12px">การแสดงชื่อร้าน</p>` +
+        `<div class="row"><button id="brand-toggle" class="${cfg.showShopName ? 'p' : ''}">${
+          cfg.showShopName ? '🏪 ชื่อร้าน: เปิดแสดง' : '🙈 ชื่อร้าน: ปิดซ่อนอยู่'
+        }</button></div>` +
         `<p style="margin-top:12px">ระบบนับสต็อกสินค้า</p>` +
         `<div class="row"><button id="stk-toggle" class="${cfg.stockCountingEnabled ? 'p' : ''}">${
           cfg.stockCountingEnabled
@@ -8081,6 +8784,17 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         settings();
       };
     }
+    const brandBtn = dlg.querySelector<HTMLButtonElement>('#brand-toggle');
+    if (brandBtn) {
+      brandBtn.onclick = () => {
+        cfg.showShopName = !cfg.showShopName;
+        showShopNameFlag = cfg.showShopName;
+        putJson('kookkik-set', cfg);
+        sign();
+        opts.onSettingsChanged?.({ ...cfg });
+        settings();
+      };
+    }
     const stkBtn = dlg.querySelector<HTMLButtonElement>('#stk-toggle');
     if (stkBtn) {
       stkBtn.onclick = () => {
@@ -8101,7 +8815,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   }
 
   const clock = new T.Clock();
+  const _handleVec = new T.Vector3();
   R.setAnimationLoop(() => {
+    if (document.hidden) {
+      clock.getDelta();
+      return;
+    }
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
 
@@ -8300,15 +9019,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     if (edit && sel && !isAnyModalOpen()) {
       const a = sel.rot;
-      const v = (x: number, y: number, z: number) =>
-        new T.Vector3(
-          sel!.x + x * Math.cos(a) + z * Math.sin(a),
-          y,
-          sel!.z - x * Math.sin(a) + z * Math.cos(a)
-        );
-      putHandle(opts.penBtn, v(0, 2.4, 0));
-      putHandle(opts.hxBtn, v(1.1 * sel.sx, 0.3, 0));
-      putHandle(opts.hzBtn, v(0, 0.3, 0.55 * sel.sz));
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      const putSelHandle = (btn: HTMLButtonElement, x: number, y: number, z: number) => {
+        _handleVec.set(sel!.x + x * cosA + z * sinA, y, sel!.z - x * sinA + z * cosA);
+        putHandle(btn, _handleVec);
+      };
+      putSelHandle(opts.penBtn, 0, 2.4, 0);
+      putSelHandle(opts.hxBtn, 1.1 * sel.sx, 0.3, 0);
+      putSelHandle(opts.hzBtn, 0, 0.3, 0.55 * sel.sz);
     }
 
     R.render(S, cam);
@@ -8330,6 +9049,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       el.removeEventListener('pointermove', onCanvasPointerMoveEdge);
       el.removeEventListener('pointerleave', onCanvasPointerLeave);
       window.removeEventListener('blur', onWinBlur);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('wheel', onWheel, true);
       window.removeEventListener('gesturestart', onPreventGesture);
       window.removeEventListener('gesturechange', onPreventGesture);
@@ -8357,6 +9078,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       exitFaceGeo.dispose();
       exitFaceMat.dispose();
       exitTx.dispose();
+      floorTex.dispose();
       doorHitboxMat.dispose();
       oc.removeEventListener('start', onOrbitStart);
       oc.dispose();
@@ -8399,11 +9121,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     },
     applyRemoteSettings(remoteSettings: ShopSettingsState) {
       const festChanged = cfg.fest !== remoteSettings.fest;
+      const brandChanged = cfg.showShopName !== Boolean(remoteSettings.showShopName);
       cfg.fest = remoteSettings.fest || 'normal';
       cfg.sound = Boolean(remoteSettings.sound);
       cfg.stockCountingEnabled = Boolean(remoteSettings.stockCountingEnabled);
+      cfg.showShopName = Boolean(remoteSettings.showShopName);
+      showShopNameFlag = cfg.showShopName;
       putJson('kookkik-set', cfg);
       if (festChanged) fest(cfg.fest);
+      if (brandChanged) sign();
       sound();
       opts.onSettingsChanged?.({ ...cfg }, true);
     },
@@ -8413,6 +9139,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     setStockCountingEnabled(enabled: boolean) {
       cfg.stockCountingEnabled = Boolean(enabled);
       putJson('kookkik-set', cfg);
+      opts.onSettingsChanged?.({ ...cfg }, false);
+    },
+    setShowShopName(enabled: boolean) {
+      cfg.showShopName = Boolean(enabled);
+      showShopNameFlag = cfg.showShopName;
+      putJson('kookkik-set', cfg);
+      sign();
       opts.onSettingsChanged?.({ ...cfg }, false);
     },
     goToZone(zoneCode: string) {
@@ -8471,6 +9204,23 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     setFridgeDoorOpen,
     toggleFridgeDoor,
     setAllFridgeDoorsOpen,
+    setViewMode(mode: ShopViewMode) {
+      if (mode === 'walk') {
+        setDoor(true, true, WALK_START_X, true);
+      } else {
+        setDoor(false, true);
+      }
+    },
+    getViewMode(): ShopViewMode {
+      return door ? 'walk' : 'overview';
+    },
+    resetWalkView,
+    setVirtualWalkInput(dir: WalkDirection, active: boolean) {
+      virtualWalkKeys[dir] = active;
+      if (active) {
+        opts.onWalkActivity?.();
+      }
+    },
     isWebGLAvailable() {
       return true;
     },

@@ -77,6 +77,9 @@ export function CustomerShelfModal({
   const [k1TierFilter, setK1TierFilter] = useState<K1TierFilter>('all');
   const [k1Search, setK1Search] = useState('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('default');
+  const LIST_PAGE_SIZE = 24;
+  const [visibleCount, setVisibleCount] = useState(LIST_PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const highlightRowRef = useRef<HTMLDivElement | null>(null);
 
   const zoneCode = item?.code.toUpperCase() || '';
@@ -205,6 +208,39 @@ export function CustomerShelfModal({
     }
     return filtered;
   }, [isK1, k1DisplayedProducts, categoryProducts, levelFilter, sortOrder]);
+
+  useEffect(() => {
+    if (highlightProductId) {
+      const idx = displayedProducts.findIndex((p) => (p.id || p.name) === highlightProductId);
+      if (idx >= LIST_PAGE_SIZE) {
+        setVisibleCount(idx + 8);
+        return;
+      }
+    }
+    setVisibleCount(LIST_PAGE_SIZE);
+  }, [item, selectedCategory, levelFilter, k1DoorFilter, k1TierFilter, k1Search, sortOrder, highlightProductId, displayedProducts]);
+
+  const paginatedProducts = useMemo(
+    () => displayedProducts.slice(0, visibleCount),
+    [displayedProducts, visibleCount]
+  );
+  const hasMoreProducts = visibleCount < displayedProducts.length;
+
+  useEffect(() => {
+    if (!hasMoreProducts) return;
+    const el = loadMoreRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(displayedProducts.length, prev + LIST_PAGE_SIZE));
+        }
+      },
+      { rootMargin: '160px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMoreProducts, displayedProducts.length]);
 
   const cartQtyMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -481,103 +517,129 @@ export function CustomerShelfModal({
                   : 'ยังไม่มีสินค้าในบานประตูนี้'}
               </div>
             ) : (
-              displayedProducts.map((p) => {
-                const pid = p.id || p.name;
-                const isHighlighted = Boolean(highlightProductId && pid === highlightProductId);
-                const inCartQty = cartQtyMap.get(pid) || 0;
-                const isFav = Boolean(memberFavs && p.id && memberFavs.includes(p.id));
-                const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
-                const doorNum = getK1DoorNumber(p);
-                const tierNum = getK1TierNumber(p);
+              <>
+                {paginatedProducts.map((p) => {
+                  const pid = p.id || p.name;
+                  const isHighlighted = Boolean(highlightProductId && pid === highlightProductId);
+                  const inCartQty = cartQtyMap.get(pid) || 0;
+                  const isFav = Boolean(memberFavs && p.id && memberFavs.includes(p.id));
+                  const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
+                  const doorNum = getK1DoorNumber(p);
+                  const tierNum = getK1TierNumber(p);
 
-                return (
-                  <div
-                    key={pid}
-                    ref={isHighlighted ? highlightRowRef : undefined}
-                    className={`p-3 rounded-xl border transition-colors ${
-                      isHighlighted
-                        ? 'bg-[#eaf8f1] border-[#5FB894]'
-                        : 'bg-white border-[#e8d9c7]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start gap-1.5">
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 mt-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 ${K1_DOOR_BADGE_STYLES[doorNum]}`}
-                          >
-                            บาน {doorNum}
-                          </span>
-                          <div className="text-sm font-bold text-[#4a3a30] leading-snug">
-                            {p.name}
+                  return (
+                    <div
+                      key={pid}
+                      ref={isHighlighted ? highlightRowRef : undefined}
+                      className={`p-3 rounded-xl border transition-colors ${
+                        isHighlighted
+                          ? 'bg-[#eaf8f1] border-[#5FB894]'
+                          : 'bg-white border-[#e8d9c7]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        {p.image_url && (
+                          <img
+                            src={p.image_url}
+                            alt={p.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-12 h-12 rounded-lg object-cover border border-[#eadbc8] shrink-0 bg-[#FAF6F0]"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start gap-1.5">
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 mt-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 ${K1_DOOR_BADGE_STYLES[doorNum]}`}
+                            >
+                              บาน {doorNum}
+                            </span>
+                            <div className="text-sm font-bold text-[#4a3a30] leading-snug">
+                              {p.name}
+                            </div>
+                          </div>
+                          <div className="text-xs text-[#7a6252] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span className="font-semibold text-[#5FB894]">ชั้น {tierNum}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{K1_DOORS[doorNum - 1].label}</span>
+                            {p.barcode && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono text-[11px] text-[#8a7160] tabular-nums">
+                                  {p.barcode}
+                                </span>
+                              </>
+                            )}
+                            {stockCountingEnabled && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={
+                                    outOfStock ? 'text-[#c9413b] font-bold' : 'text-[#2f8b67] font-semibold'
+                                  }
+                                >
+                                  {outOfStock
+                                    ? 'หมดชั่วคราว'
+                                    : `คงเหลือ ${(p.stock ?? 0).toLocaleString()} ชิ้น`}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
-                        <div className="text-xs text-[#7a6252] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span className="font-semibold text-[#5FB894]">ชั้น {tierNum}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{K1_DOORS[doorNum - 1].label}</span>
-                          {p.barcode && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono text-[11px] text-[#8a7160] tabular-nums">
-                                {p.barcode}
-                              </span>
-                            </>
-                          )}
-                          {stockCountingEnabled && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span
-                                className={
-                                  outOfStock ? 'text-[#c9413b] font-bold' : 'text-[#2f8b67] font-semibold'
-                                }
-                              >
-                                {outOfStock
-                                  ? 'หมดชั่วคราว'
-                                  : `คงเหลือ ${(p.stock ?? 0).toLocaleString()} ชิ้น`}
-                              </span>
-                            </>
-                          )}
+
+                        <div className="text-right shrink-0">
+                          <div className="text-base font-bold text-[#D96B43] tabular-nums whitespace-nowrap">
+                            {p.price.toLocaleString()} บาท
+                          </div>
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0">
-                        <div className="text-base font-bold text-[#D96B43] tabular-nums whitespace-nowrap">
-                          {p.price.toLocaleString()} บาท
+                      <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-[#f3eae0]">
+                        <div>
+                          {memberFavs && p.id && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleFav(p.id!)}
+                              className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                                isFav
+                                  ? 'text-[#d94862] bg-[#fff0f3]'
+                                  : 'text-[#8a7160] hover:bg-[#f6efe7]'
+                              }`}
+                            >
+                              <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                              {isFav ? 'ถูกใจแล้ว' : 'บันทึก'}
+                            </button>
+                          )}
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onAddToCart(p, item)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 active:scale-95 transition whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          ใส่ตะกร้า{inCartQty > 0 ? ` (${inCartQty})` : ''}
+                        </button>
                       </div>
                     </div>
-
-                    <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-[#f3eae0]">
-                      <div>
-                        {memberFavs && p.id && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleFav(p.id!)}
-                            className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                              isFav
-                                ? 'text-[#d94862] bg-[#fff0f3]'
-                                : 'text-[#8a7160] hover:bg-[#f6efe7]'
-                            }`}
-                          >
-                            <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
-                            {isFav ? 'ถูกใจแล้ว' : 'บันทึก'}
-                          </button>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => onAddToCart(p, item)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 active:scale-95 transition whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        ใส่ตะกร้า{inCartQty > 0 ? ` (${inCartQty})` : ''}
-                      </button>
-                    </div>
+                  );
+                })}
+                {hasMoreProducts && (
+                  <div ref={loadMoreRef} className="pt-1 pb-2 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleCount((prev) =>
+                          Math.min(displayedProducts.length, prev + LIST_PAGE_SIZE)
+                        )
+                      }
+                      className="px-4 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer tabular-nums"
+                    >
+                      โหลดเพิ่ม ({paginatedProducts.length}/{displayedProducts.length})
+                    </button>
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
         </>
@@ -723,98 +785,124 @@ export function CustomerShelfModal({
                   : `ยังไม่มีสินค้าในชั้น ${levelFilter} ของหมวดนี้`}
               </div>
             ) : (
-              displayedProducts.map((p) => {
-                const pid = p.id || p.name;
-                const isHighlighted = Boolean(highlightProductId && pid === highlightProductId);
-                const inCartQty = cartQtyMap.get(pid) || 0;
-                const isFav = Boolean(memberFavs && p.id && memberFavs.includes(p.id));
-                const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
+              <>
+                {paginatedProducts.map((p) => {
+                  const pid = p.id || p.name;
+                  const isHighlighted = Boolean(highlightProductId && pid === highlightProductId);
+                  const inCartQty = cartQtyMap.get(pid) || 0;
+                  const isFav = Boolean(memberFavs && p.id && memberFavs.includes(p.id));
+                  const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
 
-                return (
-                  <div
-                    key={pid}
-                    ref={isHighlighted ? highlightRowRef : undefined}
-                    className={`p-3 rounded-xl border transition-colors ${
-                      isHighlighted
-                        ? 'bg-[#eaf8f1] border-[#5FB894]'
-                        : 'bg-white border-[#e8d9c7]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-[#4a3a30] leading-snug">
-                          {p.name}
-                        </div>
-                        <div className="text-xs text-[#7a6252] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span>
-                            {p.shelf_level ? `ชั้น ${p.shelf_level}` : 'ไม่ได้ระบุชั้น'}
-                          </span>
-                          {p.size && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{p.size}</span>
-                            </>
-                          )}
-                          {selectedCategory === '__ALL__' && p.category && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>{p.category}</span>
-                            </>
-                          )}
-                          {stockCountingEnabled && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span
-                                className={
-                                  outOfStock ? 'text-[#c9413b] font-bold' : 'text-[#2f8b67] font-semibold'
-                                }
-                              >
-                                {outOfStock
-                                  ? 'หมดชั่วคราว'
-                                  : `คงเหลือ ${(p.stock ?? 0).toLocaleString()} ชิ้น`}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <div className="text-base font-bold text-[#D96B43] tabular-nums whitespace-nowrap">
-                          {p.price.toLocaleString()} บาท
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-[#f3eae0]">
-                      <div>
-                        {memberFavs && p.id && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleFav(p.id!)}
-                            className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                              isFav
-                                ? 'text-[#d94862] bg-[#fff0f3]'
-                                : 'text-[#8a7160] hover:bg-[#f6efe7]'
-                            }`}
-                          >
-                            <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
-                            {isFav ? 'ถูกใจแล้ว' : 'บันทึก'}
-                          </button>
+                  return (
+                    <div
+                      key={pid}
+                      ref={isHighlighted ? highlightRowRef : undefined}
+                      className={`p-3 rounded-xl border transition-colors ${
+                        isHighlighted
+                          ? 'bg-[#eaf8f1] border-[#5FB894]'
+                          : 'bg-white border-[#e8d9c7]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        {p.image_url && (
+                          <img
+                            src={p.image_url}
+                            alt={p.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-12 h-12 rounded-lg object-cover border border-[#eadbc8] shrink-0 bg-[#FAF6F0]"
+                          />
                         )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-[#4a3a30] leading-snug">
+                            {p.name}
+                          </div>
+                          <div className="text-xs text-[#7a6252] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>
+                              {p.shelf_level ? `ชั้น ${p.shelf_level}` : 'ไม่ได้ระบุชั้น'}
+                            </span>
+                            {p.size && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{p.size}</span>
+                              </>
+                            )}
+                            {selectedCategory === '__ALL__' && p.category && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{p.category}</span>
+                              </>
+                            )}
+                            {stockCountingEnabled && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span
+                                  className={
+                                    outOfStock ? 'text-[#c9413b] font-bold' : 'text-[#2f8b67] font-semibold'
+                                  }
+                                >
+                                  {outOfStock
+                                    ? 'หมดชั่วคราว'
+                                    : `คงเหลือ ${(p.stock ?? 0).toLocaleString()} ชิ้น`}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-base font-bold text-[#D96B43] tabular-nums whitespace-nowrap">
+                            {p.price.toLocaleString()} บาท
+                          </div>
+                        </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onAddToCart(p, item)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 active:scale-95 transition whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        ใส่ตะกร้า{inCartQty > 0 ? ` (${inCartQty})` : ''}
-                      </button>
+                      <div className="mt-2.5 flex items-center justify-between gap-2 pt-2 border-t border-[#f3eae0]">
+                        <div>
+                          {memberFavs && p.id && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleFav(p.id!)}
+                              className={`inline-flex items-center gap-1 text-xs font-semibold px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                                isFav
+                                  ? 'text-[#d94862] bg-[#fff0f3]'
+                                  : 'text-[#8a7160] hover:bg-[#f6efe7]'
+                              }`}
+                            >
+                              <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                              {isFav ? 'ถูกใจแล้ว' : 'บันทึก'}
+                            </button>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onAddToCart(p, item)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 active:scale-95 transition whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          ใส่ตะกร้า{inCartQty > 0 ? ` (${inCartQty})` : ''}
+                        </button>
+                      </div>
                     </div>
+                  );
+                })}
+                {hasMoreProducts && (
+                  <div ref={loadMoreRef} className="pt-1 pb-2 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleCount((prev) =>
+                          Math.min(displayedProducts.length, prev + LIST_PAGE_SIZE)
+                        )
+                      }
+                      className="px-4 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer tabular-nums"
+                    >
+                      โหลดเพิ่ม ({paginatedProducts.length}/{displayedProducts.length})
+                    </button>
                   </div>
-                );
-              })
+                )}
+              </>
             )}
           </div>
         </>

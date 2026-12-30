@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -22,8 +22,13 @@ import {
   getK1DoorNumber,
   getK1TierNumber,
 } from '../shop3d/k1FridgeProducts';
-import { BarcodePriceScannerModal } from './BarcodePriceScannerModal';
-import { StockRoomShelfModal } from './StockRoomShelfModal';
+
+const BarcodePriceScannerModal = lazy(() =>
+  import('./BarcodePriceScannerModal').then((m) => ({ default: m.BarcodePriceScannerModal }))
+);
+const StockRoomShelfModal = lazy(() =>
+  import('./StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
+);
 
 export type ShelfQrMode = 'welcome' | 'customer' | 'staff';
 
@@ -34,6 +39,7 @@ interface ShelfQrPortalProps {
   products: ShopProduct[];
   customCategoriesMap: Record<string, string[]>;
   stockCountingEnabled: boolean;
+  showShopName?: boolean;
   cart: CartItem[];
   onChangeMode: (nextMode: ShelfQrMode) => void;
   onRequestStaffPin: () => void;
@@ -57,6 +63,7 @@ export function ShelfQrPortal({
   products,
   customCategoriesMap,
   stockCountingEnabled,
+  showShopName = false,
   cart,
   onChangeMode,
   onRequestStaffPin,
@@ -78,6 +85,9 @@ export function ShelfQrPortal({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const QR_PAGE_SIZE = 24;
+  const [visibleLimit, setVisibleLimit] = useState(QR_PAGE_SIZE);
+  const loadMoreQrRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSearchQuery('');
@@ -86,7 +96,28 @@ export function ShelfQrPortal({
     setRegularTierFilter('all');
     setSelectedCategory('all');
     setScannerOpen(false);
+    setVisibleLimit(QR_PAGE_SIZE);
   }, [normalizedCode]);
+
+  useEffect(() => {
+    setVisibleLimit(QR_PAGE_SIZE);
+  }, [searchQuery, k1DoorFilter, k1TierFilter, regularTierFilter, selectedCategory]);
+
+  useEffect(() => {
+    if (mode !== 'customer') return;
+    const el = loadMoreQrRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleLimit((prev) => prev + QR_PAGE_SIZE);
+        }
+      },
+      { rootMargin: '180px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mode, visibleLimit, normalizedCode, searchQuery, k1DoorFilter, k1TierFilter, regularTierFilter, selectedCategory]);
 
   const shelfItem = useMemo(() => {
     const found = items.find(
@@ -312,18 +343,26 @@ export function ShelfQrPortal({
   if (mode === 'staff') {
     return (
       <div className="fixed inset-0 z-40 bg-[#FAF6F0] kk-no-print">
-        <StockRoomShelfModal
-          item={shelfItem}
-          products={products}
-          customCategoriesMap={customCategoriesMap}
-          stockCountingEnabled={stockCountingEnabled}
-          onAddCategory={onAddCategory}
-          onSaveProducts={onSaveProducts}
-          onOpenAllShopSheet={onOpenAllShopSheet}
-          backToModeLabel="กลับหน้าเลือกโหมด"
-          onBackToMode={onExitStaffToWelcome}
-          onClose={onExitStaffToWelcome}
-        />
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex items-center justify-center text-sm font-bold text-[#7a6252]">
+              กำลังเปิดหน้าจัดการสินค้า...
+            </div>
+          }
+        >
+          <StockRoomShelfModal
+            item={shelfItem}
+            products={products}
+            customCategoriesMap={customCategoriesMap}
+            stockCountingEnabled={stockCountingEnabled}
+            onAddCategory={onAddCategory}
+            onSaveProducts={onSaveProducts}
+            onOpenAllShopSheet={onOpenAllShopSheet}
+            backToModeLabel="กลับหน้าเลือกโหมด"
+            onBackToMode={onExitStaffToWelcome}
+            onClose={onExitStaffToWelcome}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -336,7 +375,7 @@ export function ShelfQrPortal({
         <header className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-4 pb-2 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 text-sm font-extrabold text-[#5FB894] tracking-tight">
             <Store className="w-5 h-5" />
-            <span>kookkikminimart</span>
+            {showShopName && <span>kookkikminimart</span>}
           </div>
 
           <button
@@ -667,104 +706,151 @@ export function ShelfQrPortal({
               </p>
             </div>
           ) : (
-            <div className="space-y-4 pb-2">
-              {groupedProducts.map((group) => (
-                <section
-                  key={group.key}
-                  className="rounded-2xl bg-white border border-[#eadbc8] overflow-hidden"
-                >
-                  <div className="px-4 py-2.5 bg-[#f7efe6] border-b border-[#eadbc8] flex items-center justify-between gap-2">
-                    <h2 className="text-xs sm:text-sm font-extrabold text-[#5c4639]">
-                      {group.title}
-                    </h2>
-                    <span className="text-xs font-bold text-[#7a6252] tabular-nums">
-                      {group.list.length} รายการ
-                    </span>
-                  </div>
+            (() => {
+              let remaining = visibleLimit;
+              let totalItemsCount = 0;
+              const slicedGroups: Array<{ key: string; title: string; totalCount: number; list: ShopProduct[] }> = [];
+              for (const g of groupedProducts) {
+                totalItemsCount += g.list.length;
+                if (remaining <= 0) continue;
+                const slice = g.list.slice(0, remaining);
+                remaining -= slice.length;
+                if (slice.length > 0) {
+                  slicedGroups.push({
+                    key: g.key,
+                    title: g.title,
+                    totalCount: g.list.length,
+                    list: slice,
+                  });
+                }
+              }
+              const shownCount = Math.min(visibleLimit, totalItemsCount);
+              const hasMoreQr = shownCount < totalItemsCount;
 
-                  <div className="divide-y divide-[#f2e8dc]">
-                    {group.list.map((p) => {
-                      const pid = p.id || `${p.zone}-${p.name}`;
-                      const qtyInCart = cartQtyById.get(pid) || 0;
-                      const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
-                      const addedNow = justAddedId === pid;
-                      return (
-                        <div
-                          key={pid}
-                          className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#fcfaf7] transition-colors"
-                        >
-                          {/* Product Title & Quiet Metadata */}
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm sm:text-base font-bold text-[#4a3a30] leading-snug">
-                              {p.name}
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#7a6252]">
-                              {p.category && <span>{p.category}</span>}
-                              {p.barcode && (
-                                <>
-                                  {p.category && <span aria-hidden="true">·</span>}
-                                  <span className="font-mono text-[11px] text-[#9c8473] tabular-nums">
-                                    {p.barcode}
-                                  </span>
-                                </>
-                              )}
-                              {outOfStock && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="font-bold text-[#c9413b]">สินค้าหมดชั่วคราว</span>
-                                </>
-                              )}
-                            </div>
-                          </div>
+              return (
+                <div className="space-y-4 pb-2">
+                  {slicedGroups.map((group) => (
+                    <section
+                      key={group.key}
+                      className="rounded-2xl bg-white border border-[#eadbc8] overflow-hidden"
+                    >
+                      <div className="px-4 py-2.5 bg-[#f7efe6] border-b border-[#eadbc8] flex items-center justify-between gap-2">
+                        <h2 className="text-xs sm:text-sm font-extrabold text-[#5c4639]">
+                          {group.title}
+                        </h2>
+                        <span className="text-xs font-bold text-[#7a6252] tabular-nums">
+                          {group.totalCount} รายการ
+                        </span>
+                      </div>
 
-                          {/* Right-Aligned Large Bold Selling Price + Add to Cart CTA */}
-                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                            <div className="text-right tabular-nums">
-                              <span className="text-xl sm:text-2xl font-extrabold text-[#D96B43]">
-                                {p.price.toLocaleString('th-TH')}
-                              </span>
-                              <span className="text-xs sm:text-sm font-bold text-[#6b4f3f] ml-1">
-                                บาท
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              disabled={outOfStock}
-                              onClick={() => handleQuickAdd(p)}
-                              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                                addedNow
-                                  ? 'bg-[#287d5b] text-white'
-                                  : qtyInCart > 0
-                                  ? 'bg-[#eaf8f1] border-2 border-[#5FB894] text-[#1f6b4e] hover:bg-[#daf3e7]'
-                                  : 'bg-[#5FB894] text-white hover:brightness-95'
-                              }`}
+                      <div className="divide-y divide-[#f2e8dc]">
+                        {group.list.map((p) => {
+                          const pid = p.id || `${p.zone}-${p.name}`;
+                          const qtyInCart = cartQtyById.get(pid) || 0;
+                          const outOfStock = stockCountingEnabled && (p.stock ?? 0) <= 0;
+                          const addedNow = justAddedId === pid;
+                          return (
+                            <div
+                              key={pid}
+                              className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#fcfaf7] transition-colors"
                             >
-                              {addedNow ? (
-                                <>
-                                  <Check className="w-4 h-4" />
-                                  เพิ่มแล้ว
-                                </>
-                              ) : (
-                                <>
-                                  <Plus className="w-4 h-4" />
-                                  หยิบใส่ตะกร้าทดราคา
-                                  {qtyInCart > 0 && (
-                                    <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-[#5FB894] text-white text-[11px] tabular-nums">
-                                      {qtyInCart}
-                                    </span>
+                              {/* Product Thumbnail + Title & Quiet Metadata */}
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                {p.image_url && (
+                                  <img
+                                    src={p.image_url}
+                                    alt={p.name}
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="w-12 h-12 rounded-xl object-cover border border-[#eadbc8] shrink-0 bg-[#FAF6F0]"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-sm sm:text-base font-bold text-[#4a3a30] leading-snug">
+                                    {p.name}
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#7a6252]">
+                                    {p.category && <span>{p.category}</span>}
+                                    {p.barcode && (
+                                      <>
+                                        {p.category && <span aria-hidden="true">·</span>}
+                                        <span className="font-mono text-[11px] text-[#9c8473] tabular-nums">
+                                          {p.barcode}
+                                        </span>
+                                      </>
+                                    )}
+                                    {outOfStock && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="font-bold text-[#c9413b]">สินค้าหมดชั่วคราว</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Right-Aligned Large Bold Selling Price + Add to Cart CTA */}
+                              <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                                <div className="text-right tabular-nums">
+                                  <span className="text-xl sm:text-2xl font-extrabold text-[#D96B43]">
+                                    {p.price.toLocaleString('th-TH')}
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-bold text-[#6b4f3f] ml-1">
+                                    บาท
+                                  </span>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={outOfStock}
+                                  onClick={() => handleQuickAdd(p)}
+                                  className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition active:scale-95 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                    addedNow
+                                      ? 'bg-[#287d5b] text-white'
+                                      : qtyInCart > 0
+                                      ? 'bg-[#eaf8f1] border-2 border-[#5FB894] text-[#1f6b4e] hover:bg-[#daf3e7]'
+                                      : 'bg-[#5FB894] text-white hover:brightness-95'
+                                  }`}
+                                >
+                                  {addedNow ? (
+                                    <>
+                                      <Check className="w-4 h-4" />
+                                      เพิ่มแล้ว
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Plus className="w-4 h-4" />
+                                      หยิบใส่ตะกร้าทดราคา
+                                      {qtyInCart > 0 && (
+                                        <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-[#5FB894] text-white text-[11px] tabular-nums">
+                                          {qtyInCart}
+                                        </span>
+                                      )}
+                                    </>
                                   )}
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              ))}
-            </div>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ))}
+
+                  {hasMoreQr && (
+                    <div ref={loadMoreQrRef} className="pt-1 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((prev) => prev + QR_PAGE_SIZE)}
+                        className="min-h-[44px] px-5 py-2 rounded-2xl bg-white border-2 border-[#dccab5] text-xs sm:text-sm font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer tabular-nums"
+                      >
+                        โหลดสินค้าเพิ่มอีก {Math.min(QR_PAGE_SIZE, totalItemsCount - shownCount)} รายการ (แสดงแล้ว {shownCount}/{totalItemsCount})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()
           )}
         </div>
       </main>
@@ -817,17 +903,21 @@ export function ShelfQrPortal({
         </div>
       </footer>
 
-      {/* Real Camera Barcode Price Scanner Modal */}
-      <BarcodePriceScannerModal
-        open={scannerOpen}
-        currentShelfCode={normalizedCode}
-        items={items}
-        products={products}
-        cart={cart}
-        onAddToCart={onAddToCart}
-        onOpenCart={onOpenCart}
-        onClose={() => setScannerOpen(false)}
-      />
+      {/* Real Camera Barcode Price Scanner Modal (lazy-loaded on demand) */}
+      {scannerOpen && (
+        <Suspense fallback={null}>
+          <BarcodePriceScannerModal
+            open={scannerOpen}
+            currentShelfCode={normalizedCode}
+            items={items}
+            products={products}
+            cart={cart}
+            onAddToCart={onAddToCart}
+            onOpenCart={onOpenCart}
+            onClose={() => setScannerOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

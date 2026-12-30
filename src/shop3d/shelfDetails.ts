@@ -445,7 +445,7 @@ export function getShelfDetails(it: ShopItem): ShelfCatalogEntry {
       title: 'เคาน์เตอร์คิดเงิน',
       categoryLabel: 'จุดบริการลูกค้า',
       rows: null,
-      summary: 'จุดชำระเงิน แคชเชียร์ และมุมกาแฟสดประจำร้าน kookkikminimart',
+      summary: 'จุดชำระเงิน แคชเชียร์ และมุมกาแฟสดประจำร้าน',
     };
   }
 

@@ -155,7 +155,7 @@ export function ShopSpreadsheetModal({
           `ดาวน์โหลดไฟล์ Excel ชีทเดียวเรียงแนวนอน (.xlsx) เรียบร้อยแล้ว (${res.shelfCount} เชลฟ์เรียงไปทางขวา · ${res.productCount} รายการ · มี Dropdown ชั้นที่วางครบทุกเชลฟ์ยกเว้น K1 ที่คงค่าเดิมไว้)`
         );
       } else {
-        const count = exportAllShopToExcel(items, products, customCategoriesMap, {
+        const count = await exportAllShopToExcel(items, products, customCategoriesMap, {
           includeEmptyTiers,
         });
         setExportFeedback(
@@ -734,7 +734,7 @@ export function ShopSpreadsheetModal({
                   </button>
                   <button
                     type="button"
-                    onClick={downloadAllShopTemplateExcel}
+                    onClick={() => void downloadAllShopTemplateExcel()}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FAF6F0] border border-[#dccab5] text-[#5c4639] text-xs font-bold hover:border-[#D96B43] cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />

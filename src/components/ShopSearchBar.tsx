@@ -139,9 +139,9 @@ export function ShopSearchBar({
             setQuery(e.target.value);
             setOpen(true);
           }}
-          placeholder="ค้นหาสินค้า / หมวดหมู่ เช่น ผ้าอนามัย"
+          placeholder="ค้นหาสินค้า"
           className="w-full py-2 pl-2 pr-8 text-sm bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
-          aria-label="ค้นหาสินค้าหรือหมวดหมู่ในร้าน"
+          aria-label="ค้นหาสินค้า"
         />
         {query && (
           <button

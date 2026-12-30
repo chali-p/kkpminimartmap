@@ -17,6 +17,7 @@ interface QrHangTagPrintModalProps {
   open: boolean;
   items: ShopItem[];
   products: ShopProduct[];
+  showShopName?: boolean;
   onPreviewShelfUrl: (shelfCode: string) => void;
   onClose: () => void;
 }
@@ -56,6 +57,7 @@ export function QrHangTagPrintModal({
   open,
   items,
   products,
+  showShopName = false,
   onPreviewShelfUrl,
   onClose,
 }: QrHangTagPrintModalProps) {
@@ -255,16 +257,18 @@ export function QrHangTagPrintModal({
                       >
                         สแกนดูสินค้าและเช็กราคา
                       </div>
-                      <div
-                        style={{
-                          fontSize: tagsPerPage === 6 ? '7.5pt' : '6.5pt',
-                          fontWeight: 600,
-                          color: '#8a7160',
-                          marginTop: '1mm',
-                        }}
-                      >
-                        kookkikminimart
-                      </div>
+                      {showShopName && (
+                        <div
+                          style={{
+                            fontSize: tagsPerPage === 6 ? '7.5pt' : '6.5pt',
+                            fontWeight: 600,
+                            color: '#8a7160',
+                            marginTop: '1mm',
+                          }}
+                        >
+                          kookkikminimart
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -509,7 +513,7 @@ export function QrHangTagPrintModal({
                           สแกนดูสินค้าและเช็กราคา
                         </div>
                         <div className="text-[11px] text-[#8a7160] tabular-nums">
-                          kookkikminimart · {tag.productCount} รายการ
+                          {showShopName ? `kookkikminimart · ${tag.productCount} รายการ` : `${tag.productCount} รายการ`}
                         </div>
                       </div>
                     </div>

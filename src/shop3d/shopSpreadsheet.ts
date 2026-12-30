@@ -1,5 +1,4 @@
-import JSZip from 'jszip';
-import * as XLSX from 'xlsx';
+import type * as XLSXTypes from 'xlsx';
 import type { ShopItem, ShopProduct } from './createShopEngine';
 import { getCategoriesForShelf, normalizeProduct } from './catalogStore';
 import {
@@ -382,12 +381,13 @@ function getDateStamp(): string {
   return `${y}-${m}-${d}`;
 }
 
-export function exportAllShopToExcel(
+export async function exportAllShopToExcel(
   items: ShopItem[],
   products: ShopProduct[],
   customCategoriesMap: Record<string, string[]>,
   options: { includeEmptyTiers: boolean } = { includeEmptyTiers: true }
-): number {
+): Promise<number> {
+  const XLSX = await import('xlsx');
   const exportRows = buildAllShopExportRows(items, products, customCategoriesMap, options);
   const matrix = toMatrix(exportRows);
   const ws = XLSX.utils.aoa_to_sheet(matrix);
@@ -470,7 +470,8 @@ export function buildAllShopTsv(
   return { tsv, rowCount: exportRows.length };
 }
 
-export function downloadAllShopTemplateExcel(): void {
+export async function downloadAllShopTemplateExcel(): Promise<void> {
+  const XLSX = await import('xlsx');
   const sampleMatrix: Array<Array<string | number>> = [
     [...ALL_SHOP_SHEET_HEADERS],
     ['A1', 'น้ำอัดลม', 'น้ำอัดลม', '1', '', 'โค้ก ออริจินัล 325 มล.', 16, '8851959132012', 24, 'แสดง'],
@@ -639,7 +640,7 @@ function buildHorizontalSingleSheetData(items: ShopItem[], products: ShopProduct
     Array<string | number>(totalCols).fill('')
   );
 
-  const merges: XLSX.Range[] = [];
+  const merges: XLSXTypes.Range[] = [];
   const colWidths: Array<{ wch: number }> = [];
   const barcodeColIndices: number[] = [];
   const nonK1LevelColIndices: number[] = [];
@@ -709,6 +710,7 @@ async function injectShelfLevelDropdownValidations(
     });
   }
 
+  const [{ default: JSZip }, XLSX] = await Promise.all([import('jszip'), import('xlsx')]);
   const zip = await JSZip.loadAsync(xlsxArrayBuffer);
   const sheetFile = zip.file('xl/worksheets/sheet1.xml');
   if (!sheetFile) {
@@ -747,6 +749,7 @@ export async function exportHorizontalSingleSheetExcel(
   items: ShopItem[],
   products: ShopProduct[]
 ): Promise<{ shelfCount: number; productCount: number }> {
+  const XLSX = await import('xlsx');
   const {
     blocks,
     matrix,
@@ -1236,7 +1239,7 @@ export async function parseAllShopUploadedFile(
     return parseAllShopPastedText(text, items);
   }
 
-  const buffer = await file.arrayBuffer();
+  const [buffer, XLSX] = await Promise.all([file.arrayBuffer(), import('xlsx')]);
   const workbook = XLSX.read(buffer, { type: 'array' });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) return [];

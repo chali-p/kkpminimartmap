@@ -1,5 +1,3 @@
-import * as XLSX from 'xlsx';
-
 export interface ParsedImportRow {
   rowNumber: number;
   name: string;
@@ -182,7 +180,7 @@ export async function parseUploadedSpreadsheetFile(
     return parsePastedSpreadsheetText(text, defaultCategory);
   }
 
-  const buffer = await file.arrayBuffer();
+  const [buffer, XLSX] = await Promise.all([file.arrayBuffer(), import('xlsx')]);
   const workbook = XLSX.read(buffer, { type: 'array' });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) return [];

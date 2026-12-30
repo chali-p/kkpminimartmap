@@ -16,6 +16,7 @@ export interface ShopSettingsState {
   fest: string;
   sound: boolean;
   stockCountingEnabled: boolean;
+  showShopName: boolean;
 }
 
 const CATEGORIES_KEY = 'kookkik-shelf-categories';
@@ -378,12 +379,13 @@ export function loadShopSettings(): ShopSettingsState {
         fest: typeof raw.fest === 'string' ? raw.fest : 'normal',
         sound: Boolean(raw.sound),
         stockCountingEnabled: Boolean(raw.stockCountingEnabled),
+        showShopName: raw.showShopName === true,
       };
     }
   } catch {
     // ignore
   }
-  return { fest: 'normal', sound: false, stockCountingEnabled: false };
+  return { fest: 'normal', sound: false, stockCountingEnabled: false, showShopName: false };
 }
 
 export function saveShopSettings(next: ShopSettingsState): void {

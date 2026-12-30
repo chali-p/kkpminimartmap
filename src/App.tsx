@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Member,
   MemberCardStyle,
@@ -7,18 +7,38 @@ import {
   loadMemberStore,
   saveMemberStore,
 } from './member/memberStore';
-import { CartModal } from './components/CartModal';
 import { ChibiPortrait } from './components/ChibiPortrait';
-import { CustomerShelfModal } from './components/CustomerShelfModal';
-import { MemberModal } from './components/MemberModal';
-import { QrHangTagPrintModal } from './components/QrHangTagPrintModal';
 import { ShelfHoverCard } from './components/ShelfHoverCard';
-import { ShelfQrMode, ShelfQrPortal } from './components/ShelfQrPortal';
+import type { ShelfQrMode } from './components/ShelfQrPortal';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
-import { ShopSpreadsheetModal } from './components/ShopSpreadsheetModal';
-import { StaffPinModal } from './components/StaffPinModal';
-import { StockRoomShelfModal } from './components/StockRoomShelfModal';
 import { SyncToastBanner } from './components/SyncToastBanner';
+import { WalkModeHud } from './components/WalkModeHud';
+import { RoleSelectionModal } from './components/RoleSelectionModal';
+
+const CartModal = lazy(() =>
+  import('./components/CartModal').then((m) => ({ default: m.CartModal }))
+);
+const CustomerShelfModal = lazy(() =>
+  import('./components/CustomerShelfModal').then((m) => ({ default: m.CustomerShelfModal }))
+);
+const MemberModal = lazy(() =>
+  import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
+);
+const QrHangTagPrintModal = lazy(() =>
+  import('./components/QrHangTagPrintModal').then((m) => ({ default: m.QrHangTagPrintModal }))
+);
+const ShelfQrPortal = lazy(() =>
+  import('./components/ShelfQrPortal').then((m) => ({ default: m.ShelfQrPortal }))
+);
+const ShopSpreadsheetModal = lazy(() =>
+  import('./components/ShopSpreadsheetModal').then((m) => ({ default: m.ShopSpreadsheetModal }))
+);
+const StaffPinModal = lazy(() =>
+  import('./components/StaffPinModal').then((m) => ({ default: m.StaffPinModal }))
+);
+const StockRoomShelfModal = lazy(() =>
+  import('./components/StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
+);
 import {
   SyncToastPayload,
   fetchAndBootstrapSupabase,
@@ -50,6 +70,8 @@ import {
   ShopEngineController,
   ShopItem,
   ShopProduct,
+  ShopViewMode,
+  WalkDirection,
   createShopEngine,
 } from './shop3d/createShopEngine';
 import type { K1DoorNumber } from './shop3d/k1FridgeProducts';
@@ -98,12 +120,17 @@ export default function App() {
   const [qrPrintModalOpen, setQrPrintModalOpen] = useState(false);
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
   const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
+  const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => !readShelfParamFromUrl());
+  const [pinOpenedFromRoleModal, setPinOpenedFromRoleModal] = useState(false);
   const [staffPinTarget, setStaffPinTarget] = useState<'backroom' | 'qrShelf'>('backroom');
   const [activeShelfPanel, setActiveShelfPanel] = useState<OpenShelfPayload | null>(null);
 
   const [webglError, setWebglError] = useState(false);
   const [hoveredShelf, setHoveredShelf] = useState<HoveredShelfInfo | null>(null);
   const [focusedObject, setFocusedObject] = useState<FocusedObjectInfo | null>(null);
+  const [viewMode, setViewMode] = useState<ShopViewMode>('overview');
+  const [walkHintVisible, setWalkHintVisible] = useState(false);
+  const walkHintTimerRef = useRef<number | null>(null);
   const [fridgeDoors, setFridgeDoors] = useState<Record<K1DoorNumber, boolean>>({
     1: false,
     2: false,
@@ -373,6 +400,9 @@ export default function App() {
   const qrShelfCodeRef = useRef(qrShelfCode);
   qrShelfCodeRef.current = qrShelfCode;
 
+  const roleModalOpenRef = useRef(roleModalOpen);
+  roleModalOpenRef.current = roleModalOpen;
+
   const updateMemberStore = useCallback((updater: (prev: MemberStoreState) => MemberStoreState) => {
     setMemberStore((prev) => {
       const next = updater(prev);
@@ -398,6 +428,12 @@ export default function App() {
     () => cart.reduce((sum, item) => sum + item.qty, 0),
     [cart]
   );
+
+  useEffect(() => {
+    document.title = shopSettings.showShopName
+      ? 'kookkikminimart - 3D Interactive Game Map'
+      : '3D Interactive Shop Map';
+  }, [shopSettings.showShopName]);
 
   const handleToggleFav = useCallback(
     (productId: string) => {
@@ -502,6 +538,7 @@ export default function App() {
       addBtn: addBtnRef.current,
       settingsBtn: settingsBtnRef.current,
       isExternalModalOpen: () =>
+        roleModalOpenRef.current ||
         memberModalOpenRef.current ||
         staffPinModalOpenRef.current ||
         cartOpenRef.current ||
@@ -585,6 +622,29 @@ export default function App() {
       onFridgeDoorsChanged: (doors) => {
         setFridgeDoors(doors);
       },
+      onViewModeChange: (mode) => {
+        setViewMode(mode);
+        if (walkHintTimerRef.current !== null) {
+          window.clearTimeout(walkHintTimerRef.current);
+          walkHintTimerRef.current = null;
+        }
+        if (mode === 'walk') {
+          setWalkHintVisible(true);
+          walkHintTimerRef.current = window.setTimeout(() => {
+            setWalkHintVisible(false);
+            walkHintTimerRef.current = null;
+          }, 9000);
+        } else {
+          setWalkHintVisible(false);
+        }
+      },
+      onWalkActivity: () => {
+        if (walkHintTimerRef.current !== null) {
+          window.clearTimeout(walkHintTimerRef.current);
+          walkHintTimerRef.current = null;
+        }
+        setWalkHintVisible(false);
+      },
     });
 
     engineRef.current = engine;
@@ -601,6 +661,10 @@ export default function App() {
     }
 
     return () => {
+      if (walkHintTimerRef.current !== null) {
+        window.clearTimeout(walkHintTimerRef.current);
+        walkHintTimerRef.current = null;
+      }
       engine.destroy();
       engineRef.current = null;
     };
@@ -626,12 +690,15 @@ export default function App() {
       });
 
       try {
-        const snapshot = await fetchAndBootstrapSupabase({
-          items: engine.getItems(),
-          products: engine.getProducts(),
-          categoriesMap: loadShelfCategoriesMap(),
-          settings: engine.getSettings(),
-        });
+        const snapshot = await fetchAndBootstrapSupabase(
+          {
+            items: engine.getItems(),
+            products: engine.getProducts(),
+            categoriesMap: loadShelfCategoriesMap(),
+            settings: engine.getSettings(),
+          },
+          { forceRefresh: manualTrigger }
+        );
 
         knownLayoutIdsRef.current = new Set(snapshot.items.map((i) => i.id).filter(Boolean));
         knownProductIdsRef.current = new Set(
@@ -917,13 +984,49 @@ export default function App() {
 
   const handleStaffPinSuccess = () => {
     setStaffPinModalOpen(false);
+    setPinOpenedFromRoleModal(false);
     if (staffPinTarget === 'qrShelf') {
       setQrShelfMode('staff');
       return;
     }
     setOwnerMenuOpen(false);
+    engineRef.current?.setViewMode('overview');
     engineRef.current?.unlockStockRoom();
   };
+
+  const handleCloseStaffPinModal = () => {
+    setStaffPinModalOpen(false);
+    if (pinOpenedFromRoleModal) {
+      setPinOpenedFromRoleModal(false);
+      setRoleModalOpen(true);
+    }
+  };
+
+  const handleSelectCustomerRole = useCallback(() => {
+    setRoleModalOpen(false);
+    setPinOpenedFromRoleModal(false);
+    setOwnerMenuOpen(false);
+    setStockRoomMode(false);
+    setHoveredShelf(null);
+    setActiveShelfPanel(null);
+    engineRef.current?.exitEditMode();
+    engineRef.current?.setViewMode('walk');
+  }, []);
+
+  const handleSelectStaffRole = useCallback(() => {
+    setRoleModalOpen(false);
+    setHoveredShelf(null);
+    setActiveShelfPanel(null);
+    if (stockUnlocked) {
+      setPinOpenedFromRoleModal(false);
+      engineRef.current?.setViewMode('overview');
+      setStockRoomMode(true);
+    } else {
+      setPinOpenedFromRoleModal(true);
+      setStaffPinTarget('backroom');
+      setStaffPinModalOpen(true);
+    }
+  }, [stockUnlocked]);
 
   const handleLockStockRoom = () => {
     setOwnerMenuOpen(false);
@@ -1105,7 +1208,8 @@ export default function App() {
       card: {
         ...payload.card,
         avatar: { ...payload.card.avatar },
-        stickers: payload.card.stickers.map((s) => ({ ...s })),
+        pattern: 'none',
+        stickers: [],
       },
     };
     updateMemberStore((prev) => ({
@@ -1128,7 +1232,8 @@ export default function App() {
                 card: {
                   ...payload.card,
                   avatar: { ...payload.card.avatar },
-                  stickers: payload.card.stickers.map((s) => ({ ...s })),
+                  pattern: 'none',
+                  stickers: [],
                 },
               }
             : m
@@ -1149,7 +1254,12 @@ export default function App() {
     engineRef.current?.focusMemberAvatar();
   };
 
+  const handleVirtualWalkMove = useCallback((dir: WalkDirection, active: boolean) => {
+    engineRef.current?.setVirtualWalkInput(dir, active);
+  }, []);
+
   const anyBlockingModalOpen =
+    roleModalOpen ||
     memberModalOpen ||
     staffPinModalOpen ||
     cartOpen ||
@@ -1163,7 +1273,9 @@ export default function App() {
       {webglError && (
         <div className="fixed inset-0 flex items-center justify-center p-6 bg-[#FAF6F0] text-[#4a3a30]">
           <div className="max-w-sm text-center space-y-2 p-6 rounded-3xl border-4 border-[#5FB894] bg-white">
-            <h1 className="text-lg font-bold">kookkikminimart 3D</h1>
+            <h1 className="text-lg font-bold">
+              {shopSettings.showShopName ? 'kookkikminimart 3D' : 'แผนที่ร้าน 3D'}
+            </h1>
             <p className="text-sm text-[#6b4f3f]">
               อุปกรณ์นี้ไม่รองรับการแสดงผล 3D WebGL แต่คุณยังสามารถใช้งานบัตรสมาชิกได้จากปุ่มด้านบน
             </p>
@@ -1298,6 +1410,17 @@ export default function App() {
               🌙 กลางวัน / กลางคืน
             </button>
             <button
+              type="button"
+              role="menuitem"
+              className={shopSettings.showShopName ? 'kk-mint' : ''}
+              onClick={() => {
+                engineRef.current?.setShowShopName(!shopSettings.showShopName);
+              }}
+              aria-label="สลับเปิด/ปิดชื่อร้าน"
+            >
+              {shopSettings.showShopName ? '🏪 ชื่อร้าน: เปิดแสดง' : '🙈 ชื่อร้าน: ปิดซ่อน'}
+            </button>
+            <button
               id="settings"
               ref={settingsBtnRef}
               type="button"
@@ -1378,6 +1501,14 @@ export default function App() {
         info={anyBlockingModalOpen || activeShelfPanel ? null : hoveredShelf}
       />
 
+      {/* Walk Mode HUD: fading hint and touch D-pad (only shown during Walk Mode) */}
+      <WalkModeHud
+        viewMode={viewMode}
+        showHint={walkHintVisible}
+        hidden={webglError || anyBlockingModalOpen || Boolean(activeShelfPanel)}
+        onVirtualMove={handleVirtualWalkMove}
+      />
+
       {/* Compact bottom-center focus dock when inspecting a clicked object */}
       {focusedObject && !anyBlockingModalOpen && !activeShelfPanel && (
         <div
@@ -1412,118 +1543,166 @@ export default function App() {
         </div>
       )}
 
-      {/* Customer category-first shelf drawer */}
-      <CustomerShelfModal
-        item={activeShelfPanel && !activeShelfPanel.isStockRoomMode ? activeShelfPanel.item : null}
-        initialCategory={activeShelfPanel?.initialCategory}
-        highlightProductId={activeShelfPanel?.highlightProductId}
-        products={products}
-        customCategoriesMap={customCategoriesMap}
-        stockCountingEnabled={shopSettings.stockCountingEnabled}
-        cart={cart}
-        memberFavs={currentMember ? currentMember.favs : null}
-        fridgeDoors={fridgeDoors}
-        onToggleFridgeDoor={(doorNum) => engineRef.current?.toggleFridgeDoor(doorNum)}
-        onSetFridgeDoorOpen={(doorNum, open) => engineRef.current?.setFridgeDoorOpen(doorNum, open)}
-        onSetAllFridgeDoorsOpen={(open) => engineRef.current?.setAllFridgeDoorsOpen(open)}
-        onAddToCart={handleAddToCart}
-        onToggleFav={handleToggleFav}
-        onOpenCart={handleOpenCart}
-        onClose={() => setActiveShelfPanel(null)}
-      />
-
-      {/* Owner Stock Room Mode shelf category + table editor + bulk import modal */}
-      <StockRoomShelfModal
-        item={activeShelfPanel && activeShelfPanel.isStockRoomMode ? activeShelfPanel.item : null}
-        products={products}
-        customCategoriesMap={customCategoriesMap}
-        stockCountingEnabled={shopSettings.stockCountingEnabled}
-        onAddCategory={handleAddCustomCategory}
-        onSaveProducts={handleSaveProducts}
-        onOpenAllShopSheet={handleOpenSpreadsheetModal}
-        onClose={() => setActiveShelfPanel(null)}
-      />
-
-      {/* Dedicated QR Shelf Portal when opened via /?shelf=[CODE] */}
-      {qrShelfCode && (
-        <ShelfQrPortal
-          shelfCode={qrShelfCode}
-          mode={qrShelfMode}
-          items={shopItems}
-          products={products}
-          customCategoriesMap={customCategoriesMap}
-          stockCountingEnabled={shopSettings.stockCountingEnabled}
-          cart={cart}
-          onChangeMode={setQrShelfMode}
-          onRequestStaffPin={handleRequestQrStaffPin}
-          onExitStaffToWelcome={handleExitQrStaffToWelcome}
-          onGoTo3DOverview={handleGoTo3DOverviewFromQr}
-          onAddToCart={handleAddToCart}
-          onOpenCart={handleOpenCart}
-          onAddCategory={handleAddCustomCategory}
-          onSaveProducts={handleSaveProducts}
-          onOpenAllShopSheet={handleOpenSpreadsheetModal}
-        />
+      {/* Customer category-first shelf drawer (lazy-loaded on demand) */}
+      {activeShelfPanel && !activeShelfPanel.isStockRoomMode && (
+        <Suspense fallback={null}>
+          <CustomerShelfModal
+            item={activeShelfPanel.item}
+            initialCategory={activeShelfPanel.initialCategory}
+            highlightProductId={activeShelfPanel.highlightProductId}
+            products={products}
+            customCategoriesMap={customCategoriesMap}
+            stockCountingEnabled={shopSettings.stockCountingEnabled}
+            cart={cart}
+            memberFavs={currentMember ? currentMember.favs : null}
+            fridgeDoors={fridgeDoors}
+            onToggleFridgeDoor={(doorNum) => engineRef.current?.toggleFridgeDoor(doorNum)}
+            onSetFridgeDoorOpen={(doorNum, open) =>
+              engineRef.current?.setFridgeDoorOpen(doorNum, open)
+            }
+            onSetAllFridgeDoorsOpen={(open) => engineRef.current?.setAllFridgeDoorsOpen(open)}
+            onAddToCart={handleAddToCart}
+            onToggleFav={handleToggleFav}
+            onOpenCart={handleOpenCart}
+            onClose={() => setActiveShelfPanel(null)}
+          />
+        </Suspense>
       )}
 
-      {/* Printable A4 QR Hang-Tag Studio */}
-      <QrHangTagPrintModal
-        open={qrPrintModalOpen}
-        items={shopItems}
-        products={products}
-        onPreviewShelfUrl={handlePreviewShelfUrl}
-        onClose={() => setQrPrintModalOpen(false)}
-      />
+      {/* Owner Stock Room Mode shelf category + table editor + bulk import modal (lazy-loaded) */}
+      {activeShelfPanel && activeShelfPanel.isStockRoomMode && (
+        <Suspense fallback={null}>
+          <StockRoomShelfModal
+            item={activeShelfPanel.item}
+            products={products}
+            customCategoriesMap={customCategoriesMap}
+            stockCountingEnabled={shopSettings.stockCountingEnabled}
+            onAddCategory={handleAddCustomCategory}
+            onSaveProducts={handleSaveProducts}
+            onOpenAllShopSheet={handleOpenSpreadsheetModal}
+            onClose={() => setActiveShelfPanel(null)}
+          />
+        </Suspense>
+      )}
 
-      {/* Unified All-Shelves Single-Sheet Excel & Google Sheets Export/Import Modal */}
-      <ShopSpreadsheetModal
-        open={spreadsheetModalOpen}
-        items={shopItems}
-        products={products}
-        customCategoriesMap={customCategoriesMap}
-        stockCountingEnabled={shopSettings.stockCountingEnabled}
-        onSaveProducts={handleSaveProducts}
-        onAddCategoriesBatch={handleAddCategoriesBatch}
-        onClose={() => setSpreadsheetModalOpen(false)}
-      />
+      {/* Dedicated QR Shelf Portal when opened via /?shelf=[CODE] (lazy-loaded) */}
+      {qrShelfCode && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 bg-[#FAF6F0] flex items-center justify-center text-sm font-bold text-[#7a6252]">
+              กำลังเปิดข้อมูลเชลฟ์ {qrShelfCode}...
+            </div>
+          }
+        >
+          <ShelfQrPortal
+            shelfCode={qrShelfCode}
+            mode={qrShelfMode}
+            items={shopItems}
+            products={products}
+            customCategoriesMap={customCategoriesMap}
+            stockCountingEnabled={shopSettings.stockCountingEnabled}
+            showShopName={shopSettings.showShopName}
+            cart={cart}
+            onChangeMode={setQrShelfMode}
+            onRequestStaffPin={handleRequestQrStaffPin}
+            onExitStaffToWelcome={handleExitQrStaffToWelcome}
+            onGoTo3DOverview={handleGoTo3DOverviewFromQr}
+            onAddToCart={handleAddToCart}
+            onOpenCart={handleOpenCart}
+            onAddCategory={handleAddCustomCategory}
+            onSaveProducts={handleSaveProducts}
+            onOpenAllShopSheet={handleOpenSpreadsheetModal}
+          />
+        </Suspense>
+      )}
 
-      {/* Price-Estimator Cart Modal (no online checkout) */}
-      <CartModal
-        open={cartOpen}
-        items={cart}
-        onIncrement={handleIncrementCart}
-        onDecrement={handleDecrementCart}
-        onRemove={handleRemoveCartItem}
-        onClearAll={handleClearCart}
-        onNavigateToShelf={handleNavigateFromCart}
-        onClose={() => setCartOpen(false)}
-      />
+      {/* Printable A4 QR Hang-Tag Studio (lazy-loaded) */}
+      {qrPrintModalOpen && (
+        <Suspense fallback={null}>
+          <QrHangTagPrintModal
+            open={qrPrintModalOpen}
+            items={shopItems}
+            products={products}
+            showShopName={shopSettings.showShopName}
+            onPreviewShelfUrl={handlePreviewShelfUrl}
+            onClose={() => setQrPrintModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Unified All-Shelves Single-Sheet Excel & Google Sheets Export/Import Modal (lazy-loaded) */}
+      {spreadsheetModalOpen && (
+        <Suspense fallback={null}>
+          <ShopSpreadsheetModal
+            open={spreadsheetModalOpen}
+            items={shopItems}
+            products={products}
+            customCategoriesMap={customCategoriesMap}
+            stockCountingEnabled={shopSettings.stockCountingEnabled}
+            onSaveProducts={handleSaveProducts}
+            onAddCategoriesBatch={handleAddCategoriesBatch}
+            onClose={() => setSpreadsheetModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Price-Estimator Cart Modal (lazy-loaded) */}
+      {cartOpen && (
+        <Suspense fallback={null}>
+          <CartModal
+            open={cartOpen}
+            items={cart}
+            onIncrement={handleIncrementCart}
+            onDecrement={handleDecrementCart}
+            onRemove={handleRemoveCartItem}
+            onClearAll={handleClearCart}
+            onNavigateToShelf={handleNavigateFromCart}
+            onClose={() => setCartOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Native dialog for furniture editor, add item, stock racks, and festival/stock-counting settings */}
       <dialog id="dlg" ref={dlgRef} />
 
-      {/* Staff-only 6-digit PIN modal for Backroom Stock Area */}
-      <StaffPinModal
-        open={staffPinModalOpen}
-        onClose={() => setStaffPinModalOpen(false)}
-        onSuccess={handleStaffPinSuccess}
+      {/* Startup Role Selection Modal (Customer -> Walk Mode, Staff -> PIN/Owner Mode) */}
+      <RoleSelectionModal
+        open={roleModalOpen && !qrShelfCode}
+        onSelectCustomer={handleSelectCustomerRole}
+        onSelectStaff={handleSelectStaffRole}
       />
 
-      {/* Digital Member Card & 4-digit PIN Member Modal */}
-      <MemberModal
-        open={memberModalOpen}
-        onClose={() => setMemberModalOpen(false)}
-        members={memberStore.list}
-        currentMember={currentMember}
-        products={products}
-        onLogin={handleLogin}
-        onSignup={handleSignup}
-        onUpdateProfile={handleUpdateProfile}
-        onRemoveFav={handleToggleFav}
-        onLogout={handleLogout}
-        onGoToZone={handleGoToZone}
-        onFocusMyAvatar={handleFocusMyAvatar}
-      />
+      {/* Staff-only 6-digit PIN modal for Backroom Stock Area (lazy-loaded) */}
+      {staffPinModalOpen && (
+        <Suspense fallback={null}>
+          <StaffPinModal
+            open={staffPinModalOpen}
+            onClose={handleCloseStaffPinModal}
+            onSuccess={handleStaffPinSuccess}
+          />
+        </Suspense>
+      )}
+
+      {/* Digital Member Card & 4-digit PIN Member Modal (lazy-loaded) */}
+      {memberModalOpen && (
+        <Suspense fallback={null}>
+          <MemberModal
+            open={memberModalOpen}
+            onClose={() => setMemberModalOpen(false)}
+            members={memberStore.list}
+            currentMember={currentMember}
+            products={products}
+            showShopName={shopSettings.showShopName}
+            onLogin={handleLogin}
+            onSignup={handleSignup}
+            onUpdateProfile={handleUpdateProfile}
+            onRemoveFav={handleToggleFav}
+            onLogout={handleLogout}
+            onGoToZone={handleGoToZone}
+            onFocusMyAvatar={handleFocusMyAvatar}
+          />
+        </Suspense>
+      )}
 
       {/* Real-time Supabase Loading / Success / Error Notification Toast */}
       <SyncToastBanner toast={syncToast} onDismiss={dismissSyncToast} />
