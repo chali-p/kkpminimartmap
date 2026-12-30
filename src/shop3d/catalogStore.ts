@@ -1,4 +1,5 @@
 import type { ShopProduct } from './createShopEngine';
+import { K1_FRIDGE_PRODUCTS } from './k1FridgeProducts';
 
 export interface CartItem {
   productId: string;
@@ -21,6 +22,7 @@ const CATEGORIES_KEY = 'kookkik-shelf-categories';
 const CART_KEY = 'kookkik-cart';
 const SETTINGS_KEY = 'kookkik-set';
 const SEED_FLAG_KEY = 'kookkik-catalog-seeded-v1';
+const K1_FRIDGE_SEED_FLAG_KEY = 'kookkik-k1-fridge-seeded-v1';
 
 export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   A1: ['น้ำอัดลม', 'โซดาและน้ำหวาน'],
@@ -65,7 +67,14 @@ export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   MK1: ['นมกล่อง UHT'],
   MK2: ['นมถั่วเหลืองและนมเปรี้ยว'],
   MK3: ['นมแพ็คและนมข้นหวาน'],
-  K1: ['น้ำดื่มและเครื่องดื่มแช่เย็น'],
+  K1: [
+    'นมกล่องและน้ำผลไม้',
+    'นมถั่วเหลือง โยเกิร์ต และแบรนด์',
+    'ชาเขียวและสปาร์คกลิ้ง',
+    'น้ำอัดลมแช่เย็น',
+    'เครื่องดื่มชูกำลังและกาแฟกระป๋อง',
+    'เบียร์ โซจู และค็อกเทล',
+  ],
   L1: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
   L2: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
   L3: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
@@ -157,30 +166,62 @@ export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): Sho
 
 export function ensureStarterProducts(existing: ShopProduct[]): { products: ShopProduct[]; changed: boolean } {
   let alreadySeeded = false;
+  let k1Seeded = false;
   try {
     alreadySeeded = localStorage.getItem(SEED_FLAG_KEY) === '1';
+    k1Seeded = localStorage.getItem(K1_FRIDGE_SEED_FLAG_KEY) === '1';
   } catch {
     alreadySeeded = false;
+    k1Seeded = false;
   }
 
   const normalized = existing.map((p) => normalizeProduct(p));
-  if (alreadySeeded) {
+  if (alreadySeeded && k1Seeded) {
     return { products: normalized, changed: false };
   }
 
   const existingIds = new Set(normalized.map((p) => p.id));
+  const existingBarcodes = new Set(
+    normalized.map((p) => (p.barcode || '').trim()).filter((b) => b.length > 0)
+  );
   const merged = [...normalized];
-  for (const seed of STARTER_PRODUCTS) {
-    if (!existingIds.has(seed.id)) {
-      merged.push(normalizeProduct(seed));
+  let changed = false;
+
+  if (!alreadySeeded) {
+    for (const seed of STARTER_PRODUCTS) {
+      if (!existingIds.has(seed.id)) {
+        merged.push(normalizeProduct(seed));
+        if (seed.id) existingIds.add(seed.id);
+        if (seed.barcode) existingBarcodes.add(seed.barcode);
+        changed = true;
+      }
+    }
+    try {
+      localStorage.setItem(SEED_FLAG_KEY, '1');
+    } catch {
+      // ignore storage quota errors
     }
   }
-  try {
-    localStorage.setItem(SEED_FLAG_KEY, '1');
-  } catch {
-    // ignore storage quota errors
+
+  if (!k1Seeded) {
+    for (const item of K1_FRIDGE_PRODUCTS) {
+      const bc = (item.barcode || '').trim();
+      if (existingIds.has(item.id) || (bc && existingBarcodes.has(bc))) {
+        continue;
+      }
+      merged.push(normalizeProduct(item));
+      if (item.id) existingIds.add(item.id);
+      if (bc) existingBarcodes.add(bc);
+      changed = true;
+    }
+    try {
+      localStorage.setItem(K1_FRIDGE_SEED_FLAG_KEY, '1');
+    } catch {
+      // ignore storage quota errors
+    }
   }
-  return { products: merged, changed: true };
+
+  return { products: merged, changed };
 }
 
 export function loadShelfCategoriesMap(): Record<string, string[]> {

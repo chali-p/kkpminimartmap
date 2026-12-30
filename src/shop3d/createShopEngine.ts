@@ -450,53 +450,53 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     }
   }
 
-  // ป้ายไฟ 3D คำว่า "EXIT" เหนือประตู (แสดงเฉพาะตอนเจ้าของร้านเข้าสู่โหมดหลังร้านแล้วเท่านั้น)
+  // ป้ายไฟ 3D สีแดงคำว่า "EXIT" ติดตรงหน้าประตูสต็อค (แสดงเฉพาะตอนเจ้าของร้านล็อกอินเข้าโหมดหลังร้านแล้วเท่านั้น)
   const ownerExitSignGroup = new T.Group();
-  ownerExitSignGroup.position.set(-4.7, 2.86, -6.82);
+  ownerExitSignGroup.position.set(-4.7, 1.72, -6.805);
   ownerExitSignGroup.visible = false;
   S.add(ownerExitSignGroup);
 
-  const exitSignFrameGeo = new T.BoxGeometry(1.22, 0.44, 0.12);
+  const exitSignFrameGeo = new T.BoxGeometry(1.24, 0.48, 0.06);
   const exitSignFrameMat = new T.MeshStandardMaterial({
-    color: 0x166534,
-    roughness: 0.4,
-    metalness: 0.15,
+    color: 0xb82828,
+    roughness: 0.38,
+    metalness: 0.12,
   });
   const exitSignFrame = new T.Mesh(exitSignFrameGeo, exitSignFrameMat);
   ownerExitSignGroup.add(exitSignFrame);
 
   const exitCv = document.createElement('canvas');
   exitCv.width = 512;
-  exitCv.height = 180;
+  exitCv.height = 196;
   const exitTx = new T.CanvasTexture(exitCv);
   function drawExitSign() {
     const c = exitCv.getContext('2d');
     if (!c) return;
-    c.fillStyle = '#1fa865';
-    c.fillRect(0, 0, 512, 180);
+    c.fillStyle = '#e03e3e';
+    c.fillRect(0, 0, 512, 196);
     c.strokeStyle = '#ffffff';
     c.lineWidth = 10;
-    c.strokeRect(12, 12, 488, 156);
-    c.font = '800 104px Mali, sans-serif';
+    c.strokeRect(12, 12, 488, 172);
+    c.font = '800 112px Mali, sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillStyle = '#ffffff';
-    c.fillText('EXIT', 256, 95);
+    c.fillText('EXIT', 256, 102);
     exitTx.needsUpdate = true;
   }
   drawExitSign();
-  if (document.fonts) document.fonts.load('800 104px Mali', 'EXIT').then(drawExitSign, drawExitSign);
+  if (document.fonts) document.fonts.load('800 112px Mali', 'EXIT').then(drawExitSign, drawExitSign);
 
-  const exitFaceGeo = new T.PlaneGeometry(1.12, 0.36);
+  const exitFaceGeo = new T.PlaneGeometry(1.14, 0.4);
   const exitFaceMat = new T.MeshStandardMaterial({
     map: exitTx,
     emissive: 0xffffff,
     emissiveMap: exitTx,
-    emissiveIntensity: 0.45,
-    roughness: 0.35,
+    emissiveIntensity: 0.42,
+    roughness: 0.32,
   });
   const exitFaceMesh = new T.Mesh(exitFaceGeo, exitFaceMat);
-  exitFaceMesh.position.set(0, 0, 0.065);
+  exitFaceMesh.position.set(0, 0, 0.036);
   ownerExitSignGroup.add(exitFaceMesh);
 
   /* ทางเท้า & เสาไฟถนน */
