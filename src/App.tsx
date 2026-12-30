@@ -116,7 +116,15 @@ export default function App() {
   const knownProductIdsRef = useRef<Set<string>>(new Set());
   const productSyncTimerRef = useRef<number | null>(null);
   const pendingProductsRef = useRef<ShopProduct[] | null>(null);
+  const queuedProductsRef = useRef<ShopProduct[] | null>(null);
+  const queuedLayoutRef = useRef<ShopItem[] | null>(null);
   const supabaseReadyRef = useRef(false);
+  const inFlightWritesRef = useRef({
+    layout: 0,
+    products: 0,
+    categories: 0,
+    settings: 0,
+  });
   const lastLocalWriteRef = useRef({
     layout: 0,
     products: 0,
@@ -150,7 +158,7 @@ export default function App() {
       toastTimerRef.current = window.setTimeout(() => {
         setSyncToast(null);
         toastTimerRef.current = null;
-      }, 6500);
+      }, 7500);
     }
   }, []);
 
@@ -164,28 +172,46 @@ export default function App() {
 
   const pushLayoutToSupabase = useCallback(
     async (nextItems: ShopItem[]) => {
-      showSyncToast({
-        kind: 'loading',
-        message: 'กำลังบันทึกผังร้าน 3D ขึ้น Supabase...',
-      });
-      lastLocalWriteRef.current.layout = Date.now();
-      try {
-        knownLayoutIdsRef.current = await syncLayoutItemsToSupabase(
-          nextItems,
-          knownLayoutIdsRef.current
-        );
+      if (inFlightWritesRef.current.layout > 0) {
+        queuedLayoutRef.current = nextItems;
+        return;
+      }
+
+      let currentItems: ShopItem[] | null = nextItems;
+      while (currentItems) {
+        const snapshot = currentItems;
+        currentItems = null;
+        inFlightWritesRef.current.layout += 1;
         lastLocalWriteRef.current.layout = Date.now();
-        supabaseReadyRef.current = true;
         showSyncToast({
-          kind: 'success',
-          message: 'อัปเดตผังร้าน 3D บน Supabase สำเร็จ',
+          kind: 'loading',
+          message: 'กำลังบันทึกผังร้าน 3D ขึ้น Supabase...',
         });
-      } catch (err) {
-        showSyncToast({
-          kind: 'error',
-          message: 'บันทึกผังร้าน 3D ขึ้น Supabase ไม่สำเร็จ',
-          detail: formatSupabaseError(err),
-        });
+        try {
+          knownLayoutIdsRef.current = await syncLayoutItemsToSupabase(
+            snapshot,
+            knownLayoutIdsRef.current
+          );
+          lastLocalWriteRef.current.layout = Date.now();
+          supabaseReadyRef.current = true;
+          showSyncToast({
+            kind: 'success',
+            message: 'อัปเดตผังร้าน 3D บน Supabase สำเร็จ',
+          });
+        } catch (err) {
+          showSyncToast({
+            kind: 'error',
+            message: 'บันทึกผังร้าน 3D ขึ้น Supabase ไม่สำเร็จ',
+            detail: formatSupabaseError(err),
+          });
+        } finally {
+          inFlightWritesRef.current.layout = Math.max(0, inFlightWritesRef.current.layout - 1);
+        }
+
+        if (queuedLayoutRef.current) {
+          currentItems = queuedLayoutRef.current;
+          queuedLayoutRef.current = null;
+        }
       }
     },
     [showSyncToast]
@@ -193,28 +219,46 @@ export default function App() {
 
   const flushProductsToSupabase = useCallback(
     async (nextProducts: ShopProduct[]) => {
-      showSyncToast({
-        kind: 'loading',
-        message: 'กำลังบันทึกข้อมูลสินค้าและสต็อกขึ้น Supabase...',
-      });
-      lastLocalWriteRef.current.products = Date.now();
-      try {
-        knownProductIdsRef.current = await syncProductsToSupabase(
-          nextProducts,
-          knownProductIdsRef.current
-        );
+      if (inFlightWritesRef.current.products > 0) {
+        queuedProductsRef.current = nextProducts;
+        return;
+      }
+
+      let currentProducts: ShopProduct[] | null = nextProducts;
+      while (currentProducts) {
+        const snapshot = currentProducts;
+        currentProducts = null;
+        inFlightWritesRef.current.products += 1;
         lastLocalWriteRef.current.products = Date.now();
-        supabaseReadyRef.current = true;
         showSyncToast({
-          kind: 'success',
-          message: 'บันทึกข้อมูลสินค้าขึ้น Supabase สำเร็จ',
+          kind: 'loading',
+          message: 'กำลังบันทึกข้อมูลสินค้าและสต็อกขึ้น Supabase...',
         });
-      } catch (err) {
-        showSyncToast({
-          kind: 'error',
-          message: 'บันทึกข้อมูลสินค้าขึ้น Supabase ไม่สำเร็จ',
-          detail: formatSupabaseError(err),
-        });
+        try {
+          knownProductIdsRef.current = await syncProductsToSupabase(
+            snapshot,
+            knownProductIdsRef.current
+          );
+          lastLocalWriteRef.current.products = Date.now();
+          supabaseReadyRef.current = true;
+          showSyncToast({
+            kind: 'success',
+            message: 'บันทึกข้อมูลสินค้าขึ้น Supabase สำเร็จ',
+          });
+        } catch (err) {
+          showSyncToast({
+            kind: 'error',
+            message: 'บันทึกข้อมูลสินค้าขึ้น Supabase ไม่สำเร็จ',
+            detail: formatSupabaseError(err),
+          });
+        } finally {
+          inFlightWritesRef.current.products = Math.max(0, inFlightWritesRef.current.products - 1);
+        }
+
+        if (queuedProductsRef.current) {
+          currentProducts = queuedProductsRef.current;
+          queuedProductsRef.current = null;
+        }
       }
     },
     [showSyncToast]
@@ -233,13 +277,14 @@ export default function App() {
         if (latest) {
           void flushProductsToSupabase(latest);
         }
-      }, 500);
+      }, 300);
     },
     [flushProductsToSupabase]
   );
 
   const pushCategoriesToSupabase = useCallback(
     async (nextMap: Record<string, string[]>) => {
+      inFlightWritesRef.current.categories += 1;
       showSyncToast({
         kind: 'loading',
         message: 'กำลังบันทึกหมวดหมู่สินค้าขึ้น Supabase...',
@@ -259,6 +304,11 @@ export default function App() {
           message: 'บันทึกหมวดหมู่สินค้าขึ้น Supabase ไม่สำเร็จ',
           detail: formatSupabaseError(err),
         });
+      } finally {
+        inFlightWritesRef.current.categories = Math.max(
+          0,
+          inFlightWritesRef.current.categories - 1
+        );
       }
     },
     [showSyncToast]
@@ -266,6 +316,7 @@ export default function App() {
 
   const pushSettingsToSupabase = useCallback(
     async (nextSettings: ShopSettingsState) => {
+      inFlightWritesRef.current.settings += 1;
       showSyncToast({
         kind: 'loading',
         message: 'กำลังบันทึกการตั้งค่าร้านขึ้น Supabase...',
@@ -285,6 +336,11 @@ export default function App() {
           message: 'บันทึกการตั้งค่าร้านขึ้น Supabase ไม่สำเร็จ',
           detail: formatSupabaseError(err),
         });
+      } finally {
+        inFlightWritesRef.current.settings = Math.max(
+          0,
+          inFlightWritesRef.current.settings - 1
+        );
       }
     },
     [showSyncToast]
@@ -577,9 +633,9 @@ export default function App() {
           settings: engine.getSettings(),
         });
 
-        knownLayoutIdsRef.current = new Set(snapshot.items.map((i) => i.id));
+        knownLayoutIdsRef.current = new Set(snapshot.items.map((i) => i.id).filter(Boolean));
         knownProductIdsRef.current = new Set(
-          snapshot.products.map((p) => String(p.id || ''))
+          snapshot.products.map((p) => String(p.id || '').trim()).filter(Boolean)
         );
         supabaseReadyRef.current = true;
 
@@ -620,15 +676,27 @@ export default function App() {
   useEffect(() => {
     void syncFromSupabase(false);
 
+    const hasLocalWritePending = (key: 'layout' | 'products' | 'categories' | 'settings') => {
+      if (inFlightWritesRef.current[key] > 0) return true;
+      if (key === 'products' && (pendingProductsRef.current !== null || queuedProductsRef.current !== null)) {
+        return true;
+      }
+      if (key === 'layout' && queuedLayoutRef.current !== null) {
+        return true;
+      }
+      return Date.now() - lastLocalWriteRef.current[key] < 1800;
+    };
+
     const scheduleRemoteRefresh = (
       key: 'layout' | 'products' | 'categories' | 'settings',
       task: () => Promise<void>
     ) => {
-      if (Date.now() - lastLocalWriteRef.current[key] < 1600) return;
+      if (hasLocalWritePending(key)) return;
       const existing = realtimeDebounceRef.current[key];
       if (existing !== null) window.clearTimeout(existing);
       realtimeDebounceRef.current[key] = window.setTimeout(() => {
         realtimeDebounceRef.current[key] = null;
+        if (hasLocalWritePending(key)) return;
         void task();
       }, 280);
     };
@@ -638,8 +706,9 @@ export default function App() {
         scheduleRemoteRefresh('layout', async () => {
           try {
             const remoteItems = await fetchLayoutItemsFromSupabase();
+            if (hasLocalWritePending('layout')) return;
             if (remoteItems.length > 0) {
-              knownLayoutIdsRef.current = new Set(remoteItems.map((i) => i.id));
+              knownLayoutIdsRef.current = new Set(remoteItems.map((i) => i.id).filter(Boolean));
               engineRef.current?.applyRemoteLayoutItems(remoteItems);
               showSyncToast({
                 kind: 'success',
@@ -654,8 +723,9 @@ export default function App() {
         scheduleRemoteRefresh('products', async () => {
           try {
             const remoteProducts = await fetchProductsFromSupabase();
+            if (hasLocalWritePending('products')) return;
             knownProductIdsRef.current = new Set(
-              remoteProducts.map((p) => String(p.id || ''))
+              remoteProducts.map((p) => String(p.id || '').trim()).filter(Boolean)
             );
             engineRef.current?.applyRemoteProducts(remoteProducts);
             showSyncToast({
@@ -670,6 +740,7 @@ export default function App() {
         scheduleRemoteRefresh('categories', async () => {
           try {
             const remoteMap = await fetchCategoriesFromSupabase();
+            if (hasLocalWritePending('categories')) return;
             setCustomCategoriesMap(remoteMap);
             saveShelfCategoriesMap(remoteMap);
           } catch {
@@ -680,6 +751,7 @@ export default function App() {
         scheduleRemoteRefresh('settings', async () => {
           try {
             const remoteSettings = await fetchSettingsFromSupabase();
+            if (hasLocalWritePending('settings')) return;
             if (remoteSettings) {
               engineRef.current?.applyRemoteSettings(remoteSettings);
             }

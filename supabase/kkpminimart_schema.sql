@@ -144,9 +144,21 @@ values ('default', 'normal', true, false)
 on conflict (id) do nothing;
 
 -- ============================================================================
--- 7. Row Level Security (RLS) & สิทธิ์การอ่าน/เขียน
--- (รองรับการใช้งานทันทีด้วย Publishable/Anon Key และสามารถปรับเป็น authenticated ภายหลังได้)
+-- 7. สิทธิ์ PostgreSQL (GRANT) + Row Level Security (RLS)
+-- (จำเป็นต้อง GRANT สิทธิ์ให้ role anon, authenticated ควบคู่กับ RLS Policy
+--  มิฉะนั้น Supabase จะแจ้ง error 42501 permission denied for table)
 -- ============================================================================
+grant usage on schema public to anon, authenticated;
+grant execute on function public.kkp_set_updated_at() to anon, authenticated;
+
+grant select, insert, update, delete on table
+  public.shop_layout_items,
+  public.shop_products,
+  public.shelf_categories,
+  public.stock_rack_counts,
+  public.shop_settings
+to anon, authenticated;
+
 alter table public.shop_layout_items enable row level security;
 alter table public.shop_products enable row level security;
 alter table public.shelf_categories enable row level security;

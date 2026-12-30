@@ -173,7 +173,7 @@ export function mapDbRowToShopProduct(row: DbProductRow): ShopProduct {
 
 export function formatSupabaseError(err: unknown): string {
   if (!err) return 'เกิดข้อผิดพลาดไม่ทราบสาเหตุ';
-  const obj = err as { code?: string; message?: string; details?: string };
+  const obj = err as { code?: string; message?: string; details?: string; hint?: string };
   const code = String(obj.code || '');
   const msg = String(obj.message || '');
 
@@ -185,12 +185,53 @@ export function formatSupabaseError(err: unknown): string {
     return 'ยังไม่ได้สร้างตารางใน Supabase (กรุณานำคำสั่ง SQL ไปกด Run ใน SQL Editor ก่อนค่ะ)';
   }
   if (code === '42501' || /row-level security|permission denied/i.test(msg)) {
-    return 'ยังไม่ได้เปิดสิทธิ์การอ่าน/เขียน (RLS Policy) ใน Supabase';
+    return 'Supabase ปฏิเสธสิทธิ์เข้าถึงตาราง (42501) กรุณารันคำสั่ง GRANT SELECT, INSERT, UPDATE, DELETE ให้ role anon, authenticated ใน SQL Editor';
   }
   if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
     return 'ไม่สามารถเชื่อมต่ออินเทอร์เน็ตหรือเซิร์ฟเวอร์ Supabase ได้';
   }
   return msg || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
+}
+
+const PAGE_SIZE = 1000;
+
+async function fetchAllTableRows<T>(table: 'shop_layout_items' | 'shop_products'): Promise<T[]> {
+  const sb = getSupabaseClient();
+  const rows: T[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await sb
+      .from(table)
+      .select('*')
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = (data || []) as T[];
+    rows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return rows;
+}
+
+async function fetchAllTableIds(table: 'shop_layout_items' | 'shop_products'): Promise<Set<string>> {
+  const sb = getSupabaseClient();
+  const ids = new Set<string>();
+  let from = 0;
+  while (true) {
+    const { data, error } = await sb
+      .from(table)
+      .select('id')
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    const batch = (data || []) as Array<{ id: string | null }>;
+    for (const row of batch) {
+      const cleanId = String(row.id || '').trim();
+      if (cleanId) ids.add(cleanId);
+    }
+    if (batch.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return ids;
 }
 
 export interface SupabaseInitialSnapshot {
@@ -209,20 +250,16 @@ export async function fetchAndBootstrapSupabase(fallback: {
 }): Promise<SupabaseInitialSnapshot> {
   const sb = getSupabaseClient();
 
-  const [layoutRes, prodRes, catRes, setRes] = await Promise.all([
-    sb.from('shop_layout_items').select('*'),
-    sb.from('shop_products').select('*'),
+  const [dbLayoutRows, dbProductRows, catRes, setRes] = await Promise.all([
+    fetchAllTableRows<DbLayoutItemRow>('shop_layout_items'),
+    fetchAllTableRows<DbProductRow>('shop_products'),
     sb.from('shelf_categories').select('*'),
     sb.from('shop_settings').select('*').eq('id', 'default').maybeSingle(),
   ]);
 
-  if (layoutRes.error) throw layoutRes.error;
-  if (prodRes.error) throw prodRes.error;
   if (catRes.error) throw catRes.error;
   if (setRes.error) throw setRes.error;
 
-  const dbLayoutRows = (layoutRes.data || []) as DbLayoutItemRow[];
-  const dbProductRows = (prodRes.data || []) as DbProductRow[];
   const dbCatRows = (catRes.data || []) as DbCategoryRow[];
   const dbSettingsRow = setRes.data as DbSettingsRow | null;
 
@@ -329,18 +366,28 @@ export async function syncLayoutItemsToSupabase(
 ): Promise<Set<string>> {
   const sb = getSupabaseClient();
   const payload = nextItems.map(mapShopItemToDbRow);
-  const nextIds = new Set(payload.map((r) => r.id));
+  const nextIds = new Set(payload.map((r) => r.id).filter(Boolean));
 
-  if (payload.length > 0) {
+  const liveDbIds = await fetchAllTableIds('shop_layout_items');
+  const candidateIds = new Set<string>();
+  knownDbIds.forEach((id) => {
+    const clean = String(id || '').trim();
+    if (clean) candidateIds.add(clean);
+  });
+  liveDbIds.forEach((id) => candidateIds.add(id));
+
+  for (let i = 0; i < payload.length; i += 100) {
+    const chunk = payload.slice(i, i + 100);
     const { error } = await sb
       .from('shop_layout_items')
-      .upsert(payload, { onConflict: 'id' });
+      .upsert(chunk, { onConflict: 'id' });
     if (error) throw error;
   }
 
-  const deletedIds = Array.from(knownDbIds).filter((id) => !nextIds.has(id));
-  if (deletedIds.length > 0) {
-    const { error } = await sb.from('shop_layout_items').delete().in('id', deletedIds);
+  const deletedIds = Array.from(candidateIds).filter((id) => !nextIds.has(id));
+  for (let i = 0; i < deletedIds.length; i += 100) {
+    const chunk = deletedIds.slice(i, i + 100);
+    const { error } = await sb.from('shop_layout_items').delete().in('id', chunk);
     if (error) throw error;
   }
 
@@ -353,7 +400,15 @@ export async function syncProductsToSupabase(
 ): Promise<Set<string>> {
   const sb = getSupabaseClient();
   const payload = nextProducts.map(mapShopProductToDbRow);
-  const nextIds = new Set(payload.map((r) => r.id));
+  const nextIds = new Set(payload.map((r) => r.id).filter(Boolean));
+
+  const liveDbIds = await fetchAllTableIds('shop_products');
+  const candidateIds = new Set<string>();
+  knownDbIds.forEach((id) => {
+    const clean = String(id || '').trim();
+    if (clean) candidateIds.add(clean);
+  });
+  liveDbIds.forEach((id) => candidateIds.add(id));
 
   for (let i = 0; i < payload.length; i += 100) {
     const chunk = payload.slice(i, i + 100);
@@ -361,7 +416,7 @@ export async function syncProductsToSupabase(
     if (error) throw error;
   }
 
-  const deletedIds = Array.from(knownDbIds).filter((id) => !nextIds.has(id));
+  const deletedIds = Array.from(candidateIds).filter((id) => !nextIds.has(id));
   for (let i = 0; i < deletedIds.length; i += 100) {
     const chunk = deletedIds.slice(i, i + 100);
     const { error } = await sb.from('shop_products').delete().in('id', chunk);
@@ -401,17 +456,13 @@ export async function syncSettingsToSupabase(settings: ShopSettingsState): Promi
 }
 
 export async function fetchLayoutItemsFromSupabase(): Promise<ShopItem[]> {
-  const sb = getSupabaseClient();
-  const { data, error } = await sb.from('shop_layout_items').select('*');
-  if (error) throw error;
-  return ((data || []) as DbLayoutItemRow[]).map(mapDbRowToShopItem);
+  const rows = await fetchAllTableRows<DbLayoutItemRow>('shop_layout_items');
+  return rows.map(mapDbRowToShopItem);
 }
 
 export async function fetchProductsFromSupabase(): Promise<ShopProduct[]> {
-  const sb = getSupabaseClient();
-  const { data, error } = await sb.from('shop_products').select('*');
-  if (error) throw error;
-  return ((data || []) as DbProductRow[]).map(mapDbRowToShopProduct);
+  const rows = await fetchAllTableRows<DbProductRow>('shop_products');
+  return rows.map(mapDbRowToShopProduct);
 }
 
 export async function fetchCategoriesFromSupabase(): Promise<Record<string, string[]>> {
