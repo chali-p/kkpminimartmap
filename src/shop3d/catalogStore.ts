@@ -23,6 +23,7 @@ const CART_KEY = 'kookkik-cart';
 const SETTINGS_KEY = 'kookkik-set';
 const SEED_FLAG_KEY = 'kookkik-catalog-seeded-v1';
 const K1_DOORS_MIGRATION_KEY = 'kookkik-k1-doors-v3';
+const K2_SEED_FLAG_KEY = 'kookkik-k2-seeded-v1';
 
 export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   A1: ['น้ำอัดลม', 'โซดาและน้ำหวาน'],
@@ -68,6 +69,7 @@ export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   MK2: ['นมถั่วเหลืองและนมเปรี้ยว'],
   MK3: ['นมแพ็คและนมข้นหวาน'],
   K1: K1_DOORS.map((d) => d.category),
+  K2: ['น้ำอัดลมขวด (ไม่แช่)', 'โซดา', 'เฮลซ์บลูบอยและน้ำหวาน'],
   L1: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
   L2: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
   L3: ['เครื่องดื่มแอลกอฮอล์และมิกเซอร์'],
@@ -130,6 +132,26 @@ export const STARTER_PRODUCTS: ShopProduct[] = [
   { id: 'seed-mk1-1', name: 'โฟร์โมสต์ นมโค UHT รสจืด 225 มล. (แพ็ค 4)', size: 'แพ็ค 4 กล่อง', price: 48, zone: 'MK1', category: 'นมกล่อง UHT', shelf_level: 2, barcode: '8850188225045', image_url: '', hidden: false, stock: 16 },
 ];
 
+export const K2_STARTER_PRODUCTS: ShopProduct[] = [
+  // ชั้น 1: โซดา
+  { id: 'seed-k2-1', name: 'โซดาสิงห์ ขวด 325 มล.', size: '325 มล.', price: 11, zone: 'K2', category: 'โซดา', shelf_level: 1, barcode: '8850999320004', image_url: '', hidden: false, stock: 36 },
+  { id: 'seed-k2-2', name: 'โซดาช้าง ขวด 325 มล.', size: '325 มล.', price: 11, zone: 'K2', category: 'โซดา', shelf_level: 1, barcode: '8851993616011', image_url: '', hidden: false, stock: 30 },
+  { id: 'seed-k2-3', name: 'โซดาลีโอ ขวด 325 มล.', size: '325 มล.', price: 11, zone: 'K2', category: 'โซดา', shelf_level: 1, barcode: '8850999006410', image_url: '', hidden: false, stock: 24 },
+  // ชั้น 2: เฮลซ์บลูบอยและน้ำหวาน
+  { id: 'seed-k2-4', name: 'เฮลซ์บลูบอย น้ำหวานเข้มข้น กลิ่นสละ (น้ำแดง) 710 มล.', size: '710 มล.', price: 62, zone: 'K2', category: 'เฮลซ์บลูบอยและน้ำหวาน', shelf_level: 2, barcode: '8850516000017', image_url: '', hidden: false, stock: 16 },
+  { id: 'seed-k2-5', name: 'เฮลซ์บลูบอย น้ำหวานเข้มข้น กลิ่นครีมโซดา (น้ำเขียว) 710 มล.', size: '710 มล.', price: 62, zone: 'K2', category: 'เฮลซ์บลูบอยและน้ำหวาน', shelf_level: 2, barcode: '8850516000024', image_url: '', hidden: false, stock: 16 },
+  { id: 'seed-k2-6', name: 'เฮลซ์บลูบอย น้ำหวานเข้มข้น กลิ่นองุ่น 710 มล.', size: '710 มล.', price: 62, zone: 'K2', category: 'เฮลซ์บลูบอยและน้ำหวาน', shelf_level: 2, barcode: '8850516000031', image_url: '', hidden: false, stock: 10 },
+  { id: 'seed-k2-7', name: 'เฮลซ์บลูบอย น้ำหวานเข้มข้น กลิ่นแคนตาลูป 710 มล.', size: '710 มล.', price: 62, zone: 'K2', category: 'เฮลซ์บลูบอยและน้ำหวาน', shelf_level: 2, barcode: '8850516000055', image_url: '', hidden: false, stock: 8 },
+  // ชั้น 3: น้ำอัดลมขวดกลาง (ยังไม่แช่)
+  { id: 'seed-k2-8', name: 'โค้ก ออริจินัล ขวด 500 มล. (ไม่แช่)', size: '500 มล.', price: 18, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 3, barcode: '8851959135013', image_url: '', hidden: false, stock: 24 },
+  { id: 'seed-k2-9', name: 'แฟนต้า น้ำส้ม ขวด 500 มล. (ไม่แช่)', size: '500 มล.', price: 18, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 3, barcode: '8851959135037', image_url: '', hidden: false, stock: 20 },
+  { id: 'seed-k2-10', name: 'แฟนต้า น้ำเขียว ขวด 500 มล. (ไม่แช่)', size: '500 มล.', price: 18, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 3, barcode: '8851959135044', image_url: '', hidden: false, stock: 20 },
+  // ชั้น 4: น้ำอัดลมขวดใหญ่ (ยังไม่แช่)
+  { id: 'seed-k2-11', name: 'โค้ก ออริจินัล ขวด 1.25 ลิตร (ไม่แช่)', size: '1.25 ลิตร', price: 32, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 4, barcode: '8851959141205', image_url: '', hidden: false, stock: 18 },
+  { id: 'seed-k2-12', name: 'เป๊ปซี่ ขวด 1.45 ลิตร (ไม่แช่)', size: '1.45 ลิตร', price: 34, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 4, barcode: '8858998581452', image_url: '', hidden: false, stock: 16 },
+  { id: 'seed-k2-13', name: 'สไปรท์ ขวด 1.25 ลิตร (ไม่แช่)', size: '1.25 ลิตร', price: 32, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 4, barcode: '8851959141274', image_url: '', hidden: false, stock: 14 },
+];
+
 export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): ShopProduct {
   const levelRaw = p.shelf_level;
   const parsedLevel =
@@ -167,16 +189,19 @@ export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): Sho
 export function ensureStarterProducts(existing: ShopProduct[]): { products: ShopProduct[]; changed: boolean } {
   let alreadySeeded = false;
   let k1DoorsMigrated = false;
+  let k2Seeded = false;
   try {
     alreadySeeded = localStorage.getItem(SEED_FLAG_KEY) === '1';
     k1DoorsMigrated = localStorage.getItem(K1_DOORS_MIGRATION_KEY) === '1';
+    k2Seeded = localStorage.getItem(K2_SEED_FLAG_KEY) === '1';
   } catch {
     alreadySeeded = false;
     k1DoorsMigrated = false;
+    k2Seeded = false;
   }
 
   const normalized = existing.map((p) => normalizeProduct(p));
-  if (alreadySeeded && k1DoorsMigrated) {
+  if (alreadySeeded && k1DoorsMigrated && k2Seeded) {
     return { products: normalized, changed: false };
   }
 
@@ -250,6 +275,24 @@ export function ensureStarterProducts(existing: ShopProduct[]): { products: Shop
 
     try {
       localStorage.setItem(K1_DOORS_MIGRATION_KEY, '1');
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  if (!k2Seeded) {
+    const hasK2 = merged.some((p) => p.zone.toUpperCase() === 'K2');
+    if (!hasK2) {
+      for (const seed of K2_STARTER_PRODUCTS) {
+        if (!existingIds.has(seed.id)) {
+          merged.push(normalizeProduct(seed));
+          if (seed.id) existingIds.add(seed.id);
+          changed = true;
+        }
+      }
+    }
+    try {
+      localStorage.setItem(K2_SEED_FLAG_KEY, '1');
     } catch {
       // ignore storage quota errors
     }

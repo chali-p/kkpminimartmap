@@ -13,7 +13,7 @@ export const STOCK_RACKS: StockRackSpec[] = [
   {
     code: 'ST1',
     name: 'สต็อคเครื่องดื่ม & น้ำอัดลมยกลัง',
-    targetZones: 'เติมโซน A1–A3, C1–C3, K1',
+    targetZones: 'เติมโซน A1–A3, C1–C3, K1, K2',
     defaultCartons: 24,
     unitLabel: 'แพ็ค/ลัง',
     items: [

@@ -3097,6 +3097,68 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   );
   const sodaCapGeo = new T.CylinderGeometry(0.019, 0.02, 0.022, 12);
 
+  /* รูปทรงขวดน้ำหวานเฮลซ์บลูบอย (ขวดแก้วทรงสูงคอยาว) และขวดโซดา (สำหรับโซน K2 ข้างตู้แช่) */
+  const syrupBottleGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0, 0.0),
+      new T.Vector2(0.042, 0.004),
+      new T.Vector2(0.045, 0.018),
+      new T.Vector2(0.045, 0.165),
+      new T.Vector2(0.036, 0.212),
+      new T.Vector2(0.019, 0.248),
+      new T.Vector2(0.016, 0.296),
+      new T.Vector2(0.019, 0.304),
+      new T.Vector2(0.016, 0.312),
+      new T.Vector2(0.0, 0.312),
+    ],
+    14
+  );
+  const syrupLabelGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0462, 0.052),
+      new T.Vector2(0.0465, 0.145),
+    ],
+    14
+  );
+  const syrupBandGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0472, 0.088),
+      new T.Vector2(0.0472, 0.112),
+    ],
+    14
+  );
+  const syrupCapGeo = new T.CylinderGeometry(0.0175, 0.018, 0.024, 12);
+
+  const sparklingSodaGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0, 0.0),
+      new T.Vector2(0.035, 0.004),
+      new T.Vector2(0.039, 0.018),
+      new T.Vector2(0.038, 0.112),
+      new T.Vector2(0.031, 0.15),
+      new T.Vector2(0.017, 0.188),
+      new T.Vector2(0.015, 0.222),
+      new T.Vector2(0.018, 0.23),
+      new T.Vector2(0.0, 0.23),
+    ],
+    14
+  );
+  const sparklingLabelGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.04, 0.042),
+      new T.Vector2(0.0395, 0.102),
+    ],
+    14
+  );
+  const sparklingNeckFoilGeo = new T.LatheGeometry(
+    [
+      new T.Vector2(0.0195, 0.18),
+      new T.Vector2(0.0162, 0.218),
+    ],
+    14
+  );
+  const sparklingCapGeo = new T.CylinderGeometry(0.017, 0.018, 0.014, 12);
+
   /* เฟอร์นิเจอร์ */
   const B: Record<keyof typeof NAMES, (g: THREE.Group, it: ShopItem) => void> = {
     shelf(g, it) {
@@ -3152,6 +3214,150 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
               const capMesh = mesh(g, sodaCapGeo, p.cap, bx, bottleBaseY + 0.283 * sy, bz);
               capMesh.scale.set(sx, sy, sz);
+            }
+          }
+          continue;
+        }
+        if (it.code === 'K2') {
+          // โซน K2 ข้างตู้แช่: ชั้นโชว์น้ำอัดลมขวดยังไม่แช่ โซดา เฮลซ์บลูบอย และน้ำหวานต่างๆ
+          const invSx = 1 / (it.sx || 1);
+          const bottleBaseY = y + 0.03;
+
+          if (l === 0 || l === 1) {
+            // ชั้น 4 ล่างสุด (l=0): น้ำอัดลมขวดใหญ่ 1.25-1.5 ลิตร (ยังไม่แช่)
+            // ชั้น 3 (l=1): น้ำอัดลมขวดกลาง (ยังไม่แช่)
+            const softDrinkPal = [
+              { body: 0x26120c, label: 0xe02028, stripe: 0xffffff, cap: 0xe02028 }, // โคล่าแดง
+              { body: 0x1d1414, label: 0x1659b8, stripe: 0xe8333a, cap: 0x1659b8 }, // โคล่าน้ำเงิน
+              { body: 0xff7f14, label: 0xffa826, stripe: 0x1f6fd6, cap: 0xf06500 }, // น้ำส้ม
+              { body: 0x22b34c, label: 0x5ce07d, stripe: 0xffffff, cap: 0x168737 }, // น้ำเขียว
+              { body: 0xe6293f, label: 0xff7088, stripe: 0xffffff, cap: 0xc2152a }, // น้ำแดง
+              { body: 0xd8f5e5, label: 0x1ea853, stripe: 0xffe047, cap: 0x1ea853 }, // เลมอนไลม์ใส
+              { body: 0x7c35b0, label: 0xb67be8, stripe: 0xfff0b5, cap: 0x5d1e8c }, // น้ำองุ่น
+            ];
+            const cfg =
+              l === 0
+                ? { scaleY: 1.12, scaleR: 1.1, frontCount: 6, backCount: 5, step: 0.295, frontStart: -0.74, backStart: -0.59 }
+                : { scaleY: 0.96, scaleR: 0.94, frontCount: 7, backCount: 6, step: 0.245, frontStart: -0.74, backStart: -0.61 };
+
+            for (const rowSpec of [
+              { z: 0.13, count: cfg.frontCount, start: cfg.frontStart, offset: 0 },
+              { z: -0.09, count: cfg.backCount, start: cfg.backStart, offset: 2 },
+            ]) {
+              for (let i = 0; i < rowSpec.count; i++) {
+                const p = softDrinkPal[(i + l * 3 + rowSpec.offset) % softDrinkPal.length];
+                const bx = rowSpec.start + i * cfg.step;
+                const sx = cfg.scaleR * invSx;
+                const sy = cfg.scaleY;
+                const sz = cfg.scaleR;
+
+                const bodyMesh = mesh(g, sodaBottleGeo, p.body, bx, bottleBaseY, rowSpec.z);
+                bodyMesh.scale.set(sx, sy, sz);
+                const labelMesh = mesh(g, sodaLabelGeo, p.label, bx, bottleBaseY, rowSpec.z);
+                labelMesh.scale.set(sx, sy, sz);
+                const stripeMesh = mesh(g, sodaStripeGeo, p.stripe, bx, bottleBaseY, rowSpec.z);
+                stripeMesh.scale.set(sx, sy, sz);
+                const capMesh = mesh(g, sodaCapGeo, p.cap, bx, bottleBaseY + 0.283 * sy, rowSpec.z);
+                capMesh.scale.set(sx, sy, sz);
+              }
+            }
+          } else if (l === 2) {
+            // ชั้น 2: เฮลซ์บลูบอย (น้ำแดงสละ / น้ำเขียวครีมโซดา) และน้ำหวานเข้มข้นหลากรส
+            const syrupPal = [
+              { body: 0xd9142a, label: 0xfff8eb, band: 0xd9142a, cap: 0xf4f0e4 }, // เฮลซ์บลูบอย น้ำแดงสละ
+              { body: 0xd9142a, label: 0xfff8eb, band: 0xd9142a, cap: 0xf4f0e4 }, // เฮลซ์บลูบอย น้ำแดงสละ
+              { body: 0x169c46, label: 0xfff8eb, band: 0x169c46, cap: 0xf4f0e4 }, // เฮลซ์บลูบอย น้ำเขียวครีมโซดา
+              { body: 0x169c46, label: 0xfff8eb, band: 0x169c46, cap: 0xf4f0e4 }, // เฮลซ์บลูบอย น้ำเขียวครีมโซดา
+              { body: 0x8b31a8, label: 0xfff7ee, band: 0x762491, cap: 0xf2c94c }, // น้ำหวานกลิ่นองุ่น
+              { body: 0xf28718, label: 0xfff8eb, band: 0xd96b0b, cap: 0xf2c94c }, // น้ำหวานกลิ่นแคนตาลูป/ส้ม
+              { body: 0xe6b81c, label: 0xfff8eb, band: 0xc9920e, cap: 0xf4f0e4 }, // น้ำหวานกลิ่นสับปะรด/มะลิ
+              { body: 0x9e3c1b, label: 0xfff5e6, band: 0x73280f, cap: 0xe8b948 }, // น้ำหวานกลิ่นซาสี่
+            ];
+            const sy = 1.04;
+            const scaleR = 1.02;
+            const sx = scaleR * invSx;
+            for (const rowSpec of [
+              { z: 0.13, count: 8, start: -0.77, step: 0.22, offset: 0 },
+              { z: -0.09, count: 7, start: -0.66, step: 0.22, offset: 1 },
+            ]) {
+              for (let i = 0; i < rowSpec.count; i++) {
+                const p = syrupPal[(i + rowSpec.offset) % syrupPal.length];
+                const bx = rowSpec.start + i * rowSpec.step;
+                const bodyMesh = mesh(
+                  g,
+                  syrupBottleGeo,
+                  mat(p.body, { roughness: 0.18, metalness: 0.08 }),
+                  bx,
+                  bottleBaseY,
+                  rowSpec.z
+                );
+                bodyMesh.scale.set(sx, sy, scaleR);
+                const labelMesh = mesh(g, syrupLabelGeo, p.label, bx, bottleBaseY, rowSpec.z);
+                labelMesh.scale.set(sx, sy, scaleR);
+                const bandMesh = mesh(g, syrupBandGeo, p.band, bx, bottleBaseY, rowSpec.z);
+                bandMesh.scale.set(sx, sy, scaleR);
+                const capMesh = mesh(
+                  g,
+                  syrupCapGeo,
+                  mat(p.cap, { roughness: 0.28, metalness: 0.35 }),
+                  bx,
+                  bottleBaseY + 0.32 * sy,
+                  rowSpec.z
+                );
+                capMesh.scale.set(sx, sy, scaleR);
+              }
+            }
+          } else {
+            // ชั้น 1 บนสุด (l=3): โซดา (โซดาสิงห์ / โซดาช้าง / โซดาลีโอ / โซดาผลไม้)
+            const sparklingPal = [
+              { body: 0xdff5f0, label: 0xf7c92a, foil: 0xe6b21a, cap: 0xd9a012 }, // โซดาขวดใส-ทอง
+              { body: 0xdff5f0, label: 0xf7c92a, foil: 0xe6b21a, cap: 0xd9a012 }, // โซดาขวดใส-ทอง
+              { body: 0x1d7a46, label: 0xfff8e6, foil: 0xd4a42a, cap: 0x1b6e3f }, // โซดาขวดเขียว
+              { body: 0x1d7a46, label: 0xfff8e6, foil: 0xd4a42a, cap: 0x1b6e3f }, // โซดาขวดเขียว
+              { body: 0xe6f2fa, label: 0xd62828, foil: 0xf5f5f5, cap: 0xc21e1e }, // โซดาฉลากแดง
+              { body: 0xdcf7e4, label: 0x35b563, foil: 0x5ce07d, cap: 0x2a944e }, // โซดามะนาว
+              { body: 0xfbe3e8, label: 0xe84a6f, foil: 0xff8fab, cap: 0xd6335c }, // โซดาลิ้นจี่/พีช
+            ];
+            const sy = 1.06;
+            const scaleR = 1.04;
+            const sx = scaleR * invSx;
+            for (const rowSpec of [
+              { z: 0.13, count: 9, start: -0.78, step: 0.195, offset: 0 },
+              { z: -0.09, count: 8, start: -0.68, step: 0.195, offset: 2 },
+            ]) {
+              for (let i = 0; i < rowSpec.count; i++) {
+                const p = sparklingPal[(i + rowSpec.offset) % sparklingPal.length];
+                const bx = rowSpec.start + i * rowSpec.step;
+                const bodyMesh = mesh(
+                  g,
+                  sparklingSodaGeo,
+                  mat(p.body, { roughness: 0.14, metalness: 0.1 }),
+                  bx,
+                  bottleBaseY,
+                  rowSpec.z
+                );
+                bodyMesh.scale.set(sx, sy, scaleR);
+                const labelMesh = mesh(g, sparklingLabelGeo, p.label, bx, bottleBaseY, rowSpec.z);
+                labelMesh.scale.set(sx, sy, scaleR);
+                const foilMesh = mesh(
+                  g,
+                  sparklingNeckFoilGeo,
+                  mat(p.foil, { roughness: 0.25, metalness: 0.45 }),
+                  bx,
+                  bottleBaseY,
+                  rowSpec.z
+                );
+                foilMesh.scale.set(sx, sy, scaleR);
+                const capMesh = mesh(
+                  g,
+                  sparklingCapGeo,
+                  mat(p.cap, { roughness: 0.25, metalness: 0.5 }),
+                  bx,
+                  bottleBaseY + 0.236 * sy,
+                  rowSpec.z
+                );
+                capMesh.scale.set(sx, sy, scaleR);
+              }
             }
           }
           continue;
@@ -5894,7 +6100,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     put('counter', -0.8, 3, -H, 1, '', '');
     put('candy', -1.45, 3, -H, 1, '', '');
     put('plant', -10.4, 3.9, 0, 1, '', '');
-    put('fridge', -7, 5.6, 0, 1.4, 'K1', 'ตู้แช่เครื่องดื่ม');
+    put('fridge', -9.45, 5.6, 0, 1.4, 'K1', 'ตู้แช่เครื่องดื่ม');
+    put('shelf', -7.08, 5.5, 0, 0.92, 'K2', 'น้ำอัดลมขวด โซดา เฮลซ์บลูบอย น้ำหวาน');
     for (let i = 0; i < 4; i++) put('chest', -1.9 + i * 1.9, 5.7, 0, 1.1, '', 'ตู้แช่ของสด');
     put('creamrack', -1.95, 4.74, 2 * H, 1, 'CR1', 'เชลล์ตะแกรงครีมซอง');
     return a;
@@ -6006,6 +6213,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   }
   if (!data.items.some((i) => i.type === 'creamrack')) {
     data.items.push(...layout().filter((i) => i.type === 'creamrack'));
+  }
+  if (!data.items.some((i) => String(i.code || '').toUpperCase() === 'K2')) {
+    data.items.forEach((i) => {
+      if (String(i.code || '').toUpperCase() === 'K1' && Math.abs(i.x - -7) < 0.25) {
+        i.x = -9.45;
+      }
+    });
+    data.items.push(...layout().filter((i) => i.code === 'K2'));
   }
 
   const seeded = ensureStarterProducts(data.products);
