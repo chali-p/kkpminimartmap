@@ -152,6 +152,7 @@ const NAMES = {
   baskets: 'ตะกร้า',
   futureboard: 'ชั้นวางฟิวเจอร์บอร์ด',
   creamrack: 'เชลล์ตะแกรงครีมซอง',
+  medicine: 'ตู้ขายยา',
 } as const;
 
 const FEST_SETTING_LABEL_MAP: Record<string, string> = Object.fromEntries(
@@ -6135,6 +6136,110 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         }
       }
     },
+    medicine(g) {
+      const medWhite = 0xfafbf9;
+      const medFrame = 0xe7eeea;
+      const medGreen = 0x3b9b76;
+      const medMint = 0x72c5a3;
+      const medGlass = mat(0xe6f8f4, { transparent: true, opacity: 0.22, depthWrite: false });
+
+      // ฐานตู้เก็บสต็อกยาด้านล่าง (ความกว้าง 1.42m x ลึก 0.60m ต่อชิดเคาเตอร์ตัวแอลและเชลฟ์ขายของ)
+      box(g, 1.42, 0.06, 0.58, 0xd3dfd9, 0, 0.03, 0);
+      box(g, 1.42, 0.48, 0.6, medWhite, 0, 0.3, 0);
+      // บานตู้บานเลื่อนด้านล่าง 2 บาน + มือจับสีเขียวมิ้นต์
+      box(g, 0.66, 0.4, 0.03, 0xf2f6f4, -0.34, 0.3, 0.3);
+      box(g, 0.66, 0.4, 0.03, 0xf2f6f4, 0.34, 0.3, 0.3);
+      box(g, 0.03, 0.16, 0.04, medMint, -0.06, 0.32, 0.32);
+      box(g, 0.03, 0.16, 0.04, medMint, 0.06, 0.32, 0.32);
+      // ท็อปขั้นกลางสีเขียวมิ้นต์อ่อน
+      box(g, 1.44, 0.04, 0.62, medMint, 0, 0.55, 0);
+
+      // โครงตู้กระจกด้านบน (สูง 0.57 .. 1.67m)
+      box(g, 1.42, 1.12, 0.05, medWhite, 0, 1.12, -0.28);
+      for (const sx of [-0.69, 0.69]) {
+        box(g, 0.05, 1.12, 0.58, medFrame, sx, 1.12, 0);
+      }
+      box(g, 1.42, 0.05, 0.58, medFrame, 0, 1.68, 0);
+      // แถบไฟ LED ด้านบนในตู้ยา
+      box(g, 1.28, 0.03, 0.05, bulb, 0, 1.64, 0.02);
+
+      // ชั้นวางยา 4 ชั้นภายในตู้กระจก (l=0 ล่างสุด -> l=3 บนสุด)
+      const tierYs = [0.59, 0.86, 1.13, 1.4];
+      for (let l = 0; l < 4; l++) {
+        const y = tierYs[l];
+        if (l > 0) {
+          box(g, 1.34, 0.025, 0.5, medFrame, 0, y, -0.02);
+        }
+        if (l === 3) {
+          // ชั้น 1 (บนสุด): กล่องยาพาราเซตามอล / ยาลดไข้แก้ปวด
+          const boxCols = [0x3b82c4, 0x4ca97e, 0xe87b59, 0x5ca7d8, 0xf2b84b, 0x3b82c4, 0x4ca97e];
+          for (let i = 0; i < 7; i++) {
+            const px = -0.54 + i * 0.18;
+            box(g, 0.13, 0.15, 0.12, 0xffffff, px, y + 0.09, 0.02);
+            box(g, 0.132, 0.045, 0.124, boxCols[i], px, y + 0.135, 0.02);
+            box(g, 0.11, 0.12, 0.1, 0xf8faf9, px, y + 0.075, -0.14);
+          }
+        } else if (l === 2) {
+          // ชั้น 2: ยาน้ำเชื่อมแก้ไอ & ยาธาตุน้ำขาว
+          const bCols = [0x8c4a27, 0xffffff, 0x9c552c, 0x499b76, 0x8c4a27, 0xffffff, 0x5d8fc4, 0x8c4a27];
+          for (let i = 0; i < 8; i++) {
+            const px = -0.56 + i * 0.16;
+            const c = bCols[i];
+            cyl(g, 0.042, 0.15, c, px, y + 0.09, 0.04);
+            cyl(g, 0.024, 0.04, 0xffffff, px, y + 0.18, 0.04);
+            cyl(g, 0.04, 0.14, c, px, y + 0.085, -0.12);
+          }
+        } else if (l === 1) {
+          // ชั้น 3: ยาดม ยาหม่อง & น้ำมันเหลือง
+          const balmCols = [0x4ca97e, 0xf2cb4f, 0xffffff, 0x62b788, 0xf2cb4f, 0x4ca97e, 0xe88b5a, 0x62b788];
+          for (let i = 0; i < 8; i++) {
+            const px = -0.56 + i * 0.16;
+            if (i % 2 === 0) {
+              // หลอดยาดม
+              cyl(g, 0.022, 0.11, 0xffffff, px, y + 0.07, 0.06);
+              cyl(g, 0.023, 0.038, balmCols[i], px, y + 0.11, 0.06);
+            } else {
+              // กระปุกยาหม่อง
+              cyl(g, 0.045, 0.075, balmCols[i], px, y + 0.055, 0.05);
+              cyl(g, 0.046, 0.022, 0xffffff, px, y + 0.098, 0.05);
+            }
+            box(g, 0.11, 0.12, 0.09, 0xf4f8f6, px, y + 0.075, -0.13);
+          }
+        } else {
+          // ชั้น 4 (ล่างสุดในตู้กระจก): พลาสเตอร์ปิดแผล แอลกอฮอล์ล้างแผล & ผงเกลือแร่
+          for (let i = 0; i < 4; i++) {
+            const px = -0.52 + i * 0.17;
+            box(g, 0.13, 0.16, 0.11, i % 2 === 0 ? 0xf5d6c6 : 0xffffff, px, y + 0.09, 0.04);
+            box(g, 0.06, 0.018, 0.114, 0xd94848, px, y + 0.11, 0.04);
+            box(g, 0.018, 0.06, 0.114, 0xd94848, px, y + 0.11, 0.04);
+          }
+          for (let i = 0; i < 3; i++) {
+            const px = 0.22 + i * 0.16;
+            cyl(g, 0.045, 0.16, 0x56a3e0, px, y + 0.09, 0.04);
+            cyl(g, 0.026, 0.036, 0xffffff, px, y + 0.18, 0.04);
+          }
+        }
+      }
+
+      // บานกระจกเลื่อนด้านหน้า 2 บาน + รางจับอะลูมิเนียม
+      box(g, 0.67, 1.06, 0.02, medGlass, -0.33, 1.12, 0.275);
+      box(g, 0.67, 1.06, 0.02, medGlass, 0.33, 1.12, 0.295);
+      box(g, 0.022, 0.2, 0.028, 0xbecbc5, -0.6, 1.08, 0.29);
+      box(g, 0.022, 0.2, 0.028, 0xbecbc5, 0.6, 1.08, 0.31);
+
+      // ป้ายหัวตู้ขายยาสีเขียวสะอาดพร้อมสัญลักษณ์กากบาทสีขาว
+      box(g, 1.44, 0.22, 0.54, medGreen, 0, 1.81, 0);
+      // กรอบวงกลม/สี่เหลี่ยมขาว + กากบาทเขียวเด่นชัดด้านหน้า
+      box(g, 0.16, 0.16, 0.025, 0xffffff, -0.44, 1.81, 0.275);
+      box(g, 0.1, 0.032, 0.03, medGreen, -0.44, 1.81, 0.28);
+      box(g, 0.032, 0.1, 0.03, medGreen, -0.44, 1.81, 0.28);
+      // แถบป้ายสีขาวฝั่งขวาของหัวตู้
+      box(g, 0.68, 0.06, 0.025, 0xffffff, 0.12, 1.81, 0.275);
+      // แถบประดับสีขาวด้านหลังหัวตู้
+      box(g, 0.16, 0.16, 0.025, 0xffffff, 0, 1.81, -0.275);
+      box(g, 0.1, 0.032, 0.03, medGreen, 0, 1.81, -0.28);
+      box(g, 0.032, 0.1, 0.03, medGreen, 0, 1.81, -0.28);
+    },
     chest(g, it) {
       box(g, 1.6, 0.75, 0.85, 0xffffff, 0, 0.4, 0);
       box(g, 1.66, 0.1, 0.9, MI, 0, 0.82, 0);
@@ -6443,6 +6548,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     [1.35, 3.05, 4.75].forEach((x, i) => put('liquor', x, 4.68, 2 * H, 1.2, 'L' + (i + 1), 'เครื่องดื่มแอลกอฮอล์'));
     [-9.95, -8.2, -6.45].forEach((x, i) => put('shelf', x, 4.65, 2 * H, 0.85, 'MK' + (i + 1), 'นม'));
     put('counter', -0.8, 3, -H, 1, '', '');
+    put('medicine', 5.55, 2.45, -H, 1.45, 'MED1', 'ตู้ขายยาสามัญประจำบ้าน');
     put('candy', -1.45, 3, -H, 1, '', '');
     put('plant', -10.4, 3.9, 0, 1, '', '');
     put('fridge', -9.45, 5.6, 0, 1.4, 'K1', 'ตู้แช่เครื่องดื่ม');
@@ -6558,6 +6664,19 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   }
   if (!data.items.some((i) => i.type === 'creamrack')) {
     data.items.push(...layout().filter((i) => i.type === 'creamrack'));
+  }
+  if (!data.items.some((i) => i.type === 'medicine')) {
+    data.items.push(...layout().filter((i) => i.type === 'medicine'));
+  } else {
+    data.items.forEach((i) => {
+      if (i.type === 'medicine' && Math.abs(i.x - -0.8) < 0.2 && Math.abs(i.z - 1.08) < 0.2) {
+        i.x = 5.55;
+        i.z = 2.45;
+        i.rot = -Math.PI / 2;
+        i.sx = 1.45;
+        i.sz = 1;
+      }
+    });
   }
   if (!data.items.some((i) => String(i.code || '').toUpperCase() === 'K2')) {
     data.items.forEach((i) => {
@@ -7539,6 +7658,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       else if (hitPointY >= 0.87) hoveredLevel = 2;
       else if (hitPointY >= 0.59) hoveredLevel = 3;
       else hoveredLevel = 4;
+    } else if (it.type === 'medicine') {
+      if (hitPointY >= 1.38) hoveredLevel = 1;
+      else if (hitPointY >= 1.11) hoveredLevel = 2;
+      else if (hitPointY >= 0.84) hoveredLevel = 3;
+      else hoveredLevel = 4;
     }
 
     hoverBox.setFromObject(hitGroup);
@@ -8185,9 +8309,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     } else if (it.type === 'candy' || it.type === 'baskets') {
       t.y = focusCenter.y;
       p.y = focusCenter.y + 0.5;
-    } else if (it.type === 'creamrack') {
-      t.y = focusCenter.y + 0.02;
-      p.y = focusCenter.y + 0.08;
+    } else if (it.type === 'creamrack' || it.type === 'medicine') {
+      t.y = focusCenter.y + 0.04;
+      p.y = focusCenter.y + 0.1;
     } else {
       t.y = focusCenter.y;
       p.y = focusCenter.y + 0.1;
@@ -8258,7 +8382,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
           0,
           0,
           0,
-          k === 'shelf' || k === 'fridge' || k === 'futureboard' || k === 'creamrack' ? 'N' + n : '',
+          k === 'shelf' || k === 'fridge' || k === 'futureboard' || k === 'creamrack' || k === 'medicine'
+            ? 'N' + n
+            : '',
           NAMES[k]
         );
         data.items.push(it);
@@ -9291,7 +9417,6 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     };
     const bCfg = balloonThemeMap[k];
     addBalloonBouquet(-5.95, 5.65, bCfg.palette, bCfg.weight);
-    addBalloonBouquet(-2.74, 6.26, bCfg.palette, bCfg.weight);
     if (bCfg.bothDoors) {
       addBalloonBouquet(6.55, 5.65, bCfg.palette, bCfg.weight);
       addBalloonBouquet(9.85, 5.65, bCfg.palette, bCfg.weight);

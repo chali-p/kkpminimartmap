@@ -730,7 +730,40 @@ export default function App() {
 
         if (!snapshot.seededFresh) {
           if (snapshot.items.length > 0) {
-            engine.applyRemoteLayoutItems(snapshot.items);
+            const medMigKey = 'kookkik-med1-wall-v2';
+            let mergedItems = snapshot.items;
+            let medChanged = false;
+            try {
+              if (!localStorage.getItem(medMigKey)) {
+                const defaultMed = engine.getItems().find((i) => i.type === 'medicine');
+                const existingIdx = mergedItems.findIndex((i) => i.type === 'medicine');
+                if (existingIdx === -1 && defaultMed) {
+                  mergedItems = [...mergedItems, defaultMed];
+                  medChanged = true;
+                } else if (existingIdx !== -1 && defaultMed) {
+                  mergedItems = mergedItems.map((it, idx) =>
+                    idx === existingIdx
+                      ? {
+                          ...it,
+                          x: defaultMed.x,
+                          z: defaultMed.z,
+                          rot: defaultMed.rot,
+                          sx: defaultMed.sx,
+                          sz: defaultMed.sz,
+                        }
+                      : it
+                  );
+                  medChanged = true;
+                }
+                localStorage.setItem(medMigKey, '1');
+              }
+              engine.applyRemoteLayoutItems(mergedItems);
+              if (medChanged) {
+                void pushLayoutToSupabase(mergedItems);
+              }
+            } catch {
+              engine.applyRemoteLayoutItems(mergedItems);
+            }
           }
           engine.applyRemoteProducts(snapshot.products);
           if (snapshot.settings) {

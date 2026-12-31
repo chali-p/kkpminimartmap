@@ -197,7 +197,14 @@ function formatBarcodeCell(raw: unknown): string {
 function getShelfTierCount(item?: ShopItem): number {
   if (!item) return 4;
   if (item.code.toUpperCase() === 'K1') return 5;
-  if (item.type === 'shelf' || item.type === 'creamrack' || item.type === 'fridge') return 4;
+  if (
+    item.type === 'shelf' ||
+    item.type === 'creamrack' ||
+    item.type === 'fridge' ||
+    item.type === 'medicine'
+  ) {
+    return 4;
+  }
   return 1;
 }
 

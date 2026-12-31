@@ -70,6 +70,7 @@ const VALID_ITEM_TYPES = new Set<ShopItem['type']>([
   'baskets',
   'futureboard',
   'creamrack',
+  'medicine',
 ]);
 
 function inferRoomZone(item: ShopItem): 'room1' | 'room2' | 'exterior' {
@@ -81,7 +82,14 @@ function inferRoomZone(item: ShopItem): 'room1' | 'room2' | 'exterior' {
 function inferShelfTiers(item: ShopItem): number {
   const code = (item.code || '').trim().toUpperCase();
   if (code === 'K1') return 5;
-  if (item.type === 'shelf' || item.type === 'creamrack' || item.type === 'fridge') return 4;
+  if (
+    item.type === 'shelf' ||
+    item.type === 'creamrack' ||
+    item.type === 'fridge' ||
+    item.type === 'medicine'
+  ) {
+    return 4;
+  }
   return 0;
 }
 
