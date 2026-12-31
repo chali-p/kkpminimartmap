@@ -9057,17 +9057,26 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         const x = -11 + i * 0.27;
         ball(fg, 0.065, C[i % 4], x, 3.04 - Math.abs(Math.sin(i * 0.42)) * 0.2, 5.22);
       }
-      // Gold & champagne balloon pillar stand on left pavement
-      cyl(fg, 0.28, 0.1, 0xd9a520, -9.8, 0.05, 7);
-      cyl(fg, 0.05, 1.9, 0xe8c468, -9.8, 1.0, 7);
+      // Gold & champagne balloon pillar stand on far-left pavement beside the fridge
+      const nyPillarX = -11.45;
+      const nyPillarZ = 6.15;
+      cyl(fg, 0.28, 0.1, 0xd9a520, nyPillarX, 0.05, nyPillarZ);
+      cyl(fg, 0.05, 1.9, 0xe8c468, nyPillarX, 1.0, nyPillarZ);
       const balloonCols = [0xffd86b, 0xffffff, 0xff9f43, 0x5fb894];
       for (let i = 0; i < 12; i++) {
         const ang = i * 1.15;
         const h = 0.55 + i * 0.13;
-        ball(fg, 0.19, balloonCols[i % 4], -9.8 + Math.cos(ang) * 0.26, h, 7 + Math.sin(ang) * 0.26);
+        ball(
+          fg,
+          0.19,
+          balloonCols[i % 4],
+          nyPillarX + Math.cos(ang) * 0.26,
+          h,
+          nyPillarZ + Math.sin(ang) * 0.26
+        );
       }
       // Glowing star topper on balloon pillar
-      ball(fg, 0.2, C[0], -9.8, 2.22, 7);
+      ball(fg, 0.2, C[0], nyPillarX, 2.22, nyPillarZ);
       // Festive "2027 / HNY" gold banner plaques beside entrance doors
       const bcv = document.createElement('canvas');
       bcv.width = 256;

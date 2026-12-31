@@ -8,12 +8,14 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FileText,
   FolderPlus,
   Plus,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import { ShelfBarcodePdfPanel } from './ShelfBarcodePdfPanel';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
 import { getCategoriesForShelf } from '../shop3d/catalogStore';
 import { compressImageFile, formatKbLabel } from '../lib/imageCompressor';
@@ -46,7 +48,7 @@ interface StockRoomShelfModalProps {
   onClose: () => void;
 }
 
-type ModalTab = 'categories' | 'products' | 'import';
+type ModalTab = 'categories' | 'products' | 'import' | 'barcode_pdf';
 type K1DoorFilter = 'all' | K1DoorNumber;
 type K1TierFilter = 'all' | K1TierNumber;
 
@@ -405,7 +407,9 @@ export function StockRoomShelfModal({
               </span>
             </div>
             <h2 className="text-base sm:text-lg font-bold text-[#4a3a30] truncate mt-0.5">
-              {tab === 'import'
+              {tab === 'barcode_pdf'
+                ? `ไฟล์ PDF บาร์โค้ดเชลฟ์ ${zoneCode} (${item.name || 'ชั้นวาง'})`
+                : tab === 'import'
                 ? `นำเข้าสินค้าจำนวนมากเข้าเชลฟ์ ${zoneCode}`
                 : isK1
                 ? `จัดการสินค้า K1 - ตู้แช่เครื่องดื่ม (${zoneProducts.length} รายการ)`
@@ -441,7 +445,7 @@ export function StockRoomShelfModal({
         <div className="px-5 py-2.5 bg-[#f5ede3] border-b border-[#eadbc8] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             {isK1 ? (
-              tab === 'import' && (
+              (tab === 'import' || tab === 'barcode_pdf') && (
                 <button
                   type="button"
                   onClick={() => setTab('products')}
@@ -456,7 +460,7 @@ export function StockRoomShelfModal({
                 <button
                   type="button"
                   onClick={() => {
-                    if (tab === 'import' && selectedCategory) {
+                    if ((tab === 'import' || tab === 'barcode_pdf') && selectedCategory) {
                       setTab('products');
                     } else {
                       setTab('categories');
@@ -466,7 +470,7 @@ export function StockRoomShelfModal({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  {tab === 'import' && selectedCategory
+                  {(tab === 'import' || tab === 'barcode_pdf') && selectedCategory
                     ? `กลับไปหมวด ${selectedCategory}`
                     : 'หมวดหมู่ทั้งหมด'}
                 </button>
@@ -483,6 +487,16 @@ export function StockRoomShelfModal({
               >
                 <Download className="w-3.5 h-3.5" />
                 ส่งออก/นำเข้าทั้งร้าน (1 ชีต)
+              </button>
+            )}
+            {tab !== 'barcode_pdf' && (
+              <button
+                type="button"
+                onClick={() => setTab('barcode_pdf')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#D96B43] text-white text-xs font-bold hover:brightness-95 transition whitespace-nowrap cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                PDF บาร์โค้ดเชลฟ์
               </button>
             )}
             {tab !== 'import' && (
@@ -1259,6 +1273,17 @@ export function StockRoomShelfModal({
                 </div>
               )}
             </div>
+          )}
+
+          {/* TAB 4: Shelf Barcode PDF Upload, Viewer & Barcode Extractor */}
+          {tab === 'barcode_pdf' && (
+            <ShelfBarcodePdfPanel
+              zoneCode={zoneCode}
+              shelfName={item.name || 'ชั้นวางสินค้า'}
+              products={products}
+              defaultCategory={activeCategoryLabel}
+              onSaveProducts={onSaveProducts}
+            />
           )}
         </div>
       </div>

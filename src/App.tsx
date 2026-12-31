@@ -46,6 +46,9 @@ const ShopSpreadsheetModal = lazy(() =>
 const StaffPinModal = lazy(() =>
   import('./components/StaffPinModal').then((m) => ({ default: m.StaffPinModal }))
 );
+const StaffShelfPdfModal = lazy(() =>
+  import('./components/StaffShelfPdfModal').then((m) => ({ default: m.StaffShelfPdfModal }))
+);
 const StockRoomShelfModal = lazy(() =>
   import('./components/StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
 );
@@ -129,6 +132,7 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
   const [qrPrintModalOpen, setQrPrintModalOpen] = useState(false);
+  const [staffPdfModalOpen, setStaffPdfModalOpen] = useState(false);
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
   const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
   const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => !readShelfParamFromUrl());
@@ -411,6 +415,9 @@ export default function App() {
   const qrPrintModalOpenRef = useRef(qrPrintModalOpen);
   qrPrintModalOpenRef.current = qrPrintModalOpen;
 
+  const staffPdfModalOpenRef = useRef(staffPdfModalOpen);
+  staffPdfModalOpenRef.current = staffPdfModalOpen;
+
   const qrShelfCodeRef = useRef(qrShelfCode);
   qrShelfCodeRef.current = qrShelfCode;
 
@@ -559,6 +566,7 @@ export default function App() {
         cartOpenRef.current ||
         spreadsheetModalOpenRef.current ||
         qrPrintModalOpenRef.current ||
+        staffPdfModalOpenRef.current ||
         Boolean(qrShelfCodeRef.current) ||
         Boolean(activeShelfPanelRef.current?.isStockRoomMode),
       isStockRoomMode: () => stockRoomModeRef.current,
@@ -999,6 +1007,18 @@ export default function App() {
     setQrPrintModalOpen(true);
   };
 
+  const handleOpenStaffPdfModal = () => {
+    setOwnerMenuOpen(false);
+    setHoveredShelf(null);
+    setActiveShelfPanel(null);
+    engineRef.current?.closeNativeDialog();
+    if (engineRef.current) {
+      setShopItems(engineRef.current.getItems());
+      setProducts(engineRef.current.getProducts());
+    }
+    setStaffPdfModalOpen(true);
+  };
+
   const handlePreviewShelfUrl = (code: string) => {
     const clean = code.trim().toUpperCase();
     if (!clean) return;
@@ -1045,6 +1065,7 @@ export default function App() {
     setOwnerMenuOpen(false);
     setSpreadsheetModalOpen(false);
     setQrPrintModalOpen(false);
+    setStaffPdfModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     setHoveredShelf(null);
@@ -1101,6 +1122,7 @@ export default function App() {
     setOwnerMenuOpen(false);
     setSpreadsheetModalOpen(false);
     setQrPrintModalOpen(false);
+    setStaffPdfModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     engineRef.current?.lockStockRoom();
@@ -1516,6 +1538,7 @@ export default function App() {
     cartOpen ||
     spreadsheetModalOpen ||
     qrPrintModalOpen ||
+    staffPdfModalOpen ||
     Boolean(qrShelfCode) ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
@@ -1703,6 +1726,15 @@ export default function App() {
               type="button"
               role="menuitem"
               className="kk-mint"
+              onClick={handleOpenStaffPdfModal}
+              aria-label="อัปโหลดและจัดการไฟล์ PDF บาร์โค้ดเชลฟ์ชั้นวาง"
+            >
+              📄 อัปโหลด PDF บาร์โค้ดเชลฟ์
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="kk-mint"
               onClick={() => {
                 setOwnerMenuOpen(false);
                 void syncFromSupabase(true);
@@ -1877,6 +1909,20 @@ export default function App() {
             showShopName={shopSettings.showShopName}
             onPreviewShelfUrl={handlePreviewShelfUrl}
             onClose={() => setQrPrintModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Staff-Only All-Shelves Barcode PDF Upload & Viewer Modal (lazy-loaded) */}
+      {staffPdfModalOpen && (
+        <Suspense fallback={null}>
+          <StaffShelfPdfModal
+            open={staffPdfModalOpen}
+            items={shopItems}
+            products={products}
+            customCategoriesMap={customCategoriesMap}
+            onSaveProducts={handleSaveProducts}
+            onClose={() => setStaffPdfModalOpen(false)}
           />
         </Suspense>
       )}
