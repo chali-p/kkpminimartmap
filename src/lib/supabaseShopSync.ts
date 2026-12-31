@@ -319,7 +319,10 @@ export async function fetchAndBootstrapSupabase(
       : sb.from('shelf_categories').select(CATEGORY_COLUMNS),
     useCachedSettings
       ? Promise.resolve({ data: null, error: null })
-      : sb.from('shop_settings').select(SETTINGS_COLUMNS).in('id', ['default', 'brand_visibility']),
+      : sb
+          .from('shop_settings')
+          .select(SETTINGS_COLUMNS)
+          .in('id', ['default', 'brand_visibility', 'payment_qr_mode']),
   ]);
 
   if (catRes.error) throw catRes.error;
@@ -329,6 +332,7 @@ export async function fetchAndBootstrapSupabase(
   const dbSettingsRows = (setRes.data || []) as DbSettingsRow[];
   const dbSettingsRow = dbSettingsRows.find((r) => r.id === 'default') || null;
   const dbBrandRow = dbSettingsRows.find((r) => r.id === 'brand_visibility') || null;
+  const dbPaymentQrRow = dbSettingsRows.find((r) => r.id === 'payment_qr_mode') || null;
 
   let seededFresh = false;
   let finalItems: ShopItem[];
@@ -404,6 +408,12 @@ export async function fetchAndBootstrapSupabase(
           sound: Boolean(fallback.settings.showShopName),
           stock_counting_enabled: false,
         },
+        {
+          id: 'payment_qr_mode',
+          fest: fallback.settings.paymentQrEnabled ? 'on' : 'off',
+          sound: Boolean(fallback.settings.paymentQrEnabled),
+          stock_counting_enabled: false,
+        },
       ],
       { onConflict: 'id' }
     );
@@ -416,6 +426,7 @@ export async function fetchAndBootstrapSupabase(
       sound: Boolean(dbSettingsRow.sound),
       stockCountingEnabled: Boolean(dbSettingsRow.stock_counting_enabled),
       showShopName: dbBrandRow ? dbBrandRow.fest === 'show' : false,
+      paymentQrEnabled: dbPaymentQrRow ? dbPaymentQrRow.fest !== 'off' : true,
     };
     writeCacheMeta({ settingsSyncedAt: now });
   }
@@ -546,6 +557,12 @@ export async function syncSettingsToSupabase(settings: ShopSettingsState): Promi
         sound: Boolean(settings.showShopName),
         stock_counting_enabled: false,
       },
+      {
+        id: 'payment_qr_mode',
+        fest: settings.paymentQrEnabled ? 'on' : 'off',
+        sound: Boolean(settings.paymentQrEnabled),
+        stock_counting_enabled: false,
+      },
     ],
     { onConflict: 'id' }
   );
@@ -581,18 +598,20 @@ export async function fetchSettingsFromSupabase(): Promise<ShopSettingsState | n
   const { data, error } = await sb
     .from('shop_settings')
     .select(SETTINGS_COLUMNS)
-    .in('id', ['default', 'brand_visibility']);
+    .in('id', ['default', 'brand_visibility', 'payment_qr_mode']);
   if (error) throw error;
   const rows = (data || []) as DbSettingsRow[];
   const row = rows.find((r) => r.id === 'default');
   if (!row) return null;
   const brandRow = rows.find((r) => r.id === 'brand_visibility');
+  const paymentQrRow = rows.find((r) => r.id === 'payment_qr_mode');
   writeCacheMeta({ settingsSyncedAt: Date.now() });
   return {
     fest: String(row.fest || 'auto'),
     sound: Boolean(row.sound),
     stockCountingEnabled: Boolean(row.stock_counting_enabled),
     showShopName: brandRow ? brandRow.fest === 'show' : false,
+    paymentQrEnabled: paymentQrRow ? paymentQrRow.fest !== 'off' : true,
   };
 }
 

@@ -20,6 +20,7 @@ import {
   resolveActiveFestival,
   type ConcreteFestivalId,
 } from './festivalCalendar';
+import { SHOP_PROMPTPAY_DISPLAY, drawCounterMonitorScreen } from './promptPayQr';
 
 export type { HoveredShelfInfo };
 
@@ -102,6 +103,7 @@ export interface ShopEngineOptions {
   onViewModeChange?: (mode: ShopViewMode) => void;
   onWalkActivity?: () => void;
   onOpenGachapon?: () => void;
+  onOpenPaymentQr?: () => void;
 }
 
 export interface ShopEngineController {
@@ -115,6 +117,7 @@ export interface ShopEngineController {
   getSettings: () => ShopSettingsState;
   setStockCountingEnabled: (enabled: boolean) => void;
   setShowShopName: (enabled: boolean) => void;
+  setPaymentQrEnabled: (enabled: boolean) => void;
   goToZone: (zoneCode: string) => boolean;
   navigateCharacterToShelf: (
     zoneCode: string,
@@ -234,9 +237,16 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       applyRemoteLayoutItems: () => {},
       applyRemoteProducts: () => {},
       applyRemoteSettings: () => {},
-      getSettings: () => ({ fest: 'auto', sound: false, stockCountingEnabled: false, showShopName: false }),
+      getSettings: () => ({
+        fest: 'auto',
+        sound: false,
+        stockCountingEnabled: false,
+        showShopName: false,
+        paymentQrEnabled: true,
+      }),
       setStockCountingEnabled: () => {},
       setShowShopName: () => {},
+      setPaymentQrEnabled: () => {},
       goToZone: () => false,
       navigateCharacterToShelf: () => false,
       syncMemberAvatar: () => {},
@@ -740,7 +750,26 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     gachaponDropBall.visible = false;
   }
 
-  let showShopNameFlag = loadJson<Partial<ShopSettingsState>>('kookkik-set', {}).showShopName === true;
+  const initialStoredSet = loadJson<Partial<ShopSettingsState>>('kookkik-set', {});
+  let showShopNameFlag = initialStoredSet.showShopName === true;
+  let paymentQrEnabledFlag = initialStoredSet.paymentQrEnabled !== false;
+
+  const counterScreenCanvas = document.createElement('canvas');
+  counterScreenCanvas.width = 512;
+  counterScreenCanvas.height = 320;
+  const counterScreenTex = new T.CanvasTexture(counterScreenCanvas);
+  counterScreenTex.anisotropy = maxTexAniso;
+  const counterScreenMat = new T.MeshBasicMaterial({ map: counterScreenTex });
+
+  function updateCounterMonitorTexture() {
+    drawCounterMonitorScreen(counterScreenCanvas, paymentQrEnabledFlag, showShopNameFlag);
+    counterScreenTex.needsUpdate = true;
+  }
+  updateCounterMonitorTexture();
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    document.fonts.ready.then(() => updateCounterMonitorTexture()).catch(() => {});
+  }
+
   const signScale = isMobileOrTablet ? 0.5 : 0.65;
   const cv = document.createElement('canvas');
   cv.width = Math.round(1024 * signScale);
@@ -6093,8 +6122,20 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         box(g, w + 0.1, 0.08, d + 0.1, CR, x, 0.9, z);
       }
       for (let i = 0; i < 12; i++) box(g, 0.08, 0.7, 0.05, OR, -1.05 + i * 0.19, 0.43, 0.37);
-      box(g, 0.45, 0.3, 0.06, DK, 0.4, 1.2, 0);
-      box(g, 0.06, 0.15, 0.06, DK, 0.4, 1, 0);
+      // จอคอมพิวเตอร์เคาเตอร์แคชเชียร์ พร้อมหน้าจอแสดง QR รับเงินพร้อมเพย์ (083-759-6411)
+      const monitorBezel = box(g, 0.52, 0.34, 0.06, 0x2d2a2e, 0.4, 1.22, 0);
+      monitorBezel.userData.isCounterPaymentScreen = true;
+      const frontScreen = new T.Mesh(new T.PlaneGeometry(0.47, 0.295), counterScreenMat);
+      frontScreen.position.set(0.4, 1.22, 0.032);
+      frontScreen.userData.isCounterPaymentScreen = true;
+      g.add(frontScreen);
+      const backScreen = new T.Mesh(new T.PlaneGeometry(0.47, 0.295), counterScreenMat);
+      backScreen.position.set(0.4, 1.22, -0.032);
+      backScreen.rotation.y = Math.PI;
+      backScreen.userData.isCounterPaymentScreen = true;
+      g.add(backScreen);
+      box(g, 0.06, 0.15, 0.06, 0x2d2a2e, 0.4, 1.0, 0);
+      box(g, 0.18, 0.025, 0.14, 0x2d2a2e, 0.4, 0.945, 0);
       box(g, 0.14, 0.1, 0.2, DK, -0.05, 1, 0.1);
       box(g, 0.22, 0.28, 0.03, 0xffffff, -0.4, 1.08, 0.15);
       box(g, 0.12, 0.12, 0.01, DK, -0.4, 1.1, 0.17);
@@ -7683,6 +7724,32 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         )
       : [];
 
+    if (it.type === 'counter' && (paymentQrEnabledFlag || inStockMode)) {
+      activeHoverId = it.id;
+      opts.onHoverShelf?.({
+        id: it.id,
+        code: paymentQrEnabledFlag ? 'QR จ่ายเงิน' : 'เคาน์เตอร์',
+        title: paymentQrEnabledFlag
+          ? 'คิวอาร์โค้ดรับเงิน (พร้อมเพย์)'
+          : 'จอคอมเคาเตอร์ (ปิด QR รับเงินอยู่)',
+        categoryLabel: paymentQrEnabledFlag
+          ? `พร้อมเพย์ ${SHOP_PROMPTPAY_DISPLAY}`
+          : 'โหมดพนักงาน · ตั้งค่าคิวอาร์รับเงิน',
+        itemType: it.type,
+        hoveredLevel: null,
+        rows: null,
+        summary: paymentQrEnabledFlag
+          ? 'คลิกที่จอคอมเคาเตอร์เพื่อขยายสแกนจ่ายเงิน หรือพิมพ์ป้าย A4'
+          : 'คลิกเพื่อเปิดโหมดคิวอาร์โค้ดรับเงิน หรือสั่งพิมพ์ป้าย A4',
+        products: [],
+        x: e.clientX,
+        y: e.clientY,
+        canOpenModal: true,
+        isTouch: e.pointerType !== 'mouse',
+      });
+      return true;
+    }
+
     activeHoverId = it.id;
     opts.onHoverShelf?.({
       id: it.id,
@@ -8814,6 +8881,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
             } else if (focusedItemId === it.id || stayInWalk) {
               shelf(it);
             }
+          } else if (
+            it.type === 'counter' &&
+            (paymentQrEnabledFlag || Boolean(opts.isStockRoomMode?.()))
+          ) {
+            if (!stayInWalk) focusItem(it, down.g, false);
+            opts.onOpenPaymentQr?.();
           } else if (!stayInWalk) {
             focusItem(it, down.g, false);
           }
@@ -8866,6 +8939,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     sound: Boolean(loadedCfg.sound),
     stockCountingEnabled: Boolean(loadedCfg.stockCountingEnabled),
     showShopName: loadedCfg.showShopName === true,
+    paymentQrEnabled: loadedCfg.paymentQrEnabled !== false,
   };
   let fg = new T.Group();
   let drops: THREE.Mesh[] = [];
@@ -9878,6 +9952,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       exitFaceMat.dispose();
       exitTx.dispose();
       floorTex.dispose();
+      counterScreenTex.dispose();
+      counterScreenMat.dispose();
       doorHitboxMat.dispose();
       window.clearInterval(autoFestInterval);
       document.removeEventListener('visibilitychange', onFestVisibilityChange);
@@ -9927,14 +10003,18 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       const nextFest = remoteSettings.fest || 'auto';
       const festChanged = cfg.fest !== nextFest;
       const brandChanged = cfg.showShopName !== Boolean(remoteSettings.showShopName);
+      const paymentQrChanged = cfg.paymentQrEnabled !== (remoteSettings.paymentQrEnabled !== false);
       cfg.fest = nextFest;
       cfg.sound = Boolean(remoteSettings.sound);
       cfg.stockCountingEnabled = Boolean(remoteSettings.stockCountingEnabled);
       cfg.showShopName = Boolean(remoteSettings.showShopName);
+      cfg.paymentQrEnabled = remoteSettings.paymentQrEnabled !== false;
       showShopNameFlag = cfg.showShopName;
+      paymentQrEnabledFlag = cfg.paymentQrEnabled;
       putJson('kookkik-set', cfg);
       if (festChanged) fest(cfg.fest);
       if (brandChanged) sign();
+      if (brandChanged || paymentQrChanged) updateCounterMonitorTexture();
       sound();
       opts.onSettingsChanged?.({ ...cfg }, true);
     },
@@ -9951,6 +10031,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       showShopNameFlag = cfg.showShopName;
       putJson('kookkik-set', cfg);
       sign();
+      updateCounterMonitorTexture();
+      opts.onSettingsChanged?.({ ...cfg }, false);
+    },
+    setPaymentQrEnabled(enabled: boolean) {
+      cfg.paymentQrEnabled = Boolean(enabled);
+      paymentQrEnabledFlag = cfg.paymentQrEnabled;
+      putJson('kookkik-set', cfg);
+      updateCounterMonitorTexture();
       opts.onSettingsChanged?.({ ...cfg }, false);
     },
     goToZone(zoneCode: string) {

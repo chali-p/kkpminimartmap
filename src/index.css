@@ -397,5 +397,136 @@
     border-radius: 10px !important;
     padding: 3mm 2.8mm 2.8mm !important;
   }
+
+  /* Printable 1-Page A4 Payment QR (Small 2x2 / Medium 1x2 / Large 1x1) */
+  .kk-payqr-print-page {
+    width: 190mm;
+    height: 273mm;
+    max-height: 273mm;
+    margin: 0 auto;
+    padding: 0;
+    display: grid;
+    box-sizing: border-box;
+    overflow: hidden;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .kk-payqr-size-small {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    column-gap: 5mm;
+    row-gap: 5mm;
+  }
+
+  .kk-payqr-size-medium {
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    row-gap: 6mm;
+  }
+
+  .kk-payqr-size-large {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr;
+  }
+
+  .kk-payqr-card {
+    border: 1.5px dashed #9eb3c9 !important;
+    border-radius: 14px !important;
+    background: #ffffff !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    height: 100% !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .kk-payqr-card-small {
+    padding: 3.5mm !important;
+  }
+
+  .kk-payqr-card-medium {
+    padding: 3mm 4mm 4mm !important;
+    justify-content: flex-start !important;
+    gap: 4mm !important;
+  }
+
+  .kk-payqr-card-large {
+    border: 2.5px solid #113566 !important;
+    border-radius: 18px !important;
+    padding: 8mm !important;
+  }
+
+  .kk-payqr-header {
+    width: 100% !important;
+    background: #113566 !important;
+    color: #ffffff !important;
+    text-align: center !important;
+    font-weight: 800 !important;
+    border-radius: 9px !important;
+    padding: 2.4mm 3mm !important;
+    font-size: 11pt !important;
+    box-sizing: border-box !important;
+  }
+
+  .kk-payqr-card-large .kk-payqr-header {
+    padding: 4.5mm 5mm !important;
+    font-size: 20pt !important;
+    border-radius: 12px !important;
+  }
+
+  .kk-payqr-card-medium .kk-payqr-header {
+    padding: 3mm 4mm !important;
+    font-size: 15pt !important;
+  }
+
+  .kk-payqr-box {
+    padding: 2.5mm !important;
+    border-radius: 12px !important;
+    border: 1.5px solid #c9dcf0 !important;
+    background: #ffffff !important;
+    flex-shrink: 0 !important;
+  }
+
+  .kk-payqr-card-large .kk-payqr-box {
+    padding: 5mm !important;
+    border-width: 2px !important;
+  }
+
+  .kk-payqr-phone-pill {
+    background: #eef6ff !important;
+    border: 1.5px solid #8cbce8 !important;
+    color: #0f3d75 !important;
+    font-weight: 800 !important;
+    border-radius: 10px !important;
+    padding: 1.8mm 5mm !important;
+  }
+
+  .kk-payqr-med-body {
+    flex: 1 !important;
+    width: 100% !important;
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-around !important;
+    gap: 6mm !important;
+    padding: 0 3mm !important;
+    box-sizing: border-box !important;
+  }
+
+  .kk-payqr-med-info {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 3.5mm !important;
+    text-align: center !important;
+  }
 }
 

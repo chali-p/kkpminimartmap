@@ -17,6 +17,7 @@ export interface ShopSettingsState {
   sound: boolean;
   stockCountingEnabled: boolean;
   showShopName: boolean;
+  paymentQrEnabled: boolean;
 }
 
 const CATEGORIES_KEY = 'kookkik-shelf-categories';
@@ -380,12 +381,19 @@ export function loadShopSettings(): ShopSettingsState {
         sound: Boolean(raw.sound),
         stockCountingEnabled: Boolean(raw.stockCountingEnabled),
         showShopName: raw.showShopName === true,
+        paymentQrEnabled: raw.paymentQrEnabled !== false,
       };
     }
   } catch {
     // ignore
   }
-  return { fest: 'auto', sound: false, stockCountingEnabled: false, showShopName: false };
+  return {
+    fest: 'auto',
+    sound: false,
+    stockCountingEnabled: false,
+    showShopName: false,
+    paymentQrEnabled: true,
+  };
 }
 
 export function saveShopSettings(next: ShopSettingsState): void {

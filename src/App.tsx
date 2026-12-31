@@ -34,6 +34,9 @@ const GachaponModal = lazy(() =>
 const MemberModal = lazy(() =>
   import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
 );
+const PaymentQrModal = lazy(() =>
+  import('./components/PaymentQrModal').then((m) => ({ default: m.PaymentQrModal }))
+);
 const QrHangTagPrintModal = lazy(() =>
   import('./components/QrHangTagPrintModal').then((m) => ({ default: m.QrHangTagPrintModal }))
 );
@@ -133,6 +136,7 @@ export default function App() {
   const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
   const [qrPrintModalOpen, setQrPrintModalOpen] = useState(false);
   const [staffPdfModalOpen, setStaffPdfModalOpen] = useState(false);
+  const [paymentQrModalOpen, setPaymentQrModalOpen] = useState(false);
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
   const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
   const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => !readShelfParamFromUrl());
@@ -418,6 +422,9 @@ export default function App() {
   const staffPdfModalOpenRef = useRef(staffPdfModalOpen);
   staffPdfModalOpenRef.current = staffPdfModalOpen;
 
+  const paymentQrModalOpenRef = useRef(paymentQrModalOpen);
+  paymentQrModalOpenRef.current = paymentQrModalOpen;
+
   const qrShelfCodeRef = useRef(qrShelfCode);
   qrShelfCodeRef.current = qrShelfCode;
 
@@ -567,6 +574,7 @@ export default function App() {
         spreadsheetModalOpenRef.current ||
         qrPrintModalOpenRef.current ||
         staffPdfModalOpenRef.current ||
+        paymentQrModalOpenRef.current ||
         Boolean(qrShelfCodeRef.current) ||
         Boolean(activeShelfPanelRef.current?.isStockRoomMode),
       isStockRoomMode: () => stockRoomModeRef.current,
@@ -674,6 +682,13 @@ export default function App() {
         setMemberModalOpen(false);
         setActiveShelfPanel(null);
         setGachaponOpen(true);
+      },
+      onOpenPaymentQr: () => {
+        setHoveredShelf(null);
+        setCartOpen(false);
+        setMemberModalOpen(false);
+        setActiveShelfPanel(null);
+        setPaymentQrModalOpen(true);
       },
     });
 
@@ -1019,6 +1034,14 @@ export default function App() {
     setStaffPdfModalOpen(true);
   };
 
+  const handleOpenPaymentQrModal = () => {
+    setOwnerMenuOpen(false);
+    setHoveredShelf(null);
+    setActiveShelfPanel(null);
+    engineRef.current?.closeNativeDialog();
+    setPaymentQrModalOpen(true);
+  };
+
   const handlePreviewShelfUrl = (code: string) => {
     const clean = code.trim().toUpperCase();
     if (!clean) return;
@@ -1066,6 +1089,7 @@ export default function App() {
     setSpreadsheetModalOpen(false);
     setQrPrintModalOpen(false);
     setStaffPdfModalOpen(false);
+    setPaymentQrModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     setHoveredShelf(null);
@@ -1123,6 +1147,7 @@ export default function App() {
     setSpreadsheetModalOpen(false);
     setQrPrintModalOpen(false);
     setStaffPdfModalOpen(false);
+    setPaymentQrModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
     engineRef.current?.lockStockRoom();
@@ -1539,6 +1564,7 @@ export default function App() {
     spreadsheetModalOpen ||
     qrPrintModalOpen ||
     staffPdfModalOpen ||
+    paymentQrModalOpen ||
     Boolean(qrShelfCode) ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
@@ -1693,6 +1719,28 @@ export default function App() {
               aria-label="สลับเปิด/ปิดชื่อร้าน"
             >
               {shopSettings.showShopName ? '🏪 ชื่อร้าน: เปิดแสดง' : '🙈 ชื่อร้าน: ปิดซ่อน'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={shopSettings.paymentQrEnabled ? 'kk-mint' : ''}
+              onClick={() => {
+                engineRef.current?.setPaymentQrEnabled(!shopSettings.paymentQrEnabled);
+              }}
+              aria-label="สลับเปิด/ปิดคิวอาร์โค้ดรับเงินที่จอคอมเคาเตอร์"
+            >
+              {shopSettings.paymentQrEnabled
+                ? '💳 QR รับเงินจอคอม: เปิดอยู่'
+                : '🚫 QR รับเงินจอคอม: ปิดอยู่'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="kk-mint"
+              onClick={handleOpenPaymentQrModal}
+              aria-label="พิมพ์คิวอาร์โค้ดรับเงิน A4"
+            >
+              🖨️ พิมพ์คิวอาร์รับเงิน (A4)
             </button>
             <button
               id="settings"
@@ -1923,6 +1971,23 @@ export default function App() {
             customCategoriesMap={customCategoriesMap}
             onSaveProducts={handleSaveProducts}
             onClose={() => setStaffPdfModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* PromptPay Counter Payment QR Modal + ON/OFF Toggle + Small/Medium/Large 1-A4 Print/PDF */}
+      {paymentQrModalOpen && (
+        <Suspense fallback={null}>
+          <PaymentQrModal
+            open={paymentQrModalOpen}
+            enabled={shopSettings.paymentQrEnabled}
+            isStaffMode={stockRoomMode && stockUnlocked}
+            showShopName={shopSettings.showShopName}
+            cartTotal={cart.reduce((sum, item) => sum + item.price * item.qty, 0)}
+            onToggleEnabled={(nextEnabled) => {
+              engineRef.current?.setPaymentQrEnabled(nextEnabled);
+            }}
+            onClose={() => setPaymentQrModalOpen(false)}
           />
         </Suspense>
       )}
