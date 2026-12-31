@@ -7308,7 +7308,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   const CAMERA_COLLISION_RADIUS = 0.42; // 0.4–0.5m buffer radius preventing clipping into walls/glass/shelves
   const WALK_REACH_DISTANCE = 3.8; // 3–4m realistic arm's-reach interaction limit in Walk Mode
   const WALK_START_X = -4.4;
-  const WALK_START_Z = 7.25;
+  const WALK_START_Z = 10.2;
+  const WALK_START_PITCH = 0.06;
   const WALK_SPEED = 3.2;
   const WALK_TURN_SPEED = 1.95;
 
@@ -7784,7 +7785,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     // ขอบเขตพื้นที่เดินรวมหน้าร้านและภายในร้าน
     pos.x = Math.min(11.6, Math.max(-11.6, pos.x));
-    pos.z = Math.min(9.1, Math.max(-6.5, pos.z));
+    pos.z = Math.min(10.8, Math.max(-6.5, pos.z));
     pos.y = WALK_EYE_HEIGHT;
   }
 
@@ -7879,7 +7880,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         resolveWalkCollision(tp);
         next = null;
         wy = 0;
-        wp = -0.04;
+        wp = WALK_START_PITCH;
       } else {
         tp.set(X, WALK_EYE_HEIGHT, 7.6);
         next = new T.Vector3(X, WALK_EYE_HEIGHT, 3.85);
@@ -7927,7 +7928,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     resolveWalkCollision(tp);
     const diff = Math.atan2(Math.sin(0 - yaw), Math.cos(0 - yaw));
     wy = yaw + diff;
-    wp = -0.04;
+    wp = WALK_START_PITCH;
     clearHover();
   }
 

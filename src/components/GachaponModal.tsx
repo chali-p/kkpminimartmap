@@ -98,6 +98,7 @@ export function GachaponModal({
   const [shopSlot, setShopSlot] = useState<DressUpSlot>('head');
   const [spinning, setSpinning] = useState(false);
   const [wonStars, setWonStars] = useState<1 | 2 | 3 | null>(null);
+  const [showLimitRule, setShowLimitRule] = useState(false);
   const [shopNotice, setShopNotice] = useState<string | null>(null);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
 
@@ -111,6 +112,7 @@ export function GachaponModal({
       }
       setSpinning(false);
       setWonStars(null);
+      setShowLimitRule(false);
       setPinError(null);
       setShopNotice(null);
       setVerifiedPin(null);
@@ -165,10 +167,16 @@ export function GachaponModal({
     setVerifiedPin(clean);
     setPinInput('');
     setWonStars(null);
+    setShowLimitRule(false);
   };
 
   const handleSpin = () => {
-    if (!activeMember || spinning || alreadySpunToday) return;
+    if (!activeMember || spinning) return;
+    if (alreadySpunToday) {
+      setShowLimitRule(true);
+      return;
+    }
+    setShowLimitRule(false);
     setSpinning(true);
     setWonStars(null);
     setShopNotice(null);
@@ -228,13 +236,11 @@ export function GachaponModal({
             </span>
             <div className="min-w-0">
               <h2 className="text-[16px] font-bold text-[#4a3a30] leading-tight truncate">
-                ตู้หมุนกาชาปอง 3D
+                ตู้หมุนกาชาปอง
               </h2>
-              <p className="text-[11.5px] text-[#856b60] truncate">
-                {activeMember
-                  ? `สมาชิก ${activeMember.name} · สะสมดาวแลกของแต่งตัวละคร`
-                  : 'สำหรับผู้ที่มีบัตรสมาชิก · หมุนได้ 1 ครั้ง/วัน'}
-              </p>
+              {activeMember && (
+                <p className="text-[11.5px] text-[#856b60] truncate">{activeMember.name}</p>
+              )}
             </div>
           </div>
 
@@ -259,12 +265,11 @@ export function GachaponModal({
 
         {/* Body */}
         {!activeMember ? (
-          /* Member PIN Verification Gate */
-          <div className="p-5 sm:p-6 space-y-5">
-            <div className="flex flex-col items-center text-center space-y-2.5">
-              {/* Cute pastel miniature gachapon badge */}
-              <div className="w-24 h-24 rounded-3xl bg-[#FDF2F5] border-2 border-[#f3ccd7] flex items-center justify-center">
-                <svg viewBox="0 0 64 64" className="w-16 h-16" aria-hidden="true">
+          /* Clean Member PIN Gate */
+          <div className="p-6 space-y-5">
+            <div className="flex flex-col items-center text-center space-y-3">
+              <div className="w-20 h-20 rounded-3xl bg-[#FDF2F5] border-2 border-[#f3ccd7] flex items-center justify-center">
+                <svg viewBox="0 0 64 64" className="w-14 h-14" aria-hidden="true">
                   <rect x="16" y="34" width="32" height="24" rx="5" fill="#F7B2C6" />
                   <rect x="20" y="37" width="24" height="18" rx="3" fill="#FDF8F1" />
                   <circle cx="32" cy="44" r="5" fill="#F7B2C6" />
@@ -278,17 +283,10 @@ export function GachaponModal({
                   <rect x="23" y="7" width="18" height="4" rx="2" fill="#F59BB6" />
                 </svg>
               </div>
-              <h3 className="text-[16px] font-bold text-[#4a3a30]">
-                กรอกรหัสผ่านสมาชิกก่อนหมุน
-              </h3>
-              <p className="text-[13px] text-[#7c6559] max-w-xs">
-                {currentMember
-                  ? `ยืนยันรหัสผ่าน 4 หลักของบัตรสมาชิก (${currentMember.name}) เพื่อเข้าสู่ตู้กาชาปองและร้านแต่งตัวละคร`
-                  : 'จำกัดสิทธิ์ 1 รหัสผ่าน หมุนได้ 1 ครั้งต่อวัน สุ่มรับ 1–3 ดาวเพื่อแลกของแต่งตัวละครถาวร'}
-              </p>
+              <h3 className="text-[15.5px] font-bold text-[#4a3a30]">รหัสสมาชิก</h3>
             </div>
 
-            <form onSubmit={handlePinSubmit} className="space-y-3 max-w-xs mx-auto">
+            <form onSubmit={handlePinSubmit} className="space-y-3 max-w-[260px] mx-auto">
               <div>
                 <input
                   type="password"
@@ -299,9 +297,9 @@ export function GachaponModal({
                     setPinInput(e.target.value.replace(/\D/g, '').slice(0, 4));
                     setPinError(null);
                   }}
-                  placeholder="รหัสผ่านสมาชิก 4 หลัก"
+                  placeholder="รหัส 4 หลัก"
                   autoFocus
-                  className="w-full text-center tracking-[0.45em] text-lg font-bold px-4 py-3 rounded-2xl bg-white border-2 border-[#e5d2c5] focus:border-[#F2A7BD] focus:outline-none text-[#4a3a30]"
+                  className="w-full text-center tracking-[0.45em] placeholder:tracking-normal placeholder:text-[14px] placeholder:font-medium text-lg font-bold px-4 py-3 rounded-2xl bg-white border-2 border-[#e5d2c5] focus:border-[#F2A7BD] focus:outline-none text-[#4a3a30]"
                 />
                 {pinError && (
                   <p className="mt-1.5 text-center text-[12px] font-semibold text-[#d14d4d]">
@@ -313,13 +311,13 @@ export function GachaponModal({
               <button
                 type="submit"
                 disabled={verifying || pinInput.length < 4}
-                className="w-full py-3 rounded-2xl bg-[#E885A3] hover:brightness-95 active:scale-[0.99] text-white text-[14px] font-bold transition cursor-pointer disabled:opacity-50"
+                className="w-full py-2.5 rounded-2xl bg-[#E885A3] hover:brightness-95 active:scale-[0.99] text-white text-[14px] font-bold transition cursor-pointer disabled:opacity-50"
               >
-                {verifying ? 'กำลังตรวจสอบสิทธิ์...' : 'ยืนยันรหัสผ่านสมาชิก'}
+                {verifying ? 'กำลังตรวจสอบ...' : 'ยืนยัน'}
               </button>
             </form>
 
-            <div className="pt-2 border-t border-[#ece0d4] text-center">
+            <div className="pt-2 text-center">
               <button
                 type="button"
                 onClick={() => {
@@ -328,7 +326,7 @@ export function GachaponModal({
                 }}
                 className="text-[12.5px] font-bold text-[#4a9c7a] hover:underline cursor-pointer"
               >
-                ยังไม่มีบัตรสมาชิก? สมัครบัตรสมาชิกฟรี
+                สมัครสมาชิก
               </button>
             </div>
           </div>
@@ -468,24 +466,29 @@ export function GachaponModal({
                     </div>
                   )}
 
-                  {/* Spin Action Button */}
-                  <div className="w-full space-y-1.5">
+                  {/* Spin Action Button & Limit Rule (shown only when trying to play again) */}
+                  <div className="w-full space-y-2.5">
                     <button
                       type="button"
                       onClick={handleSpin}
-                      disabled={spinning || alreadySpunToday}
-                      className="w-full py-3.5 rounded-2xl bg-[#E885A3] hover:brightness-95 active:scale-[0.99] text-white text-[15px] font-bold shadow-sm transition cursor-pointer disabled:bg-[#d8c8be] disabled:text-[#7c6b60] disabled:cursor-not-allowed"
+                      disabled={spinning}
+                      className={`w-full py-3.5 rounded-2xl text-[15px] font-bold shadow-sm transition cursor-pointer disabled:opacity-60 ${
+                        alreadySpunToday && showLimitRule
+                          ? 'bg-[#e3d4ca] text-[#7a675c]'
+                          : 'bg-[#E885A3] hover:brightness-95 active:scale-[0.99] text-white'
+                      }`}
                     >
-                      {spinning
-                        ? 'กำลังหมุนกาชาปอง...'
-                        : alreadySpunToday
-                        ? 'วันนี้ใช้สิทธิ์หมุนครบแล้ว (1 ครั้ง/วัน)'
-                        : 'หมุนกาชาปอง (ฟรี 1 ครั้ง/วัน)'}
+                      {spinning ? 'กำลังหมุน...' : 'หมุนกาชาปอง'}
                     </button>
-                    {alreadySpunToday && !spinning && (
-                      <p className="text-[12px] text-[#8d7466]">
-                        กลับมาหมุนสะสมดาวเพิ่มได้ใหม่พรุ่งนี้นะคะ
-                      </p>
+                    {showLimitRule && alreadySpunToday && !spinning && (
+                      <div className="rounded-2xl bg-[#FDF4F6] border border-[#f0ccd7] px-3.5 py-2.5 text-center space-y-0.5">
+                        <div className="text-[12.5px] font-bold text-[#a94d6a]">
+                          จำกัดสิทธิ์ 1 รหัสสมาชิก หมุนได้ 1 ครั้งต่อวัน
+                        </div>
+                        <p className="text-[11.5px] text-[#846960]">
+                          วันนี้คุณใช้สิทธิ์ครบแล้ว กลับมาหมุนใหม่พรุ่งนี้นะคะ
+                        </p>
+                      </div>
                     )}
                   </div>
                 </div>
