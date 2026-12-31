@@ -16,6 +16,7 @@
     "@types/three": "0.128.0",
     "@vitejs/plugin-react": "^6.1.1",
     "html5-qrcode": "^2.3.9",
+    "jspdf": "^4.2.1",
     "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
     "pdfjs-dist": "^6.5.438",

@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   CheckSquare,
+  Download,
   ExternalLink,
+  Loader2,
   Printer,
   QrCode,
   Search,
@@ -12,6 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
+import {
+  downloadQrHangTagsPdf,
+  getA4HangTagSpec,
+  type HangTagLayoutMode,
+} from '../shop3d/qrHangTagPdf';
 
 interface QrHangTagPrintModalProps {
   open: boolean;
@@ -28,8 +37,6 @@ interface ShelfTagEntry {
   productCount: number;
   url: string;
 }
-
-type TagsPerPage = 6 | 9;
 
 function compareShelfCode(a: string, b: string): number {
   const re = /^([A-Za-z]+)(\d+)(.*)$/;
@@ -61,13 +68,19 @@ export function QrHangTagPrintModal({
   onPreviewShelfUrl,
   onClose,
 }: QrHangTagPrintModalProps) {
-  const [tagsPerPage, setTagsPerPage] = useState<TagsPerPage>(6);
+  const [tagsPerPage, setTagsPerPage] = useState<HangTagLayoutMode>(9);
   const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [printMode, setPrintMode] = useState<'selected' | 'all'>('selected');
+  const [downloadingMode, setDownloadingMode] = useState<'selected' | 'all' | null>(null);
+  const [downloadNotice, setDownloadNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
-  const originUrl =
-    typeof window !== 'undefined' ? window.location.origin : '';
+  const qrSvgMapRef = useRef<Map<string, SVGSVGElement>>(new Map());
+
+  const originUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
   // Deduplicated, naturally sorted list of all coded shelves & fridges in the shop
   const shelves = useMemo<ShelfTagEntry[]>(() => {
@@ -113,15 +126,14 @@ export function QrHangTagPrintModal({
     setSelectedCodes(new Set(shelves.map((s) => s.code)));
     setSearchQuery('');
     setPrintMode('selected');
+    setDownloadNotice(null);
   }, [open, shelves]);
 
   const filteredShelves = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return shelves;
     return shelves.filter(
-      (s) =>
-        s.code.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q)
+      (s) => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
     );
   }, [shelves, searchQuery]);
 
@@ -135,6 +147,8 @@ export function QrHangTagPrintModal({
     () => chunkArray(shelvesToPrint, tagsPerPage),
     [shelvesToPrint, tagsPerPage]
   );
+
+  const pageSpec = useMemo(() => getA4HangTagSpec(tagsPerPage), [tagsPerPage]);
 
   const toggleShelf = (code: string) => {
     setSelectedCodes((prev) => {
@@ -165,12 +179,36 @@ export function QrHangTagPrintModal({
     });
   };
 
+  const triggerDownloadPdf = async (mode: 'selected' | 'all') => {
+    const targetTags = mode === 'all' ? shelves : selectedShelves;
+    if (targetTags.length === 0) return;
+    setDownloadingMode(mode);
+    setDownloadNotice(null);
+    try {
+      const result = await downloadQrHangTagsPdf({
+        tags: targetTags,
+        tagsPerPage,
+        showShopName,
+        qrSvgLookup: qrSvgMapRef.current,
+      });
+      setDownloadNotice({
+        kind: 'success',
+        text: `ดาวน์โหลดไฟล์ ${result.fileName} เรียบร้อยแล้ว (${result.pageCount} หน้า A4 · ขอบกระดาษ ${pageSpec.marginMm} มม. รอบด้าน)`,
+      });
+    } catch (err) {
+      setDownloadNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'ไม่สามารถสร้างไฟล์ PDF ได้ กรุณาลองใหม่อีกครั้ง',
+      });
+    } finally {
+      setDownloadingMode(null);
+    }
+  };
+
   if (!open) return null;
 
-  const totalSelectedPages = Math.max(
-    1,
-    Math.ceil(selectedShelves.length / tagsPerPage)
-  );
+  const totalSelectedPages = Math.max(1, Math.ceil(selectedShelves.length / tagsPerPage));
+  const isNine = tagsPerPage === 9;
 
   const printSheetPortal =
     typeof document !== 'undefined'
@@ -180,7 +218,7 @@ export function QrHangTagPrintModal({
               <div
                 key={`page-${pageIdx}`}
                 className={`kk-print-page ${
-                  tagsPerPage === 6 ? 'kk-print-page-6' : 'kk-print-page-9'
+                  isNine ? 'kk-print-page-9' : 'kk-print-page-6'
                 }`}
               >
                 {pageItems.map((tag) => (
@@ -188,10 +226,10 @@ export function QrHangTagPrintModal({
                     {/* Top Punch Hole Circle */}
                     <div
                       style={{
-                        width: tagsPerPage === 6 ? '8mm' : '6.5mm',
-                        height: tagsPerPage === 6 ? '8mm' : '6.5mm',
+                        width: isNine ? '5.8mm' : '7.5mm',
+                        height: isNine ? '5.8mm' : '7.5mm',
                         borderRadius: '9999px',
-                        border: '1.5px solid #8a7160',
+                        border: '1.4px solid #8a7160',
                         backgroundColor: '#ffffff',
                         flexShrink: 0,
                       }}
@@ -201,7 +239,7 @@ export function QrHangTagPrintModal({
                     <div style={{ textAlign: 'center', width: '100%' }}>
                       <div
                         style={{
-                          fontSize: tagsPerPage === 6 ? '22pt' : '16pt',
+                          fontSize: isNine ? '15pt' : '21pt',
                           fontWeight: 800,
                           lineHeight: 1.05,
                           color: '#1f6b4e',
@@ -212,11 +250,12 @@ export function QrHangTagPrintModal({
                       </div>
                       <div
                         style={{
-                          fontSize: tagsPerPage === 6 ? '11pt' : '9pt',
+                          fontSize: isNine ? '8.5pt' : '10.5pt',
                           fontWeight: 700,
                           color: '#4a3a30',
-                          marginTop: '1.5mm',
-                          lineHeight: 1.25,
+                          marginTop: isNine ? '1mm' : '1.5mm',
+                          lineHeight: 1.2,
+                          maxHeight: isNine ? '7.8mm' : '10mm',
                           overflow: 'hidden',
                           display: '-webkit-box',
                           WebkitLineClamp: 2,
@@ -230,15 +269,17 @@ export function QrHangTagPrintModal({
                     {/* Crisp Vector QR Code */}
                     <div
                       style={{
-                        padding: tagsPerPage === 6 ? '3mm' : '2.2mm',
-                        borderRadius: '10px',
-                        border: '1.5px solid #d9ebe2',
+                        padding: isNine ? '1.8mm' : '2.6mm',
+                        borderRadius: '9px',
+                        border: '1.4px solid #d9ebe2',
                         backgroundColor: '#ffffff',
+                        lineHeight: 0,
+                        flexShrink: 0,
                       }}
                     >
                       <QRCodeSVG
                         value={tag.url}
-                        size={tagsPerPage === 6 ? 148 : 108}
+                        size={isNine ? 92 : 136}
                         bgColor="#ffffff"
                         fgColor="#2b211b"
                         level="M"
@@ -249,10 +290,10 @@ export function QrHangTagPrintModal({
                     <div style={{ textAlign: 'center', width: '100%' }}>
                       <div
                         style={{
-                          fontSize: tagsPerPage === 6 ? '10.5pt' : '8.5pt',
+                          fontSize: isNine ? '8pt' : '10pt',
                           fontWeight: 800,
                           color: '#2b211b',
-                          lineHeight: 1.2,
+                          lineHeight: 1.15,
                         }}
                       >
                         สแกนดูสินค้าและเช็กราคา
@@ -260,10 +301,11 @@ export function QrHangTagPrintModal({
                       {showShopName && (
                         <div
                           style={{
-                            fontSize: tagsPerPage === 6 ? '7.5pt' : '6.5pt',
+                            fontSize: isNine ? '6.2pt' : '7.5pt',
                             fontWeight: 600,
                             color: '#8a7160',
-                            marginTop: '1mm',
+                            marginTop: '0.6mm',
+                            lineHeight: 1.1,
                           }}
                         >
                           kookkikminimart
@@ -282,7 +324,7 @@ export function QrHangTagPrintModal({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-[#2d221b]/55 backdrop-blur-xs kk-no-print"
+        className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-[#2d221b]/55 kk-no-print"
         role="dialog"
         aria-modal="true"
         aria-label="พิมพ์ป้ายห้อย QR ประจำเชลฟ์"
@@ -290,6 +332,27 @@ export function QrHangTagPrintModal({
           if (e.target === e.currentTarget) onClose();
         }}
       >
+        {/* Offscreen full QR SVG registry so PDF download works for all shelves regardless of search filter */}
+        <div
+          aria-hidden="true"
+          className="fixed -left-[9999px] -top-[9999px] w-0 h-0 overflow-hidden pointer-events-none"
+        >
+          {shelves.map((tag) => (
+            <QRCodeSVG
+              key={`pdf-src-${tag.code}`}
+              value={tag.url}
+              size={256}
+              bgColor="#ffffff"
+              fgColor="#2b211b"
+              level="M"
+              ref={(el) => {
+                if (el) qrSvgMapRef.current.set(tag.code, el);
+                else qrSvgMapRef.current.delete(tag.code);
+              }}
+            />
+          ))}
+        </div>
+
         <div className="w-full max-w-6xl max-h-[92vh] flex flex-col rounded-3xl bg-[#FAF6F0] border-4 border-[#5FB894] shadow-2xl text-[#4a3a30] overflow-hidden">
           {/* Header */}
           <div className="px-4 sm:px-6 py-3.5 bg-white border-b border-[#eadbc8] flex items-center justify-between gap-3 shrink-0">
@@ -299,7 +362,7 @@ export function QrHangTagPrintModal({
               </span>
               <div className="min-w-0">
                 <h2 className="text-base sm:text-lg font-extrabold text-[#4a3a30] truncate">
-                  🏷️ พิมพ์ป้ายห้อย QR ประจำเชลฟ์ (A4)
+                  🏷️ พิมพ์ / ดาวน์โหลดป้ายห้อย QR ประจำเชลฟ์ (A4)
                 </h2>
                 <p className="text-xs text-[#7a6252] truncate">
                   1 QR ใช้ได้ทั้งลูกค้าและพนักงาน · ลิงก์อัตโนมัติ:{' '}
@@ -319,53 +382,53 @@ export function QrHangTagPrintModal({
           </div>
 
           {/* Controls Toolbar */}
-          <div className="px-4 sm:px-6 py-3 bg-[#f5ede3] border-b border-[#eadbc8] flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
-            {/* Search & Selection Helpers */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex items-center bg-white border border-[#dccab5] focus-within:border-[#5FB894] rounded-xl min-w-[200px] flex-1 sm:flex-none">
-                <Search className="w-4 h-4 text-[#7a6252] ml-3 shrink-0" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ค้นหารหัสหรือชื่อเชลฟ์..."
-                  className="w-full py-2 pl-2 pr-8 text-xs sm:text-sm bg-transparent focus:outline-none text-[#4a3a30]"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
-                    aria-label="ล้างคำค้นหาเชลฟ์"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+          <div className="px-4 sm:px-6 py-3 bg-[#f5ede3] border-b border-[#eadbc8] space-y-2.5 shrink-0">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              {/* Search & Selection Helpers */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex items-center bg-white border border-[#dccab5] focus-within:border-[#5FB894] rounded-xl min-w-[200px] flex-1 sm:flex-none">
+                  <Search className="w-4 h-4 text-[#7a6252] ml-3 shrink-0" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="ค้นหารหัสหรือชื่อเชลฟ์..."
+                    className="w-full py-2 pl-2 pr-8 text-xs sm:text-sm bg-transparent focus:outline-none text-[#4a3a30]"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
+                      aria-label="ล้างคำค้นหาเชลฟ์"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={selectAll}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#4a3a30] hover:border-[#5FB894] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5 text-[#5FB894]" />
+                  เลือกทั้งหมด ({shelves.length})
+                </button>
+
+                <button
+                  type="button"
+                  onClick={clearSelection}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#7a6252] hover:border-[#D96B43] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  ล้างที่เลือก
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={selectAll}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#4a3a30] hover:border-[#5FB894] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <CheckSquare className="w-3.5 h-3.5 text-[#5FB894]" />
-                เลือกทั้งหมด ({shelves.length})
-              </button>
-
-              <button
-                type="button"
-                onClick={clearSelection}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#7a6252] hover:border-[#D96B43] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Square className="w-3.5 h-3.5" />
-                ล้างที่เลือก
-              </button>
-            </div>
-
-            {/* A4 Layout Toggle & Print Buttons */}
-            <div className="flex flex-wrap items-center gap-2">
+              {/* A4 Layout Toggle */}
               <div
-                className="inline-flex rounded-xl bg-white border border-[#dccab5] p-0.5"
+                className="inline-flex rounded-xl bg-white border border-[#dccab5] p-0.5 self-start lg:self-auto"
                 role="group"
                 aria-label="จำนวนป้ายต่อหน้า A4"
               >
@@ -392,38 +455,97 @@ export function QrHangTagPrintModal({
                   9 ป้าย / หน้า (3×3)
                 </button>
               </div>
+            </div>
 
-              <button
-                type="button"
-                disabled={selectedShelves.length === 0}
-                onClick={() => triggerPrint('selected')}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white border-2 border-[#5FB894] text-[#1f6b4e] text-xs font-extrabold hover:bg-[#eaf8f1] disabled:opacity-45 transition inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                พิมพ์เฉพาะที่เลือก ({selectedShelves.length})
-              </button>
+            {/* Download PDF & Print Action Row */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#e7d7c3]">
+              {/* Exact Page & Margin Specification Summary */}
+              <div className="text-[11px] font-semibold text-[#6b4f3f] tabular-nums">
+                กระดาษ A4 แนวตั้ง ({pageSpec.pageWidthMm}×{pageSpec.pageHeightMm} มม.) · ขอบกระดาษ{' '}
+                <strong className="text-[#1f6b4e]">{pageSpec.marginMm} มม. รอบด้าน</strong> · ช่องไฟ{' '}
+                {pageSpec.gapXMm}×{pageSpec.gapYMm} มม. · ขนาดป้าย{' '}
+                {pageSpec.cardWidthMm.toFixed(1)}×{pageSpec.cardHeightMm.toFixed(1)} มม. (พอดี 1 หน้า/ชุด ไม่ล้นหน้า 2)
+              </div>
 
-              <button
-                type="button"
-                disabled={shelves.length === 0}
-                onClick={() => triggerPrint('all')}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D96B43] text-white text-xs font-extrabold hover:brightness-95 active:scale-95 disabled:opacity-45 transition shadow-sm inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                สั่งพิมพ์ทั้งหมด (Print All)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={selectedShelves.length === 0 || downloadingMode !== null}
+                  onClick={() => void triggerDownloadPdf('selected')}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#1f6b4e] text-white text-xs font-extrabold hover:brightness-110 active:scale-95 disabled:opacity-45 transition inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {downloadingMode === 'selected' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  ดาวน์โหลด PDF ที่เลือก ({selectedShelves.length})
+                </button>
+
+                <button
+                  type="button"
+                  disabled={shelves.length === 0 || downloadingMode !== null}
+                  onClick={() => void triggerDownloadPdf('all')}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white border-2 border-[#1f6b4e] text-[#1f6b4e] text-xs font-extrabold hover:bg-[#eaf8f1] disabled:opacity-45 transition inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {downloadingMode === 'all' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  ดาวน์โหลด PDF ทั้งหมด
+                </button>
+
+                <button
+                  type="button"
+                  disabled={selectedShelves.length === 0 || downloadingMode !== null}
+                  onClick={() => triggerPrint('selected')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border-2 border-[#5FB894] text-[#1f6b4e] text-xs font-extrabold hover:bg-[#eaf8f1] disabled:opacity-45 transition inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  พิมพ์ที่เลือก ({selectedShelves.length})
+                </button>
+
+                <button
+                  type="button"
+                  disabled={shelves.length === 0 || downloadingMode !== null}
+                  onClick={() => triggerPrint('all')}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#D96B43] text-white text-xs font-extrabold hover:brightness-95 active:scale-95 disabled:opacity-45 transition shadow-sm inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  พิมพ์ทั้งหมด
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Preview Grid of Hang-Tag Cards */}
           <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-4 sm:p-6">
+            {downloadNotice && (
+              <div
+                className={`mb-3 p-3 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+                  downloadNotice.kind === 'success'
+                    ? 'bg-[#eef9f3] border-[#8fd3b5] text-[#1f6b4e]'
+                    : 'bg-[#fdeeee] border-[#e7a6a1] text-[#b83227]'
+                }`}
+              >
+                {downloadNotice.kind === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{downloadNotice.text}</span>
+              </div>
+            )}
+
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7a6252]">
               <span className="font-semibold tabular-nums">
                 เลือกไว้ {selectedShelves.length} จาก {shelves.length} เชลฟ์ · จัดหน้ากระดาษ A4 ได้{' '}
-                {selectedShelves.length > 0 ? totalSelectedPages : 0} หน้า (แบบ {tagsPerPage} ป้าย/หน้า มีวงกลมเจาะรูและเส้นประตัด)
+                {selectedShelves.length > 0 ? totalSelectedPages : 0} หน้า (แบบ {tagsPerPage}{' '}
+                ป้าย/หน้า มีวงกลมเจาะรูและเส้นประตัด)
               </span>
               <span className="text-[#1f6b4e] font-bold">
-                คลิกที่ป้ายเพื่อติ๊กเลือก / ยกเลิกการพิมพ์
+                คลิกที่ป้ายเพื่อติ๊กเลือก / ยกเลิกการพิมพ์หรือดาวน์โหลด
               </span>
             </div>
 
@@ -513,7 +635,9 @@ export function QrHangTagPrintModal({
                           สแกนดูสินค้าและเช็กราคา
                         </div>
                         <div className="text-[11px] text-[#8a7160] tabular-nums">
-                          {showShopName ? `kookkikminimart · ${tag.productCount} รายการ` : `${tag.productCount} รายการ`}
+                          {showShopName
+                            ? `kookkikminimart · ${tag.productCount} รายการ`
+                            : `${tag.productCount} รายการ`}
                         </div>
                       </div>
                     </div>
