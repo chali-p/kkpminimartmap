@@ -135,6 +135,7 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
   const [qrPrintModalOpen, setQrPrintModalOpen] = useState(false);
+  const [qrPrintInitialTab, setQrPrintInitialTab] = useState<'shelf' | 'payment'>('shelf');
   const [staffPdfModalOpen, setStaffPdfModalOpen] = useState(false);
   const [paymentQrModalOpen, setPaymentQrModalOpen] = useState(false);
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
@@ -688,7 +689,12 @@ export default function App() {
         setCartOpen(false);
         setMemberModalOpen(false);
         setActiveShelfPanel(null);
-        setPaymentQrModalOpen(true);
+        if (stockRoomModeRef.current) {
+          setQrPrintInitialTab('payment');
+          setQrPrintModalOpen(true);
+        } else {
+          setPaymentQrModalOpen(true);
+        }
       },
     });
 
@@ -1019,6 +1025,7 @@ export default function App() {
       setShopItems(engineRef.current.getItems());
       setProducts(engineRef.current.getProducts());
     }
+    setQrPrintInitialTab('shelf');
     setQrPrintModalOpen(true);
   };
 
@@ -1032,14 +1039,6 @@ export default function App() {
       setProducts(engineRef.current.getProducts());
     }
     setStaffPdfModalOpen(true);
-  };
-
-  const handleOpenPaymentQrModal = () => {
-    setOwnerMenuOpen(false);
-    setHoveredShelf(null);
-    setActiveShelfPanel(null);
-    engineRef.current?.closeNativeDialog();
-    setPaymentQrModalOpen(true);
   };
 
   const handlePreviewShelfUrl = (code: string) => {
@@ -1614,6 +1613,19 @@ export default function App() {
         >
           OUT
         </button>
+        <button
+          id="sound-toggle-btn"
+          type="button"
+          onClick={() => {
+            engineRef.current?.setSoundEnabled(!shopSettings.sound, stockRoomMode && stockUnlocked);
+          }}
+          className={shopSettings.sound ? 'border-[#5FB894]!' : ''}
+          aria-label={shopSettings.sound ? 'ปิดเสียงบรรยากาศ' : 'เปิดเสียงบรรยากาศ'}
+          aria-pressed={shopSettings.sound}
+          title={shopSettings.sound ? 'เสียง: เปิดอยู่ (คลิกเพื่อปิด)' : 'เสียง: ปิดอยู่ (คลิกเพื่อเปิด)'}
+        >
+          {shopSettings.sound ? '🔊 เปิดเสียง' : '🔇 ปิดเสียง'}
+        </button>
         {!stockRoomMode && cartTotalCount > 0 && (
           <button
             id="cart-btn"
@@ -1712,6 +1724,17 @@ export default function App() {
             <button
               type="button"
               role="menuitem"
+              className={shopSettings.sound ? 'kk-mint' : ''}
+              onClick={() => {
+                engineRef.current?.setSoundEnabled(!shopSettings.sound, true);
+              }}
+              aria-label="สลับเปิด/ปิดเสียงบรรยากาศ"
+            >
+              {shopSettings.sound ? '🔊 เสียงบรรยากาศ: เปิดอยู่' : '🔇 เสียงบรรยากาศ: ปิดอยู่'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
               className={shopSettings.showShopName ? 'kk-mint' : ''}
               onClick={() => {
                 engineRef.current?.setShowShopName(!shopSettings.showShopName);
@@ -1719,28 +1742,6 @@ export default function App() {
               aria-label="สลับเปิด/ปิดชื่อร้าน"
             >
               {shopSettings.showShopName ? '🏪 ชื่อร้าน: เปิดแสดง' : '🙈 ชื่อร้าน: ปิดซ่อน'}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={shopSettings.paymentQrEnabled ? 'kk-mint' : ''}
-              onClick={() => {
-                engineRef.current?.setPaymentQrEnabled(!shopSettings.paymentQrEnabled);
-              }}
-              aria-label="สลับเปิด/ปิดคิวอาร์โค้ดรับเงินที่จอคอมเคาเตอร์"
-            >
-              {shopSettings.paymentQrEnabled
-                ? '💳 QR รับเงินจอคอม: เปิดอยู่'
-                : '🚫 QR รับเงินจอคอม: ปิดอยู่'}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="kk-mint"
-              onClick={handleOpenPaymentQrModal}
-              aria-label="พิมพ์คิวอาร์โค้ดรับเงิน A4"
-            >
-              🖨️ พิมพ์คิวอาร์รับเงิน (A4)
             </button>
             <button
               id="settings"
@@ -1766,9 +1767,9 @@ export default function App() {
               role="menuitem"
               className="kk-mint"
               onClick={handleOpenQrPrintModal}
-              aria-label="พิมพ์ป้ายห้อย QR ประจำเชลฟ์"
+              aria-label="พิมพ์ป้ายห้อย QR ประจำเชลฟ์และตั้งค่าคิวอาร์รับเงิน"
             >
-              🏷️ พิมพ์ป้าย QR เชลฟ์
+              🏷️ ป้าย QR เชลฟ์ &amp; รับเงิน
             </button>
             <button
               type="button"
@@ -1947,14 +1948,19 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Printable A4 QR Hang-Tag Studio (lazy-loaded) */}
+      {/* Printable A4 QR Hang-Tag & Counter Payment QR Studio (lazy-loaded) */}
       {qrPrintModalOpen && (
         <Suspense fallback={null}>
           <QrHangTagPrintModal
             open={qrPrintModalOpen}
+            initialTab={qrPrintInitialTab}
             items={shopItems}
             products={products}
             showShopName={shopSettings.showShopName}
+            paymentQrEnabled={shopSettings.paymentQrEnabled}
+            onTogglePaymentQrEnabled={(nextEnabled) => {
+              engineRef.current?.setPaymentQrEnabled(nextEnabled);
+            }}
             onPreviewShelfUrl={handlePreviewShelfUrl}
             onClose={() => setQrPrintModalOpen(false)}
           />

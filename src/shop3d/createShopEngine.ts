@@ -118,6 +118,7 @@ export interface ShopEngineController {
   setStockCountingEnabled: (enabled: boolean) => void;
   setShowShopName: (enabled: boolean) => void;
   setPaymentQrEnabled: (enabled: boolean) => void;
+  setSoundEnabled: (enabled: boolean, syncRemote?: boolean) => void;
   goToZone: (zoneCode: string) => boolean;
   navigateCharacterToShelf: (
     zoneCode: string,
@@ -247,6 +248,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       setStockCountingEnabled: () => {},
       setShowShopName: () => {},
       setPaymentQrEnabled: () => {},
+      setSoundEnabled: () => {},
       goToZone: () => false,
       navigateCharacterToShelf: () => false,
       syncMemberAvatar: () => {},
@@ -9533,7 +9535,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       clearInterval(timer);
       timer = null;
     }
-    if (!cfg.sound) return;
+    if (!cfg.sound) {
+      ac?.suspend().catch(() => {});
+      return;
+    }
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     ac = ac || new AudioCtx();
@@ -9552,8 +9557,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     };
     const N = notesMap[activeConcreteFest] || [523, 659];
     let n = 0;
-    timer = setInterval(() => {
-      if (!ac) return;
+    const playChime = () => {
+      if (!ac || !cfg.sound) return;
       const o = ac.createOscillator();
       const g = ac.createGain();
       const t = ac.currentTime;
@@ -9563,7 +9568,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       o.connect(g).connect(ac.destination);
       o.start(t);
       o.stop(t + 1.3);
-    }, 700);
+    };
+    playChime();
+    timer = setInterval(playChime, 700);
   }
 
   const onFirstPointer = () => {
@@ -10040,6 +10047,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       putJson('kookkik-set', cfg);
       updateCounterMonitorTexture();
       opts.onSettingsChanged?.({ ...cfg }, false);
+    },
+    setSoundEnabled(enabled: boolean, syncRemote = false) {
+      cfg.sound = Boolean(enabled);
+      putJson('kookkik-set', cfg);
+      sound();
+      opts.onSettingsChanged?.({ ...cfg }, !syncRemote);
     },
     goToZone(zoneCode: string) {
       const code = zoneCode.toUpperCase();
