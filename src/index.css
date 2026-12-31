@@ -412,6 +412,13 @@
     break-inside: avoid;
   }
 
+  .kk-payqr-size-tag9 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    column-gap: 4mm;
+    row-gap: 4mm;
+  }
+
   .kk-payqr-size-small {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(0, 1fr));
@@ -445,6 +452,28 @@
     overflow: hidden !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
+  }
+
+  .kk-payqr-card-tag9 {
+    border-radius: 10px !important;
+    padding: 2.8mm 2.6mm 2.6mm !important;
+  }
+
+  .kk-payqr-card-tag9 .kk-payqr-header {
+    padding: 1.6mm 2mm !important;
+    font-size: 8.2pt !important;
+    border-radius: 6px !important;
+  }
+
+  .kk-payqr-card-tag9 .kk-payqr-box {
+    padding: 1.6mm !important;
+    border-radius: 8px !important;
+  }
+
+  .kk-payqr-card-tag9 .kk-payqr-phone-pill {
+    padding: 1mm 3.2mm !important;
+    border-radius: 7px !important;
+    font-size: 9.5pt !important;
   }
 
   .kk-payqr-card-small {

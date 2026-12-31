@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 export const SHOP_PROMPTPAY_PHONE = '0837596411';
 export const SHOP_PROMPTPAY_DISPLAY = '083-759-6411';
 
-export type PaymentQrPrintSize = 'small' | 'medium' | 'large';
+export type PaymentQrPrintSize = 'tag9' | 'small' | 'medium' | 'large';
 
 export interface PaymentQrA4Spec {
   size: PaymentQrPrintSize;
@@ -27,6 +27,28 @@ export function getPaymentQrA4Spec(size: PaymentQrPrintSize): PaymentQrA4Spec {
   const marginMm = 10;
   const usableW = pageWidthMm - marginMm * 2; // 190mm
   const usableH = pageHeightMm - marginMm * 2; // 277mm
+
+  if (size === 'tag9') {
+    const cols = 3;
+    const rows = 3;
+    const gapXMm = 4;
+    const gapYMm = 4;
+    return {
+      size,
+      labelTh: 'ป้ายห้อย',
+      countPerPage: 9,
+      pageWidthMm,
+      pageHeightMm,
+      marginMm,
+      cols,
+      rows,
+      gapXMm,
+      gapYMm,
+      cardWidthMm: (usableW - gapXMm * (cols - 1)) / cols,
+      cardHeightMm: (usableH - gapYMm * (rows - 1)) / rows,
+      description: '9 ป้าย / 1 หน้า A4 (ขนาดเท่าป้ายห้อยเชลฟ์ พร้อมรูเจาะ)',
+    };
+  }
 
   if (size === 'small') {
     const cols = 2;
@@ -409,7 +431,95 @@ export async function downloadPaymentQrPdf(options: {
     ctx.stroke();
     ctx.restore();
 
-    if (options.size === 'medium') {
+    if (options.size === 'tag9') {
+      // Hang-Tag Size (9 per A4, 60.7 x 89.7 mm, exact shelf hang-tag dimensions + top punch hole)
+      const cxMm = xMm + wMm / 2;
+
+      // Top punch hole circle (6mm)
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(mm(cxMm), mm(yMm + 6.0), mm(3.0), 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#8a7160';
+      ctx.lineWidth = mm(0.45);
+      ctx.stroke();
+      ctx.restore();
+
+      // Compact PromptPay header bar
+      const hdrY = yMm + 11.2;
+      const hdrH = 9.5;
+      ctx.save();
+      drawRoundedRectPath(ctx, mm(xMm + 3), mm(hdrY), mm(wMm - 6), mm(hdrH), mm(2.2));
+      ctx.fillStyle = '#113566';
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${mm(3.3)}px ${fontStack}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('THAI QR · พร้อมเพย์', mm(cxMm), mm(hdrY + hdrH / 2), mm(wMm - 8));
+
+      // Scan title
+      ctx.fillStyle = '#113566';
+      ctx.font = `700 ${mm(3.6)}px ${fontStack}`;
+      ctx.fillText('สแกนจ่ายเงิน', mm(cxMm), mm(yMm + 25.4));
+
+      // Crisp QR Box
+      const qrBox = 38;
+      const qrX = cxMm - qrBox / 2;
+      const qrY = yMm + 29.2;
+      ctx.save();
+      drawRoundedRectPath(ctx, mm(qrX), mm(qrY), mm(qrBox), mm(qrBox), mm(2.4));
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#c9dcf0';
+      ctx.lineWidth = mm(0.45);
+      ctx.stroke();
+      ctx.restore();
+      drawQrMatrixToCanvas(ctx, payload, mm(qrX + 2.2), mm(qrY + 2.2), mm(qrBox - 4.4), 2);
+
+      // Phone pill
+      const pillW = 46;
+      const pillH = 8.2;
+      const pillY = qrY + qrBox + 3.2;
+      ctx.save();
+      drawRoundedRectPath(ctx, mm(cxMm - pillW / 2), mm(pillY), mm(pillW), mm(pillH), mm(2.2));
+      ctx.fillStyle = '#eef6ff';
+      ctx.fill();
+      ctx.strokeStyle = '#8cbce8';
+      ctx.lineWidth = mm(0.4);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.fillStyle = '#0f3d75';
+      ctx.font = `700 ${mm(3.75)}px ${fontStack}`;
+      ctx.fillText(displayPhone, mm(cxMm), mm(pillY + pillH / 2), mm(pillW - 3));
+
+      // Bottom caption / amount
+      const bottomY = pillY + pillH + 4.0;
+      if (amount !== null) {
+        ctx.fillStyle = '#D96B43';
+        ctx.font = `700 ${mm(3.2)}px ${fontStack}`;
+        ctx.fillText(
+          `${amount.toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท`,
+          mm(cxMm),
+          mm(bottomY),
+          mm(wMm - 5)
+        );
+      } else {
+        ctx.fillStyle = '#1f6b4e';
+        ctx.font = `700 ${mm(2.7)}px ${fontStack}`;
+        ctx.fillText('รองรับทุกธนาคาร', mm(cxMm), mm(bottomY), mm(wMm - 5));
+      }
+
+      if (showShopName) {
+        ctx.fillStyle = '#7a6252';
+        ctx.font = `600 ${mm(2.3)}px ${fontStack}`;
+        ctx.fillText('kookkikminimart', mm(cxMm), mm(yMm + hMm - 3.6), mm(wMm - 6));
+      }
+    } else if (options.size === 'medium') {
       // Medium (2 per A4): Clean landscape counter standee card (190 x 135.5 mm)
       const headerH = 22;
       ctx.save();

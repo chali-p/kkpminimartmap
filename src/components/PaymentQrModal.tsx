@@ -38,6 +38,7 @@ const SIZE_OPTIONS: Array<{
   label: string;
   sub: string;
 }> = [
+  { id: 'tag9', label: 'ป้ายห้อย', sub: '9 ป้าย / 1 A4' },
   { id: 'small', label: 'เล็ก', sub: '4 ป้าย / 1 A4' },
   { id: 'medium', label: 'กลาง', sub: '2 ป้าย / 1 A4' },
   { id: 'large', label: 'ใหญ่', sub: '1 ป้ายเต็ม A4' },
@@ -137,6 +138,52 @@ export function PaymentQrModal({
           <div className="kk-print-only" aria-hidden="true">
             <div className={`kk-payqr-print-page kk-payqr-size-${printSize}`}>
               {printIndices.map((idx) => {
+                if (printSize === 'tag9') {
+                  return (
+                    <div key={`pay-tag9-${idx}`} className="kk-payqr-card kk-payqr-card-tag9">
+                      <div
+                        style={{
+                          width: '5.8mm',
+                          height: '5.8mm',
+                          borderRadius: '9999px',
+                          border: '1.4px solid #8a7160',
+                          backgroundColor: '#ffffff',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <div className="kk-payqr-header">THAI QR · พร้อมเพย์</div>
+                      <div style={{ fontSize: '9.5pt', fontWeight: 800, color: '#113566', lineHeight: 1.05 }}>
+                        สแกนจ่ายเงิน
+                      </div>
+                      <div className="kk-payqr-box">
+                        <QRCodeSVG
+                          value={qrPayload}
+                          size={128}
+                          bgColor="#ffffff"
+                          fgColor="#111827"
+                          level="M"
+                          style={{ width: '32mm', height: '32mm', display: 'block' }}
+                        />
+                      </div>
+                      <div className="kk-payqr-phone-pill">{SHOP_PROMPTPAY_DISPLAY}</div>
+                      {parsedAmount !== null ? (
+                        <div style={{ fontSize: '8.5pt', fontWeight: 800, color: '#D96B43', lineHeight: 1.1 }}>
+                          {parsedAmount.toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '7.5pt', fontWeight: 700, color: '#1f6b4e', lineHeight: 1.1 }}>
+                          รองรับทุกธนาคาร
+                        </div>
+                      )}
+                      {showShopName && (
+                        <div style={{ fontSize: '6.2pt', fontWeight: 700, color: '#7a6252', lineHeight: 1 }}>
+                          kookkikminimart
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 if (printSize === 'medium') {
                   return (
                     <div key={`pay-med-${idx}`} className="kk-payqr-card kk-payqr-card-medium">
@@ -449,8 +496,8 @@ export function PaymentQrModal({
                   </div>
                 </div>
 
-                {/* Small / Medium / Large Selector */}
-                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="ขนาดป้ายคิวอาร์รับเงินต่อ 1 หน้า A4">
+                {/* Tag9 / Small / Medium / Large Selector */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="radiogroup" aria-label="ขนาดป้ายคิวอาร์รับเงินต่อ 1 หน้า A4">
                   {SIZE_OPTIONS.map((opt) => {
                     const active = printSize === opt.id;
                     return (
