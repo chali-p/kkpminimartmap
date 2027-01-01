@@ -216,6 +216,7 @@ export function downloadImportTemplateCsv(shelfCode: string, defaultCategory: st
 
 export interface QuickPastePreviewRow {
   id: string;
+  barcode: string;
   name: string;
   price: number;
   missingPrice?: boolean;
@@ -246,6 +247,7 @@ function convertThaiDigits(input: string): string {
 function cleanParsedProductName(rawName: string): string {
   return rawName
     .trim()
+    .replace(/^[\s|\t]+/, '')
     .replace(/[\s\-:=–—|\t,]+$/, '')
     .replace(/\s+ราคา$/, '')
     .replace(/[\s\-:=–—|\t,]+$/, '')
@@ -269,11 +271,23 @@ export function parseQuickPasteProductLines(rawText: string): QuickPasteParseRes
   let skippedCount = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const originalLine = lines[i];
-    const line = convertThaiDigits(originalLine);
+    const line = convertThaiDigits(lines[i]);
 
-    // 1. Primary rule: last number group at the end of the line (with or without "บาท")
-    const trailingMatch = line.match(
+    // Step 1: Check if the line starts with an 8-13 digit barcode (with or without "|" or tab/comma separator)
+    let barcode = '';
+    let remainder = line;
+    const leadingBarcodeMatch = line.match(/^(\d{8,13})(?:\s*\|\s*|\s*[\t,;]\s*|\s+)(.+)$/);
+    if (leadingBarcodeMatch) {
+      barcode = leadingBarcodeMatch[1];
+      remainder = leadingBarcodeMatch[2].trim();
+    } else if (/^\d{8,13}$/.test(line)) {
+      // Barcode-only line with no product name -> skip
+      skippedCount++;
+      continue;
+    }
+
+    // Step 2: Primary rule — last number group at end of remainder (with or without "บาท")
+    const trailingMatch = remainder.match(
       /^(.*?)(\d[\d,]*(?:\.\d+)?)\s*(?:บาท|บ\.|฿|\.-|baht|thb)?\s*$/i
     );
 
@@ -285,6 +299,7 @@ export function parseQuickPasteProductLines(rawText: string): QuickPasteParseRes
       }
       rows.push({
         id: `qp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        barcode,
         name,
         price: parseNumericPrice(trailingMatch[2]),
         missingPrice: false,
@@ -292,18 +307,19 @@ export function parseQuickPasteProductLines(rawText: string): QuickPasteParseRes
       continue;
     }
 
-    // 2. Fallback: find the last number group anywhere in the line
-    const allNumbers = Array.from(line.matchAll(/(\d[\d,]*(?:\.\d+)?)/g));
+    // Step 3: Fallback — find the last number group anywhere in remainder
+    const allNumbers = Array.from(remainder.matchAll(/(\d[\d,]*(?:\.\d+)?)/g));
     if (allNumbers.length > 0) {
       const last = allNumbers[allNumbers.length - 1];
       const matchIndex = last.index ?? 0;
-      const name = cleanParsedProductName(line.slice(0, matchIndex));
+      const name = cleanParsedProductName(remainder.slice(0, matchIndex));
       if (!name) {
         skippedCount++;
         continue;
       }
       rows.push({
         id: `qp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        barcode,
         name,
         price: parseNumericPrice(last[1]),
         missingPrice: false,
@@ -311,14 +327,15 @@ export function parseQuickPasteProductLines(rawText: string): QuickPasteParseRes
       continue;
     }
 
-    // 3. No number found on line: keep product name with price 0 so staff can edit or delete it in preview
-    const fallbackName = cleanParsedProductName(originalLine);
+    // Step 4: No number found — keep product name (and optional barcode) with price 0 so staff can edit or delete
+    const fallbackName = cleanParsedProductName(remainder);
     if (!fallbackName) {
       skippedCount++;
       continue;
     }
     rows.push({
       id: `qp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      barcode,
       name: fallbackName,
       price: 0,
       missingPrice: true,

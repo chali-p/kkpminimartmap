@@ -55,6 +55,9 @@ const StaffShelfPdfModal = lazy(() =>
 const StockRoomShelfModal = lazy(() =>
   import('./components/StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
 );
+const ShopAssistantModal = lazy(() =>
+  import('./components/ShopAssistantModal').then((m) => ({ default: m.ShopAssistantModal }))
+);
 import {
   SyncToastPayload,
   fetchAndBootstrapSupabase,
@@ -112,6 +115,7 @@ export default function App() {
   const dayBtnRef = useRef<HTMLButtonElement | null>(null);
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const staffBubbleBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const engineRef = useRef<ShopEngineController | null>(null);
 
@@ -138,6 +142,7 @@ export default function App() {
   const [qrPrintInitialTab, setQrPrintInitialTab] = useState<'shelf' | 'payment'>('shelf');
   const [staffPdfModalOpen, setStaffPdfModalOpen] = useState(false);
   const [paymentQrModalOpen, setPaymentQrModalOpen] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
   const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
   const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => !readShelfParamFromUrl());
@@ -426,6 +431,9 @@ export default function App() {
   const paymentQrModalOpenRef = useRef(paymentQrModalOpen);
   paymentQrModalOpenRef.current = paymentQrModalOpen;
 
+  const assistantOpenRef = useRef(assistantOpen);
+  assistantOpenRef.current = assistantOpen;
+
   const qrShelfCodeRef = useRef(qrShelfCode);
   qrShelfCodeRef.current = qrShelfCode;
 
@@ -566,6 +574,7 @@ export default function App() {
       dayBtn: dayBtnRef.current,
       addBtn: addBtnRef.current,
       settingsBtn: settingsBtnRef.current,
+      staffBubbleBtn: staffBubbleBtnRef.current,
       isExternalModalOpen: () =>
         roleModalOpenRef.current ||
         memberModalOpenRef.current ||
@@ -576,6 +585,7 @@ export default function App() {
         qrPrintModalOpenRef.current ||
         staffPdfModalOpenRef.current ||
         paymentQrModalOpenRef.current ||
+        assistantOpenRef.current ||
         Boolean(qrShelfCodeRef.current) ||
         Boolean(activeShelfPanelRef.current?.isStockRoomMode),
       isStockRoomMode: () => stockRoomModeRef.current,
@@ -696,6 +706,12 @@ export default function App() {
           setPaymentQrModalOpen(true);
         }
       },
+      onOpenAssistant: () => {
+        setHoveredShelf(null);
+        setCartOpen(false);
+        setMemberModalOpen(false);
+        setAssistantOpen(true);
+      },
     });
 
     engineRef.current = engine;
@@ -759,32 +775,51 @@ export default function App() {
 
         if (!snapshot.seededFresh) {
           if (snapshot.items.length > 0) {
-            const medMigKey = 'kookkik-med1-wall-v2';
             let mergedItems = snapshot.items;
             let medChanged = false;
             try {
-              if (!localStorage.getItem(medMigKey)) {
-                const defaultMed = engine.getItems().find((i) => i.type === 'medicine');
-                const existingIdx = mergedItems.findIndex((i) => i.type === 'medicine');
-                if (existingIdx === -1 && defaultMed) {
-                  mergedItems = [...mergedItems, defaultMed];
-                  medChanged = true;
-                } else if (existingIdx !== -1 && defaultMed) {
+              const defaultMed = engine.getItems().find((i) => i.type === 'medicine');
+              const existingIdx = mergedItems.findIndex(
+                (i) => i.type === 'medicine' || String(i.code || '').toUpperCase() === 'MED1'
+              );
+              if (existingIdx === -1 && defaultMed) {
+                mergedItems = [...mergedItems, { ...defaultMed }];
+                medChanged = true;
+              } else if (existingIdx !== -1 && defaultMed) {
+                const cur = mergedItems[existingIdx];
+                const isOldSpot =
+                  Math.abs(cur.x - -0.8) < 0.25 && Math.abs(cur.z - 1.08) < 0.25;
+                const isOutOfBounds =
+                  !Number.isFinite(cur.x) ||
+                  !Number.isFinite(cur.z) ||
+                  cur.x < -10.8 ||
+                  cur.x > 5.85 ||
+                  cur.z < -6.8 ||
+                  cur.z > 4.85;
+                const needsCodeOrName =
+                  String(cur.code || '').toUpperCase() !== 'MED1' || cur.type !== 'medicine';
+                if (isOldSpot || isOutOfBounds || needsCodeOrName) {
                   mergedItems = mergedItems.map((it, idx) =>
                     idx === existingIdx
                       ? {
                           ...it,
-                          x: defaultMed.x,
-                          z: defaultMed.z,
-                          rot: defaultMed.rot,
-                          sx: defaultMed.sx,
-                          sz: defaultMed.sz,
+                          type: 'medicine',
+                          code: 'MED1',
+                          name: it.name || defaultMed.name || 'ตู้ขายยาสามัญประจำบ้าน',
+                          ...(isOldSpot || isOutOfBounds
+                            ? {
+                                x: defaultMed.x,
+                                z: defaultMed.z,
+                                rot: defaultMed.rot,
+                                sx: defaultMed.sx,
+                                sz: defaultMed.sz,
+                              }
+                            : {}),
                         }
                       : it
                   );
                   medChanged = true;
                 }
-                localStorage.setItem(medMigKey, '1');
               }
               engine.applyRemoteLayoutItems(mergedItems);
               if (medChanged) {
@@ -1061,10 +1096,13 @@ export default function App() {
   };
 
   const handleGoTo3DOverviewFromQr = () => {
+    setRoleModalOpen(false);
     setQrShelfCode(null);
     setQrShelfMode('welcome');
     setActiveShelfPanel(null);
     setHoveredShelf(null);
+    engineRef.current?.exitFocusView();
+    engineRef.current?.setViewMode('overview');
     try {
       if (window.location.search) {
         window.history.pushState({}, '', window.location.pathname);
@@ -1221,6 +1259,41 @@ export default function App() {
       openPanel: true,
     });
   }, []);
+
+  const handleOpenAssistant = useCallback(() => {
+    setHoveredShelf(null);
+    setCartOpen(false);
+    setMemberModalOpen(false);
+    setAssistantOpen(true);
+  }, []);
+
+  const handleNavigateFromAssistant = useCallback(
+    (target: { zone: string; category?: string; productId?: string }) => {
+      const normalizedZone = target.zone.trim().toUpperCase();
+      setAssistantOpen(false);
+      setHoveredShelf(null);
+      if (qrShelfCodeRef.current) {
+        setQrShelfCode(normalizedZone);
+        setQrShelfMode('customer');
+        try {
+          const nextUrl = `${window.location.pathname}?shelf=${encodeURIComponent(normalizedZone)}`;
+          window.history.replaceState({}, '', nextUrl);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      setCartOpen(false);
+      setMemberModalOpen(false);
+      setActiveShelfPanel(null);
+      engineRef.current?.navigateCharacterToShelf(normalizedZone, {
+        category: target.category,
+        productId: target.productId,
+        openPanel: true,
+      });
+    },
+    []
+  );
 
   const handleNavigateFromCart = useCallback(
     (zoneCode: string, category?: string, productId?: string) => {
@@ -1564,6 +1637,7 @@ export default function App() {
     qrPrintModalOpen ||
     staffPdfModalOpen ||
     paymentQrModalOpen ||
+    assistantOpen ||
     Boolean(qrShelfCode) ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
@@ -1828,6 +1902,17 @@ export default function App() {
         ↕
       </button>
 
+      {/* Floating pastel speech bubble above 3D staff character */}
+      <button
+        id="staff-chat-bubble"
+        ref={staffBubbleBtnRef}
+        type="button"
+        onClick={handleOpenAssistant}
+        aria-label="เปิดแชทผู้ช่วยพนักงานอัตโนมัติ"
+      >
+        <span>สอบถามได้นะคะ 💬</span>
+      </button>
+
       {/* Instant hover / touch shelf detail preview card */}
       <ShelfHoverCard
         info={anyBlockingModalOpen || activeShelfPanel ? null : hoveredShelf}
@@ -1896,9 +1981,24 @@ export default function App() {
             onAddToCart={handleAddToCart}
             onToggleFav={handleToggleFav}
             onOpenCart={handleOpenCart}
+            onGoTo3DOverview={handleGoTo3DOverviewFromQr}
             onClose={() => setActiveShelfPanel(null)}
           />
         </Suspense>
+      )}
+
+      {/* Compact bottom-right assistant trigger while browsing a shelf drawer in 3D view */}
+      {activeShelfPanel && !activeShelfPanel.isStockRoomMode && !anyBlockingModalOpen && (
+        <button
+          type="button"
+          onClick={handleOpenAssistant}
+          className={`fixed right-3 z-40 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#fffdf9] border-2 border-[#8fd3b7] text-[#2f5e4b] text-xs font-bold shadow-lg hover:bg-[#eefaf4] active:scale-95 transition-transform cursor-pointer ${
+            cartTotalCount > 0 ? 'bottom-16' : 'bottom-4'
+          }`}
+          aria-label="สอบถามผู้ช่วยพนักงานอัตโนมัติ"
+        >
+          <span>สอบถามได้นะคะ 💬</span>
+        </button>
       )}
 
       {/* Owner Stock Room Mode shelf category + table editor + bulk import modal (lazy-loaded) */}
@@ -1944,6 +2044,7 @@ export default function App() {
             onAddCategory={handleAddCustomCategory}
             onSaveProducts={handleSaveProducts}
             onOpenAllShopSheet={handleOpenSpreadsheetModal}
+            onOpenAssistant={handleOpenAssistant}
           />
         </Suspense>
       )}
@@ -1994,6 +2095,19 @@ export default function App() {
               engineRef.current?.setPaymentQrEnabled(nextEnabled);
             }}
             onClose={() => setPaymentQrModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Smart Shop Assistant Auto-Reply Chat Modal (lazy-loaded) */}
+      {assistantOpen && (
+        <Suspense fallback={null}>
+          <ShopAssistantModal
+            open={assistantOpen}
+            items={shopItems}
+            products={products}
+            onNavigateToShelf={handleNavigateFromAssistant}
+            onClose={() => setAssistantOpen(false)}
           />
         </Suspense>
       )}

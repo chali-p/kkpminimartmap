@@ -50,6 +50,7 @@ interface CustomerShelfModalProps {
   onAddToCart: (product: ShopProduct, shelfItem: ShopItem) => void;
   onToggleFav: (productId: string) => void;
   onOpenCart: () => void;
+  onGoTo3DOverview?: () => void;
   onClose: () => void;
 }
 
@@ -69,6 +70,7 @@ export function CustomerShelfModal({
   onAddToCart,
   onToggleFav,
   onOpenCart,
+  onGoTo3DOverview,
   onClose,
 }: CustomerShelfModalProps) {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -300,14 +302,26 @@ export function CustomerShelfModal({
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-8 h-8 rounded-xl border border-[#e2d2be] bg-[#FAF6F0] flex items-center justify-center text-[#6b4f3f] hover:bg-[#efe5d8] shrink-0 cursor-pointer"
-          aria-label="ปิดหน้าต่างเชลฟ์"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onGoTo3DOverview && (
+            <button
+              type="button"
+              onClick={onGoTo3DOverview}
+              className="h-8 px-2.5 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-[11px] font-bold text-[#4a3a30] hover:border-[#5FB894] hover:bg-[#eef9f3] active:scale-95 transition whitespace-nowrap cursor-pointer"
+              aria-label="กลับไปยังหน้าภาพรวมร้าน 3D"
+            >
+              🗺️ ดูภาพรวมร้าน (3D)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl border border-[#e2d2be] bg-[#FAF6F0] flex items-center justify-center text-[#6b4f3f] hover:bg-[#efe5d8] shrink-0 cursor-pointer"
+            aria-label="ปิดหน้าต่างเชลฟ์"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* K1 3-Door View */}

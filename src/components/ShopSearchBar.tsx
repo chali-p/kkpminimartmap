@@ -115,7 +115,7 @@ export function ShopSearchBar({
     };
   }, [query, items, products, customCategoriesMap, shelfNameMap]);
 
-  const quickSuggestions = ['ผ้าอนามัย', 'ยาสีฟัน', 'ครีมซอง', 'น้ำอัดลม', 'ขนม', 'เครื่องปรุง'];
+  const quickSuggestions = ['ตู้ยา', 'ผ้าอนามัย', 'ยาสีฟัน', 'ครีมซอง', 'น้ำอัดลม', 'ขนม', 'เครื่องปรุง'];
 
   if (disabled) return null;
 

@@ -26,6 +26,7 @@ const SETTINGS_KEY = 'kookkik-set';
 const SEED_FLAG_KEY = 'kookkik-catalog-seeded-v1';
 const K1_DOORS_MIGRATION_KEY = 'kookkik-k1-doors-v3';
 const K2_SEED_FLAG_KEY = 'kookkik-k2-seeded-v1';
+const MED1_SEED_FLAG_KEY = 'kookkik-med1-seeded-v1';
 
 export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   A1: ['น้ำอัดลม', 'โซดาและน้ำหวาน'],
@@ -67,6 +68,7 @@ export const DEFAULT_SHELF_CATEGORIES: Record<string, string[]> = {
   H2: ['แฟ้มและอุปกรณ์การเรียน'],
   H3: ['แผ่นฟิวเจอร์บอร์ด'],
   CR1: ['ครีมซองและเซรั่ม', 'กันแดดและบีบีซอง', 'มาส์กหน้าและเจลแต้มสิว'],
+  MED1: ['ยาสามัญประจำบ้าน', 'ยาดมและยาหม่อง', 'อุปกรณ์ปฐมพยาบาล'],
   MK1: ['นมกล่อง UHT'],
   MK2: ['นมถั่วเหลืองและนมเปรี้ยว'],
   MK3: ['นมแพ็คและนมข้นหวาน'],
@@ -154,6 +156,15 @@ export const K2_STARTER_PRODUCTS: ShopProduct[] = [
   { id: 'seed-k2-13', name: 'สไปรท์ ขวด 1.25 ลิตร (ไม่แช่)', size: '1.25 ลิตร', price: 32, zone: 'K2', category: 'น้ำอัดลมขวด (ไม่แช่)', shelf_level: 4, barcode: '8851959141274', image_url: '', hidden: false, stock: 14 },
 ];
 
+export const MED1_STARTER_PRODUCTS: ShopProduct[] = [
+  { id: 'seed-med1-1', name: 'ยาพาราเซตามอล 500 มก. (แผง 10 เม็ด)', size: '10 เม็ด', price: 15, zone: 'MED1', category: 'ยาสามัญประจำบ้าน', shelf_level: 1, barcode: '', image_url: '', hidden: false, stock: 24 },
+  { id: 'seed-med1-2', name: 'ยาธาตุน้ำขาว ตรากระต่ายบิน 50 มล.', size: '50 มล.', price: 25, zone: 'MED1', category: 'ยาสามัญประจำบ้าน', shelf_level: 2, barcode: '', image_url: '', hidden: false, stock: 16 },
+  { id: 'seed-med1-3', name: 'ยาแก้ไอน้ำดำ ตราเสือดาว 60 มล.', size: '60 มล.', price: 30, zone: 'MED1', category: 'ยาสามัญประจำบ้าน', shelf_level: 2, barcode: '', image_url: '', hidden: false, stock: 14 },
+  { id: 'seed-med1-4', name: 'ยาดมโป๊ยเซียน มาร์ค ทู', size: '2 มล.', price: 25, zone: 'MED1', category: 'ยาดมและยาหม่อง', shelf_level: 3, barcode: '', image_url: '', hidden: false, stock: 30 },
+  { id: 'seed-med1-5', name: 'ยาหม่องน้ำ เซียงเพียวอิ๊ว 3 ซีซี', size: '3 ซีซี', price: 29, zone: 'MED1', category: 'ยาดมและยาหม่อง', shelf_level: 3, barcode: '', image_url: '', hidden: false, stock: 20 },
+  { id: 'seed-med1-6', name: 'พลาสเตอร์ปิดแผลและผงเกลือแร่ ORS', size: '1 ชุด', price: 15, zone: 'MED1', category: 'อุปกรณ์ปฐมพยาบาล', shelf_level: 4, barcode: '', image_url: '', hidden: false, stock: 25 },
+];
+
 export function normalizeProduct(p: ShopProduct, fallbackZoneName?: string): ShopProduct {
   const levelRaw = p.shelf_level;
   const parsedLevel =
@@ -192,18 +203,21 @@ export function ensureStarterProducts(existing: ShopProduct[]): { products: Shop
   let alreadySeeded = false;
   let k1DoorsMigrated = false;
   let k2Seeded = false;
+  let med1Seeded = false;
   try {
     alreadySeeded = localStorage.getItem(SEED_FLAG_KEY) === '1';
     k1DoorsMigrated = localStorage.getItem(K1_DOORS_MIGRATION_KEY) === '1';
     k2Seeded = localStorage.getItem(K2_SEED_FLAG_KEY) === '1';
+    med1Seeded = localStorage.getItem(MED1_SEED_FLAG_KEY) === '1';
   } catch {
     alreadySeeded = false;
     k1DoorsMigrated = false;
     k2Seeded = false;
+    med1Seeded = false;
   }
 
   const normalized = existing.map((p) => normalizeProduct(p));
-  if (alreadySeeded && k1DoorsMigrated && k2Seeded) {
+  if (alreadySeeded && k1DoorsMigrated && k2Seeded && med1Seeded) {
     return { products: normalized, changed: false };
   }
 
@@ -295,6 +309,24 @@ export function ensureStarterProducts(existing: ShopProduct[]): { products: Shop
     }
     try {
       localStorage.setItem(K2_SEED_FLAG_KEY, '1');
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  if (!med1Seeded) {
+    const hasMed1 = merged.some((p) => p.zone.toUpperCase() === 'MED1');
+    if (!hasMed1) {
+      for (const seed of MED1_STARTER_PRODUCTS) {
+        if (!existingIds.has(seed.id)) {
+          merged.push(normalizeProduct(seed));
+          if (seed.id) existingIds.add(seed.id);
+          changed = true;
+        }
+      }
+    }
+    try {
+      localStorage.setItem(MED1_SEED_FLAG_KEY, '1');
     } catch {
       // ignore storage quota errors
     }

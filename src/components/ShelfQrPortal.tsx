@@ -3,8 +3,6 @@ import {
   ArrowLeft,
   Camera,
   Check,
-  KeyRound,
-  Map as MapIcon,
   Plus,
   Search,
   ShoppingCart,
@@ -50,6 +48,7 @@ interface ShelfQrPortalProps {
   onAddCategory: (zoneCode: string, categoryName: string) => void;
   onSaveProducts: (nextProducts: ShopProduct[]) => void;
   onOpenAllShopSheet: () => void;
+  onOpenAssistant?: () => void;
 }
 
 type K1DoorFilter = 'all' | K1DoorNumber;
@@ -74,6 +73,7 @@ export function ShelfQrPortal({
   onAddCategory,
   onSaveProducts,
   onOpenAllShopSheet,
+  onOpenAssistant,
 }: ShelfQrPortalProps) {
   const normalizedCode = shelfCode.trim().toUpperCase();
   const isK1 = normalizedCode === 'K1';
@@ -322,7 +322,6 @@ export function ShelfQrPortal({
             onClick={onGoTo3DOverview}
             className="w-full min-h-[52px] px-5 py-3 rounded-2xl bg-[#5FB894] text-white text-base font-bold hover:brightness-95 active:scale-[0.98] transition inline-flex items-center justify-center gap-2 cursor-pointer"
           >
-            <MapIcon className="w-5 h-5" />
             🗺️ ดูภาพรวมร้าน (3D)
           </button>
         </div>
@@ -381,9 +380,8 @@ export function ShelfQrPortal({
           <button
             type="button"
             onClick={onRequestStaffPin}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/85 border border-[#e2d2be] text-xs font-bold text-[#7a6252] hover:border-[#D96B43] hover:text-[#D96B43] active:scale-95 transition inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#e2d2be] text-xs font-bold text-[#7a6252] hover:border-[#D96B43] hover:text-[#D96B43] active:scale-95 transition inline-flex items-center gap-1 cursor-pointer"
           >
-            <KeyRound className="w-3.5 h-3.5" />
             🔑 พนักงาน (จัดการสินค้า)
           </button>
         </header>
@@ -412,14 +410,13 @@ export function ShelfQrPortal({
               </p>
             </div>
 
-            {/* Action Buttons */}
+            {/* Action Buttons: 1. Primary Shelf Price Check, 2. Secondary 3D Store Overview */}
             <div className="space-y-3">
               <button
                 type="button"
                 onClick={() => onChangeMode('customer')}
-                className="w-full min-h-[60px] px-6 py-4 rounded-2xl bg-[#5FB894] text-white text-lg font-extrabold hover:brightness-95 active:scale-[0.98] transition shadow-md flex items-center justify-center gap-2.5 cursor-pointer"
+                className="w-full min-h-[60px] px-6 py-4 rounded-2xl bg-[#5FB894] text-white text-lg font-extrabold hover:brightness-95 active:scale-[0.98] transition shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
-                <ShoppingCart className="w-5 h-5 shrink-0" />
                 <span>🛒 ดูสินค้า / เช็กราคาเชลฟ์นี้</span>
               </button>
 
@@ -428,7 +425,6 @@ export function ShelfQrPortal({
                 onClick={onGoTo3DOverview}
                 className="w-full min-h-[52px] px-5 py-3.5 rounded-2xl bg-[#FAF6F0] border-2 border-[#dccab5] text-[#4a3a30] text-base font-bold hover:border-[#5FB894] hover:bg-white active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer"
               >
-                <MapIcon className="w-5 h-5 text-[#5FB894] shrink-0" />
                 <span>🗺️ ดูภาพรวมร้าน (3D)</span>
               </button>
             </div>
@@ -453,6 +449,17 @@ export function ShelfQrPortal({
             )}
           </div>
         </main>
+
+        {onOpenAssistant && (
+          <button
+            type="button"
+            onClick={onOpenAssistant}
+            className="fixed right-3.5 bottom-4 z-40 px-3.5 py-2.5 rounded-2xl bg-white border-2 border-[#5FB894] text-[#4a3a30] text-xs font-extrabold shadow-lg hover:bg-[#eef9f3] active:scale-95 transition cursor-pointer"
+            aria-label="เปิดแชทผู้ช่วยพนักงานอัตโนมัติ"
+          >
+            สอบถามได้นะคะ 💬
+          </button>
+        )}
       </div>
     );
   }
@@ -463,12 +470,12 @@ export function ShelfQrPortal({
   return (
     <div className="fixed inset-0 z-40 bg-[#FAF6F0] text-[#4a3a30] flex flex-col kk-no-print">
       {/* Compact Sticky Top Bar (56px max) */}
-      <header className="h-14 px-3 sm:px-5 bg-white/95 backdrop-blur-md border-b border-[#eadbc8] flex items-center justify-between gap-2 shrink-0">
+      <header className="h-14 px-3 sm:px-5 bg-white border-b border-[#eadbc8] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => onChangeMode('welcome')}
-            className="min-w-[44px] min-h-[44px] -ml-1 rounded-xl flex items-center justify-center text-[#5c4639] hover:bg-[#FAF6F0] active:scale-95 transition cursor-pointer shrink-0"
+            className="min-w-[40px] min-h-[40px] -ml-1 rounded-xl flex items-center justify-center text-[#5c4639] hover:bg-[#FAF6F0] active:scale-95 transition cursor-pointer shrink-0"
             aria-label="กลับหน้าเลือกโหมดประจำเชลฟ์"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -488,11 +495,9 @@ export function ShelfQrPortal({
         <button
           type="button"
           onClick={onGoTo3DOverview}
-          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#dccab5] text-xs font-bold text-[#4a3a30] hover:border-[#5FB894] hover:bg-white active:scale-95 transition inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          className="min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#FAF6F0] border border-[#dccab5] text-[11px] sm:text-xs font-bold text-[#4a3a30] hover:border-[#5FB894] hover:bg-[#eef9f3] active:scale-95 transition inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <MapIcon className="w-4 h-4 text-[#5FB894]" />
-          <span className="hidden sm:inline">🗺️ ดูภาพรวมร้าน (3D)</span>
-          <span className="sm:hidden">🗺️ ร้าน 3D</span>
+          <span>🗺️ ดูภาพรวมร้าน (3D)</span>
         </button>
       </header>
 
@@ -856,7 +861,7 @@ export function ShelfQrPortal({
       </main>
 
       {/* Pinned Compact Bottom Bar: Cart Total Summary + Camera Barcode Price Scanner CTA */}
-      <footer className="px-3 sm:px-5 py-2.5 bg-white/95 backdrop-blur-md border-t border-[#eadbc8] shrink-0">
+      <footer className="px-3 sm:px-5 py-2.5 bg-white border-t border-[#eadbc8] shrink-0">
         <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-2.5">
           {/* Real-time Price-Estimator Cart Summary */}
           <button
@@ -902,6 +907,17 @@ export function ShelfQrPortal({
           </button>
         </div>
       </footer>
+
+      {onOpenAssistant && (
+        <button
+          type="button"
+          onClick={onOpenAssistant}
+          className="fixed right-3 bottom-[76px] z-40 px-3 py-2 rounded-2xl bg-white/95 border-2 border-[#5FB894] text-[#4a3a30] text-xs font-extrabold shadow-md hover:bg-[#eef9f3] active:scale-95 transition cursor-pointer"
+          aria-label="เปิดแชทผู้ช่วยพนักงานอัตโนมัติ"
+        >
+          สอบถามได้นะคะ 💬
+        </button>
+      )}
 
       {/* Real Camera Barcode Price Scanner Modal (lazy-loaded on demand) */}
       {scannerOpen && (

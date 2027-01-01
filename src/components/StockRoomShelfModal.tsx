@@ -268,7 +268,7 @@ export function StockRoomShelfModal({
   };
 
   const handleConfirmQuickPaste = (payload: {
-    rows: Array<{ name: string; price: number }>;
+    rows: Array<{ barcode: string; name: string; price: number }>;
     shelfLevel: number | null;
     k1Door: K1DoorNumber;
     k1Tier: K1TierNumber;
@@ -289,7 +289,7 @@ export function StockRoomShelfModal({
       category: targetCategory,
       shelf_level: isK1 ? payload.k1Door : payload.shelfLevel,
       fridge_tier: isK1 ? payload.k1Tier : null,
-      barcode: '',
+      barcode: row.barcode.trim(),
       image_url: '',
       hidden: false,
       stock: 10,
@@ -326,11 +326,12 @@ export function StockRoomShelfModal({
     if (!file) return;
     const key = target.kind === 'draft' ? '__draft__' : target.productId;
     setUploadingImageKey(key);
-    setImageCompressNote(null);
+    setImageCompressNote('กำลังย่อขนาดรูป...');
     try {
       const result = await compressImageFile(file, {
         maxWidth: 800,
-        quality: 0.75,
+        maxHeight: 800,
+        quality: 0.7,
         maxBytes: 150 * 1024,
       });
       if (target.kind === 'draft') {
@@ -340,12 +341,12 @@ export function StockRoomShelfModal({
       }
       const extLabel = result.mimeType === 'image/webp' ? 'WebP' : 'JPEG';
       setImageCompressNote(
-        `บีบอัดรูปอัตโนมัติสำเร็จ (${extLabel} ${result.width}×${result.height}px · ${formatKbLabel(
+        `ย่อและบีบอัดรูปอัตโนมัติสำเร็จ (${extLabel} ${result.width}×${result.height}px · ${formatKbLabel(
           result.compressedBytes
         )})`
       );
     } catch {
-      setImageCompressNote('ไม่สามารถบีบอัดรูปภาพนี้ได้ กรุณาลองไฟล์รูปภาพอื่น');
+      setImageCompressNote('ไม่สามารถย่อขนาดรูปภาพนี้ได้ กรุณาลองไฟล์รูปภาพอื่น');
     } finally {
       setUploadingImageKey(null);
     }
@@ -894,13 +895,32 @@ export function StockRoomShelfModal({
                 {/* Action Row: Photo upload + Normal Add Button + Quick Paste Bulk Add Button */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#f3eadf]">
                   <div className="flex flex-wrap items-center gap-2">
+                    {/* Small Preview / Default Placeholder Frame */}
+                    <div className="w-10 h-10 rounded-xl border border-dashed border-[#d5c1aa] bg-[#FAF6F0] flex items-center justify-center overflow-hidden shrink-0">
+                      {uploadingImageKey === '__draft__' ? (
+                        <span className="text-[10px] font-bold text-[#5FB894] animate-pulse">
+                          ย่อ...
+                        </span>
+                      ) : draftImageUrl ? (
+                        <img
+                          src={draftImageUrl}
+                          alt="ตัวอย่างรูปสินค้า"
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Camera className="w-4 h-4 text-[#a9917f]" />
+                      )}
+                    </div>
+
                     <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer">
                       <Camera className="w-3.5 h-3.5 text-[#5FB894]" />
                       {uploadingImageKey === '__draft__'
-                        ? 'กำลังบีบอัดรูป...'
+                        ? 'กำลังย่อขนาดรูป...'
                         : draftImageUrl
-                        ? 'เปลี่ยนรูปสินค้า'
-                        : 'แนบ/ถ่ายรูปสินค้า (ย่อ WebP อัตโนมัติ)'}
+                        ? 'เปลี่ยนรูป'
+                        : 'อัปโหลดรูปสินค้า'}
                       <input
                         type="file"
                         accept="image/*"
@@ -913,25 +933,27 @@ export function StockRoomShelfModal({
                       />
                     </label>
                     {draftImageUrl && (
-                      <div className="flex items-center gap-1.5">
-                        <img
-                          src={draftImageUrl}
-                          alt="ตัวอย่างรูปสินค้า"
-                          loading="lazy"
-                          decoding="async"
-                          className="w-8 h-8 rounded-lg object-cover border border-[#dccab5]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setDraftImageUrl('')}
-                          className="text-[11px] font-bold text-[#c9413b] hover:underline cursor-pointer"
-                        >
-                          ลบรูป
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftImageUrl('');
+                          setImageCompressNote(null);
+                        }}
+                        className="px-2 py-1.5 rounded-lg border border-[#ecc4be] bg-[#fff5f3] text-[11px] font-bold text-[#c9413b] hover:bg-[#ffe9e5] cursor-pointer"
+                      >
+                        ลบรูป
+                      </button>
                     )}
                     {imageCompressNote && (
-                      <span className="text-[11px] font-semibold text-[#1f6b4e]">
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          uploadingImageKey
+                            ? 'text-[#D96B43]'
+                            : imageCompressNote.includes('ไม่สามารถ')
+                            ? 'text-[#c9413b]'
+                            : 'text-[#1f6b4e]'
+                        }`}
+                      >
                         {imageCompressNote}
                       </span>
                     )}
@@ -963,10 +985,10 @@ export function StockRoomShelfModal({
 
               {/* Single Editable Table */}
               <div className="rounded-2xl bg-white border border-[#e7d7c3] overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[700px]">
+                <table className="w-full text-left border-collapse min-w-[740px]">
                   <thead>
                     <tr className="bg-[#f7efe6] text-xs font-bold text-[#6b4f3f] border-b border-[#eadbc8]">
-                      <th className="py-2.5 px-2.5 w-14 text-center">รูป</th>
+                      <th className="py-2.5 px-2.5 w-28 text-center">รูปสินค้า</th>
                       <th className="py-2.5 px-3">ชื่อสินค้า</th>
                       <th className="py-2.5 px-2.5 w-24">ราคาขาย</th>
                       <th className="py-2.5 px-2.5 w-36">บาร์โค้ด</th>
@@ -986,7 +1008,7 @@ export function StockRoomShelfModal({
                         >
                           {isK1Searching
                             ? `ไม่พบสินค้าหรือบาร์โค้ดที่ตรงกับ "${k1Search}" ในตู้แช่ K1`
-                            : 'ยังไม่มีสินค้าในหมวดนี้ เพิ่มจากช่องด้านบนหรือกด "นำเข้าจาก Excel / Google Sheets" ได้เลย'}
+                            : 'ยังไม่มีสินค้าในหมวดนี้ เพิ่มจากช่องด้านบนหรือกด "⚡ เพิ่มรวดเดียว (วางข้อความ)" ได้เลย'}
                         </td>
                       </tr>
                     ) : (
@@ -994,47 +1016,88 @@ export function StockRoomShelfModal({
                         const pid = p.id || p.name;
                         const k1DoorNum = isK1 ? getK1DoorNumber(p) : null;
                         const k1TierNum = isK1 ? getK1TierNumber(p) : null;
+                        const isCompressingRow = uploadingImageKey === pid;
                         return (
                           <tr
                             key={pid}
                             className={p.hidden ? 'bg-[#fbf6f4] opacity-75' : 'bg-white'}
                           >
-                            <td className="py-2 px-2 text-center">
-                              <label
-                                className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-[#e2d2be] bg-[#FAF6F0] hover:border-[#5FB894] overflow-hidden cursor-pointer relative"
-                                title={
-                                  p.image_url
-                                    ? 'คลิกเพื่อเปลี่ยนรูปสินค้า (บีบอัด WebP อัตโนมัติ)'
-                                    : 'อัปโหลด/ถ่ายรูปสินค้า (บีบอัด WebP อัตโนมัติ)'
-                                }
-                              >
-                                {uploadingImageKey === pid ? (
-                                  <span className="text-[10px] font-bold text-[#5FB894]">...</span>
-                                ) : p.image_url ? (
-                                  <img
-                                    src={p.image_url}
-                                    alt={p.name}
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="w-full h-full object-cover"
+                            <td className="py-2 px-2">
+                              <div className="flex items-center gap-1.5">
+                                <label
+                                  className="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-dashed border-[#d9c5af] bg-[#FAF6F0] hover:border-[#5FB894] overflow-hidden cursor-pointer shrink-0 relative"
+                                  title={
+                                    p.image_url
+                                      ? 'คลิกเพื่อเปลี่ยนรูปสินค้า (ย่อขนาดอัตโนมัติไม่เกิน 800px)'
+                                      : 'คลิกเพื่ออัปโหลด/ถ่ายรูปสินค้า (ย่อขนาดอัตโนมัติไม่เกิน 800px)'
+                                  }
+                                >
+                                  {isCompressingRow ? (
+                                    <span className="text-[9px] font-bold text-[#D96B43] animate-pulse">
+                                      ย่อ...
+                                    </span>
+                                  ) : p.image_url ? (
+                                    <img
+                                      src={p.image_url}
+                                      alt={p.name}
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <Camera className="w-4 h-4 text-[#a9917f]" />
+                                  )}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0] || null;
+                                      e.target.value = '';
+                                      void handleCompressedImagePick(file, {
+                                        kind: 'row',
+                                        productId: pid,
+                                      });
+                                    }}
                                   />
-                                ) : (
-                                  <Camera className="w-4 h-4 text-[#9c8473]" />
-                                )}
-                                <input
-                                  type="file"
-                                  accept="image/*"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0] || null;
-                                    e.target.value = '';
-                                    void handleCompressedImagePick(file, {
-                                      kind: 'row',
-                                      productId: pid,
-                                    });
-                                  }}
-                                />
-                              </label>
+                                </label>
+
+                                <div className="flex flex-col gap-0.5 min-w-0">
+                                  {isCompressingRow ? (
+                                    <span className="text-[10px] font-bold text-[#D96B43] whitespace-nowrap">
+                                      กำลังย่อ...
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <label className="text-[10px] font-bold text-[#287d5b] hover:underline whitespace-nowrap cursor-pointer">
+                                        {p.image_url ? 'เปลี่ยนรูป' : 'อัปโหลด'}
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          className="hidden"
+                                          onChange={(e) => {
+                                            const file = e.target.files?.[0] || null;
+                                            e.target.value = '';
+                                            void handleCompressedImagePick(file, {
+                                              kind: 'row',
+                                              productId: pid,
+                                            });
+                                          }}
+                                        />
+                                      </label>
+                                      {p.image_url && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleUpdateProduct(pid, { image_url: '' })}
+                                          className="text-left text-[10px] font-bold text-[#c9413b] hover:underline whitespace-nowrap cursor-pointer"
+                                        >
+                                          ลบรูป
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
                             </td>
                             <td className="py-2 px-3">
                               <div className="flex items-center gap-2">

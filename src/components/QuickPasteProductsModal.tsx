@@ -21,7 +21,7 @@ interface QuickPasteProductsModalProps {
   defaultK1Door: K1DoorNumber;
   defaultK1Tier: K1TierNumber;
   onConfirmSave: (payload: {
-    rows: Array<{ name: string; price: number }>;
+    rows: Array<{ barcode: string; name: string; price: number }>;
     shelfLevel: number | null;
     k1Door: K1DoorNumber;
     k1Tier: K1TierNumber;
@@ -29,9 +29,9 @@ interface QuickPasteProductsModalProps {
   onClose: () => void;
 }
 
-const SAMPLE_PLACEHOLDER = `มาม่าต้มยำกุ้ง 7
-โค้กกระป๋อง 15
-เลย์รสดั้งเดิม 20
+const SAMPLE_PLACEHOLDER = `โค้กกระป๋อง 15
+8850987123456 มาม่าต้มยำกุ้ง 7
+8850718801482 | เลย์รสดั้งเดิม 20 บาท
 น้ำเปล่าคริสตัล 10`;
 
 export function QuickPasteProductsModal({
@@ -89,8 +89,16 @@ export function QuickPasteProductsModal({
     setHasChecked(true);
 
     if (parsed.rows.length === 0) {
-      setErrorMsg('ไม่พบรายการสินค้าที่อ่านได้ กรุณาพิมพ์ในรูปแบบ "ชื่อสินค้า ราคา" บรรทัดละ 1 รายการ');
+      setErrorMsg(
+        'ไม่พบรายการสินค้าที่อ่านได้ กรุณาพิมพ์ในรูปแบบ "ชื่อสินค้า ราคา" หรือ "บาร์โค้ด ชื่อสินค้า ราคา"'
+      );
     }
+  };
+
+  const handleEditRowBarcode = (id: string, nextBarcode: string) => {
+    setPreviewRows((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, barcode: nextBarcode } : row))
+    );
   };
 
   const handleEditRowName = (id: string, nextName: string) => {
@@ -122,6 +130,7 @@ export function QuickPasteProductsModal({
   const handleConfirm = () => {
     const cleaned = previewRows
       .map((row) => ({
+        barcode: row.barcode.trim(),
         name: row.name.trim(),
         price: Math.max(0, Number(row.price) || 0),
       }))
@@ -150,7 +159,7 @@ export function QuickPasteProductsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-3xl bg-[#FAF6F0] border-4 border-[#5FB894] shadow-2xl text-[#4a3a30] overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-3xl bg-[#FAF6F0] border-4 border-[#5FB894] shadow-2xl text-[#4a3a30] overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 bg-white border-b border-[#eadbc8] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -187,10 +196,10 @@ export function QuickPasteProductsModal({
                 htmlFor="quick-paste-textarea"
                 className="text-sm font-bold text-[#4a3a30]"
               >
-                วางรายชื่อสินค้าทีละบรรทัด (รูปแบบ: ชื่อสินค้า ราคา)
+                วางรายชื่อสินค้าทีละบรรทัด (รองรับปนกันทั้งมีและไม่มีบาร์โค้ด 8–13 หลัก)
               </label>
               <span className="text-[11px] font-semibold text-[#7a6252]">
-                รองรับทั้งมีและไม่มีคำว่า &quot;บาท&quot;
+                รองรับทั้งมีและไม่มีคำว่า &quot;บาท&quot; หรือคั่นด้วย |
               </span>
             </div>
 
@@ -290,7 +299,7 @@ export function QuickPasteProductsModal({
             </div>
 
             <div className="text-[11px] text-[#8a7160]">
-              บาร์โค้ดและรูปภาพจะเว้นว่างไว้เป็นค่าเริ่มต้น (กลับมายิงบาร์โค้ดหรืออัปโหลดรูปเพิ่มทีหลังได้) · กำหนดเชลฟ์ {zoneCode} อัตโนมัติ
+              รูปภาพจะเว้นว่างไว้เป็นค่าเริ่มต้น (อัปโหลดเพิ่มทีหลังได้) · บรรทัดที่ไม่มีบาร์โค้ดจะเว้นช่องบาร์โค้ดว่างไว้ · กำหนดเชลฟ์ {zoneCode} อัตโนมัติ
             </div>
 
             {errorMsg && (
@@ -309,20 +318,21 @@ export function QuickPasteProductsModal({
                     ตารางตรวจสอบรายการ ({validRowCount} รายการที่จะบันทึกเข้าเชลฟ์ {zoneCode})
                   </div>
                   <div className="text-[11px] text-[#3c7b61]">
-                    สามารถแก้ไขชื่อสินค้า ราคาขาย หรือกดลบแถวที่ไม่ต้องการได้ก่อนกดยืนยัน
+                    สามารถแก้ไขบาร์โค้ด ชื่อสินค้า ราคาขาย หรือกดลบแถวที่ไม่ต้องการได้ก่อนกดยืนยัน
                     {skippedCount > 0 ? ` · ข้ามบรรทัดที่ไม่มีชื่อสินค้า ${skippedCount} บรรทัด` : ''}
                   </div>
                 </div>
               </div>
 
               <div className="overflow-x-auto max-h-72 overflow-y-auto kk-scroll">
-                <table className="w-full text-left border-collapse min-w-[440px]">
+                <table className="w-full text-left border-collapse min-w-[560px]">
                   <thead>
                     <tr className="bg-[#FAF6F0] border-b border-[#eadbc8] text-xs font-bold text-[#6b4f3f]">
-                      <th className="py-2.5 px-3 w-10 text-center">#</th>
-                      <th className="py-2.5 px-3">ชื่อสินค้า</th>
-                      <th className="py-2.5 px-3 w-32 text-right">ราคาขาย (บาท)</th>
-                      <th className="py-2.5 px-3 w-14 text-center">ลบ</th>
+                      <th className="py-2.5 px-2.5 w-10 text-center">#</th>
+                      <th className="py-2.5 px-2.5 w-40">บาร์โค้ด</th>
+                      <th className="py-2.5 px-2.5">ชื่อสินค้า</th>
+                      <th className="py-2.5 px-2.5 w-28 text-right">ราคาขาย</th>
+                      <th className="py-2.5 px-2.5 w-12 text-center">ลบ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f1e6d8] text-sm">
@@ -331,10 +341,20 @@ export function QuickPasteProductsModal({
                         key={row.id}
                         className={row.missingPrice ? 'bg-[#fffaf3]' : 'bg-white'}
                       >
-                        <td className="py-2 px-3 text-center text-xs font-bold text-[#8a7160] tabular-nums">
+                        <td className="py-2 px-2.5 text-center text-xs font-bold text-[#8a7160] tabular-nums">
                           {idx + 1}
                         </td>
-                        <td className="py-2 px-3">
+                        <td className="py-2 px-2.5">
+                          <input
+                            type="text"
+                            value={row.barcode}
+                            onChange={(e) => handleEditRowBarcode(row.id, e.target.value)}
+                            placeholder="-"
+                            aria-label={`บาร์โค้ดของ ${row.name || `แถวที่ ${idx + 1}`}`}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#e7d7c3] bg-[#FAF6F0] focus:bg-white focus:border-[#5FB894] focus:outline-none text-xs font-mono tabular-nums text-[#5c4639]"
+                          />
+                        </td>
+                        <td className="py-2 px-2.5">
                           <input
                             type="text"
                             value={row.name}
@@ -343,7 +363,7 @@ export function QuickPasteProductsModal({
                             className="w-full px-2.5 py-1.5 rounded-lg border border-[#e7d7c3] bg-[#FAF6F0] focus:bg-white focus:border-[#5FB894] focus:outline-none font-semibold text-[#4a3a30]"
                           />
                         </td>
-                        <td className="py-2 px-3">
+                        <td className="py-2 px-2.5">
                           <input
                             type="number"
                             min={0}
@@ -363,7 +383,7 @@ export function QuickPasteProductsModal({
                             </div>
                           )}
                         </td>
-                        <td className="py-2 px-3 text-center">
+                        <td className="py-2 px-2.5 text-center">
                           <button
                             type="button"
                             onClick={() => handleDeleteRow(row.id)}

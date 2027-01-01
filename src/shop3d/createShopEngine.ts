@@ -83,6 +83,7 @@ export interface ShopEngineOptions {
   dayBtn: HTMLButtonElement;
   addBtn: HTMLButtonElement;
   settingsBtn: HTMLButtonElement;
+  staffBubbleBtn?: HTMLButtonElement | null;
   isExternalModalOpen: () => boolean;
   isStockRoomMode?: () => boolean;
   getCurrentMemberFavs: () => string[] | null;
@@ -104,6 +105,7 @@ export interface ShopEngineOptions {
   onWalkActivity?: () => void;
   onOpenGachapon?: () => void;
   onOpenPaymentQr?: () => void;
+  onOpenAssistant?: () => void;
 }
 
 export interface ShopEngineController {
@@ -6270,18 +6272,62 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       box(g, 0.022, 0.2, 0.028, 0xbecbc5, -0.6, 1.08, 0.29);
       box(g, 0.022, 0.2, 0.028, 0xbecbc5, 0.6, 1.08, 0.31);
 
-      // ป้ายหัวตู้ขายยาสีเขียวสะอาดพร้อมสัญลักษณ์กากบาทสีขาว
-      box(g, 1.44, 0.22, 0.54, medGreen, 0, 1.81, 0);
-      // กรอบวงกลม/สี่เหลี่ยมขาว + กากบาทเขียวเด่นชัดด้านหน้า
-      box(g, 0.16, 0.16, 0.025, 0xffffff, -0.44, 1.81, 0.275);
-      box(g, 0.1, 0.032, 0.03, medGreen, -0.44, 1.81, 0.28);
-      box(g, 0.032, 0.1, 0.03, medGreen, -0.44, 1.81, 0.28);
-      // แถบป้ายสีขาวฝั่งขวาของหัวตู้
-      box(g, 0.68, 0.06, 0.025, 0xffffff, 0.12, 1.81, 0.275);
-      // แถบประดับสีขาวด้านหลังหัวตู้
-      box(g, 0.16, 0.16, 0.025, 0xffffff, 0, 1.81, -0.275);
-      box(g, 0.1, 0.032, 0.03, medGreen, 0, 1.81, -0.28);
-      box(g, 0.032, 0.1, 0.03, medGreen, 0, 1.81, -0.28);
+      // ป้ายหัวตู้ขายยาสีเขียวสะอาดพร้อมข้อความ "โซนขายยาสามัญ · MED1" ชัดเจนมองเห็นได้ง่ายจากทั่วร้าน
+      box(g, 1.44, 0.28, 0.54, medGreen, 0, 1.84, 0);
+
+      const medSignScale = isMobileOrTablet ? 0.55 : 0.75;
+      const medSignCv = document.createElement('canvas');
+      medSignCv.width = Math.round(640 * medSignScale);
+      medSignCv.height = Math.round(128 * medSignScale);
+      const mctx = medSignCv.getContext('2d');
+      const medSignTex = new T.CanvasTexture(medSignCv);
+      medSignTex.anisotropy = maxTexAniso;
+      const drawMedSign = () => {
+        if (!mctx) return;
+        mctx.save();
+        mctx.scale(medSignScale, medSignScale);
+        mctx.fillStyle = '#24875f';
+        mctx.fillRect(0, 0, 640, 128);
+        mctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        mctx.lineWidth = 6;
+        mctx.strokeRect(8, 8, 624, 112);
+
+        // กล่องสัญลักษณ์กากบาทสีขาว-เขียวด้านซ้าย
+        mctx.fillStyle = '#ffffff';
+        mctx.fillRect(28, 26, 76, 76);
+        mctx.fillStyle = '#1f8a5b';
+        mctx.fillRect(57, 38, 18, 52);
+        mctx.fillRect(40, 55, 52, 18);
+
+        // ข้อความป้ายชัดเจน
+        mctx.fillStyle = '#ffffff';
+        mctx.font = '700 44px Mali, sans-serif';
+        mctx.textAlign = 'left';
+        mctx.textBaseline = 'middle';
+        mctx.fillText('โซนขายยาสามัญ', 124, 52, 488);
+        mctx.fillStyle = '#d9fff0';
+        mctx.font = '700 26px Mali, sans-serif';
+        mctx.fillText('MED1 · ตู้ยาสามัญประจำบ้าน', 124, 94, 488);
+        mctx.restore();
+        medSignTex.needsUpdate = true;
+      };
+      drawMedSign();
+      if (document.fonts) document.fonts.load('700 44px Mali').then(drawMedSign, drawMedSign);
+
+      const medSignMat = mat(0xffffff, {
+        map: medSignTex,
+        emissive: 0x1d6b4c,
+        emissiveIntensity: 0.22,
+        roughness: 0.4,
+        metalness: 0.02,
+      });
+      const medFrontSign = new T.Mesh(new T.PlaneGeometry(1.38, 0.25), medSignMat);
+      medFrontSign.position.set(0, 1.84, 0.275);
+      g.add(medFrontSign);
+      const medBackSign = new T.Mesh(new T.PlaneGeometry(1.38, 0.25), medSignMat);
+      medBackSign.position.set(0, 1.84, -0.275);
+      medBackSign.rotation.y = Math.PI;
+      g.add(medBackSign);
     },
     chest(g, it) {
       box(g, 1.6, 0.75, 0.85, 0xffffff, 0, 0.4, 0);
@@ -6708,16 +6754,29 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   if (!data.items.some((i) => i.type === 'creamrack')) {
     data.items.push(...layout().filter((i) => i.type === 'creamrack'));
   }
-  if (!data.items.some((i) => i.type === 'medicine')) {
+  if (!data.items.some((i) => i.type === 'medicine' || String(i.code || '').toUpperCase() === 'MED1')) {
     data.items.push(...layout().filter((i) => i.type === 'medicine'));
   } else {
     data.items.forEach((i) => {
-      if (i.type === 'medicine' && Math.abs(i.x - -0.8) < 0.2 && Math.abs(i.z - 1.08) < 0.2) {
-        i.x = 5.55;
-        i.z = 2.45;
-        i.rot = -Math.PI / 2;
-        i.sx = 1.45;
-        i.sz = 1;
+      if (i.type === 'medicine' || String(i.code || '').toUpperCase() === 'MED1') {
+        i.type = 'medicine';
+        i.code = 'MED1';
+        if (!i.name) i.name = 'ตู้ขายยาสามัญประจำบ้าน';
+        const isOldSpot = Math.abs(i.x - -0.8) < 0.25 && Math.abs(i.z - 1.08) < 0.25;
+        const isOutOfBounds =
+          !Number.isFinite(i.x) ||
+          !Number.isFinite(i.z) ||
+          i.x < -10.8 ||
+          i.x > 5.85 ||
+          i.z < -6.8 ||
+          i.z > 4.85;
+        if (isOldSpot || isOutOfBounds) {
+          i.x = 5.55;
+          i.z = 2.45;
+          i.rot = -Math.PI / 2;
+          i.sx = 1.45;
+          i.sz = 1;
+        }
       }
     });
   }
@@ -7498,13 +7557,14 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     | { kind: 'occluder'; hit: THREE.Intersection }
     | { kind: 'backdoor'; hit: THREE.Intersection }
     | { kind: 'gachapon'; hit: THREE.Intersection }
+    | { kind: 'staff'; hit: THREE.Intersection }
     | { kind: 'door'; hit: THREE.Intersection }
     | { kind: 'item'; hit: THREE.Intersection; group: THREE.Object3D; item: ShopItem };
 
   // ระบบตรวจจับ Raycaster แบบรวมตัวบังทั้งหมด (ผนัง กระจก เคาน์เตอร์ ตู้แช่ ชั้นวาง) และหยุดการแพร่กระจายทันทีที่วัตถุชิ้นแรกสุด (intersects[0])
   function pickClosestTarget(e: PointerEvent): ClosestPickResult {
     aim(e);
-    const targets: THREE.Object3D[] = [occluderGroup, doors, backDoorInteract, gachaponGroup, ...groups];
+    const targets: THREE.Object3D[] = [occluderGroup, doors, backDoorInteract, gachaponGroup, bear, ...groups];
     if (ownerExitSignGroup.visible) targets.push(ownerExitSignGroup);
 
     const intersects = ray.intersectObjects(targets, true);
@@ -7559,6 +7619,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       if (isDescendantOf(obj, gachaponGroup)) {
         stopPropagation();
         resolved = { kind: 'gachapon', hit };
+        break;
+      }
+
+      if (isDescendantOf(obj, bear)) {
+        stopPropagation();
+        resolved = { kind: 'staff', hit };
         break;
       }
 
@@ -7638,6 +7704,35 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         hoveredLevel: null,
         rows: null,
         summary: 'หมุนสุ่มแต้มดาวสะสม (1–3 ดาว) เพื่อแลกของแต่งตัวละครถาวร',
+        products: [],
+        x: e.clientX,
+        y: e.clientY,
+        canOpenModal: true,
+        isTouch: e.pointerType !== 'mouse',
+      });
+      return true;
+    }
+
+    if (picked.kind === 'staff') {
+      hoverBox.setFromObject(bear);
+      hoverBox.expandByScalar(0.06);
+      hoverBox.getSize(hoverSize);
+      hoverBox.getCenter(hoverCenter);
+      hoverHelper.visible = true;
+      hoverGlow.visible = true;
+      hoverGlow.position.copy(hoverCenter);
+      hoverGlow.scale.copy(hoverSize);
+      el.style.cursor = 'pointer';
+      activeHoverId = 'shop-staff-assistant';
+      opts.onHoverShelf?.({
+        id: 'shop-staff-assistant',
+        code: 'สอบถามได้นะคะ',
+        title: 'น้องผู้ช่วยร้าน kookkikminimart',
+        categoryLabel: 'ผู้ช่วยตอบคำถามลูกค้าอัตโนมัติ',
+        itemType: 'staff',
+        hoveredLevel: null,
+        rows: null,
+        summary: 'คลิกเพื่อสอบถามชื่อสินค้า เช็กราคา ตะกร้าทดราคา หรือ Wi-Fi ฟรีได้เลยค่ะ',
         products: [],
         x: e.clientX,
         y: e.clientY,
@@ -7789,6 +7884,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     g?: THREE.Object3D;
     backDoorHit?: boolean;
     gachaponHit?: boolean;
+    staffHit?: boolean;
     fridgeDoor?: K1DoorNumber;
     fridgeDoorMesh?: boolean;
   }
@@ -8775,6 +8871,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         down.backDoorHit = true;
       } else if (picked.kind === 'gachapon') {
         down.gachaponHit = true;
+      } else if (picked.kind === 'staff') {
+        down.staffHit = true;
       } else if (picked.kind === 'item') {
         down.g = picked.group;
         if (picked.item.code?.toUpperCase() === 'K1') {
@@ -8843,6 +8941,10 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         clearHover();
         setFocusedState(null);
         opts.onOpenGachapon?.();
+      } else if (down.staffHit) {
+        clearHover();
+        setFocusedState(null);
+        opts.onOpenAssistant?.();
       } else {
         const it = down.g?.userData.it as ShopItem | undefined;
         if (it) {
@@ -9908,6 +10010,32 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       putSelHandle(opts.hzBtn, 0, 0.3, 0.55 * sel.sz);
     }
 
+    if (opts.staffBubbleBtn) {
+      if (!edit && !isAnyModalOpen()) {
+        const bobY = 2.08 + Math.sin(t * 2.5) * 0.08;
+        _handleVec.set(bear.position.x, bobY, bear.position.z);
+        _handleVec.project(cam);
+        const sx = ((_handleVec.x + 1) / 2) * window.innerWidth;
+        const sy = ((1 - _handleVec.y) / 2) * window.innerHeight;
+        const visible =
+          _handleVec.z > -1 &&
+          _handleVec.z < 1 &&
+          sx > 36 &&
+          sx < window.innerWidth - 36 &&
+          sy > 54 &&
+          sy < window.innerHeight - 24;
+        if (visible) {
+          opts.staffBubbleBtn.style.display = 'inline-flex';
+          opts.staffBubbleBtn.style.left = `${sx}px`;
+          opts.staffBubbleBtn.style.top = `${sy}px`;
+        } else {
+          opts.staffBubbleBtn.style.display = 'none';
+        }
+      } else {
+        opts.staffBubbleBtn.style.display = 'none';
+      }
+    }
+
     R.render(S, cam);
   });
 
@@ -9989,7 +10117,23 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       if (!Array.isArray(remoteItems) || remoteItems.length === 0) return;
       if (drag) return; // Skip replacing while actively dragging a shelf
       const prevSelId = sel?.id || null;
-      data.items = remoteItems.map((it) => ({ ...it }));
+      const nextItems = remoteItems.map((it) => ({ ...it }));
+      const hasMed = nextItems.some(
+        (i) => i.type === 'medicine' || String(i.code || '').toUpperCase() === 'MED1'
+      );
+      if (!hasMed) {
+        const defaultMed = layout().find((i) => i.type === 'medicine');
+        if (defaultMed) nextItems.push(defaultMed);
+      } else {
+        for (const it of nextItems) {
+          if (it.type === 'medicine' || String(it.code || '').toUpperCase() === 'MED1') {
+            it.type = 'medicine';
+            it.code = 'MED1';
+            if (!it.name) it.name = 'ตู้ขายยาสามัญประจำบ้าน';
+          }
+        }
+      }
+      data.items = nextItems;
       sel = prevSelId ? data.items.find((i) => i.id === prevSelId) || null : null;
       putJson('kookkik', data);
       draw();
