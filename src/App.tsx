@@ -21,6 +21,21 @@ import {
   fetchMemberGachaponFromSupabase,
   saveMemberGachaponToSupabase,
 } from './member/gachaponStore';
+import {
+  HouseFurnitureId,
+  HouseFurnitureMeta,
+  HouseRoomId,
+  clearRememberedReferral,
+  computeUnlockedRooms,
+  creditReferralInviterInSupabase,
+  fetchMemberHouseFromSupabase,
+  generateReferralCode,
+  getHouseRoomMeta,
+  readAndRememberReferralFromUrl,
+  sanitizeFurnitureList,
+  sanitizeReferralCode,
+  saveMemberHouseToSupabase,
+} from './member/houseStore';
 
 const CartModal = lazy(() =>
   import('./components/CartModal').then((m) => ({ default: m.CartModal }))
@@ -31,8 +46,14 @@ const CustomerShelfModal = lazy(() =>
 const GachaponModal = lazy(() =>
   import('./components/GachaponModal').then((m) => ({ default: m.GachaponModal }))
 );
+const MemberHouseView = lazy(() =>
+  import('./components/MemberHouseView').then((m) => ({ default: m.MemberHouseView }))
+);
 const MemberModal = lazy(() =>
   import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
+);
+const MyHouseModal = lazy(() =>
+  import('./components/MyHouseModal').then((m) => ({ default: m.MyHouseModal }))
 );
 const PaymentQrModal = lazy(() =>
   import('./components/PaymentQrModal').then((m) => ({ default: m.PaymentQrModal }))
@@ -121,6 +142,9 @@ export default function App() {
 
   const [memberStore, setMemberStore] = useState<MemberStoreState>(() => loadMemberStore());
   const [memberModalOpen, setMemberModalOpen] = useState(false);
+  const [myHouseModalOpen, setMyHouseModalOpen] = useState(false);
+  const [activeScene, setActiveScene] = useState<'shop' | 'house'>('shop');
+  const [pendingRefCode, setPendingRefCode] = useState<string>(() => readAndRememberReferralFromUrl());
   const [gachaponOpen, setGachaponOpen] = useState(false);
   const [staffPinModalOpen, setStaffPinModalOpen] = useState(false);
   const [stockUnlocked, setStockUnlocked] = useState(false);
@@ -440,6 +464,9 @@ export default function App() {
   const roleModalOpenRef = useRef(roleModalOpen);
   roleModalOpenRef.current = roleModalOpen;
 
+  const myHouseModalOpenRef = useRef(myHouseModalOpen);
+  myHouseModalOpenRef.current = myHouseModalOpen;
+
   const updateMemberStore = useCallback((updater: (prev: MemberStoreState) => MemberStoreState) => {
     setMemberStore((prev) => {
       const next = updater(prev);
@@ -544,6 +571,7 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (activeScene !== 'shop') return;
     if (
       !containerRef.current ||
       !barRef.current ||
@@ -578,6 +606,7 @@ export default function App() {
       isExternalModalOpen: () =>
         roleModalOpenRef.current ||
         memberModalOpenRef.current ||
+        myHouseModalOpenRef.current ||
         gachaponOpenRef.current ||
         staffPinModalOpenRef.current ||
         cartOpenRef.current ||
@@ -732,10 +761,15 @@ export default function App() {
         window.clearTimeout(walkHintTimerRef.current);
         walkHintTimerRef.current = null;
       }
+      if (staffBubbleBtnRef.current) staffBubbleBtnRef.current.style.display = 'none';
+      if (penBtnRef.current) penBtnRef.current.style.display = 'none';
+      if (hxBtnRef.current) hxBtnRef.current.style.display = 'none';
+      if (hzBtnRef.current) hzBtnRef.current.style.display = 'none';
       engine.destroy();
       engineRef.current = null;
     };
   }, [
+    activeScene,
     handleToggleFav,
     syncCartWithProducts,
     pushLayoutToSupabase,
@@ -1369,11 +1403,71 @@ export default function App() {
     engineRef.current?.setProducts(nextProducts);
   }, []);
 
+  const refreshMemberHouseFromSupabase = useCallback(
+    async (pin: string) => {
+      const localMember = memberStoreRef.current.list.find((m) => m.pin === pin);
+      if (!localMember) return;
+      const remote = await fetchMemberHouseFromSupabase(pin);
+      if (!remote) {
+        await saveMemberHouseToSupabase({
+          pin: localMember.pin,
+          name: localMember.name,
+          memberNo: localMember.memberNo,
+          referral_code: localMember.referralCode,
+          invited_by: localMember.invitedBy,
+          invited_count: localMember.invitedCount,
+          unlocked_rooms: localMember.unlockedRooms,
+          owned_furniture: localMember.ownedFurniture,
+          hidden_furniture: localMember.hiddenFurniture,
+        });
+        return;
+      }
+      const mergedCount = Math.max(localMember.invitedCount, remote.invited_count);
+      const mergedRooms = computeUnlockedRooms(mergedCount, [
+        ...localMember.unlockedRooms,
+        ...remote.unlocked_rooms,
+      ]);
+      const mergedOwned = sanitizeFurnitureList([
+        ...localMember.ownedFurniture,
+        ...remote.owned_furniture,
+      ]);
+      const baseHidden = remote.updatedAt
+        ? sanitizeFurnitureList(remote.hidden_furniture)
+        : sanitizeFurnitureList(localMember.hiddenFurniture);
+      const mergedHidden = baseHidden.filter((id) => mergedOwned.includes(id));
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === pin
+            ? {
+                ...m,
+                referralCode: remote.referral_code || m.referralCode,
+                invitedBy: m.invitedBy || remote.invited_by,
+                invitedCount: mergedCount,
+                unlockedRooms: mergedRooms,
+                ownedFurniture: mergedOwned,
+                hiddenFurniture: mergedHidden,
+              }
+            : m
+        ),
+      }));
+    },
+    [updateMemberStore]
+  );
+
+  // Sync current logged-in member's house & referral progress with Supabase
+  useEffect(() => {
+    if (!currentMember?.pin) return;
+    void refreshMemberHouseFromSupabase(currentMember.pin);
+  }, [currentMember?.pin, refreshMemberHouseFromSupabase]);
+
   const handleLogin = (pin: string): string | null => {
     if (!/^\d{4}$/.test(pin)) return 'กรอกตัวเลขให้ครบ 4 หลัก';
     const found = memberStore.list.find((m) => m.pin === pin);
     if (!found) return 'ไม่พบรหัสนี้ ลองใหม่หรือสมัครสมาชิก';
     updateMemberStore((prev) => ({ ...prev, cur: pin }));
+    void refreshMemberHouseFromSupabase(pin);
     return null;
   };
 
@@ -1381,21 +1475,33 @@ export default function App() {
     name: string;
     pin: string;
     card: MemberCardStyle;
+    referralCode?: string;
   }): string | null => {
     if (!/^\d{4}$/.test(payload.pin)) return 'กรอกตัวเลขให้ครบ 4 หลัก';
     if (!payload.name) return 'กรอกชื่อเล่นก่อน';
     if (memberStore.list.some((m) => m.pin === payload.pin)) {
       return 'รหัสนี้มีคนใช้แล้ว ลองรหัสอื่น';
     }
+    const memberNo = generateMemberNo(memberStore.list.length);
+    const existingCodes = new Set(memberStore.list.map((m) => m.referralCode));
+    const referralCode = generateReferralCode(payload.pin, memberNo, existingCodes);
+    const appliedRef = sanitizeReferralCode(payload.referralCode) || pendingRefCode;
+
     const newMember: Member = {
       name: payload.name,
       pin: payload.pin,
-      memberNo: generateMemberNo(memberStore.list.length),
+      memberNo,
       joinedAt: new Date().toISOString(),
       favs: [],
       stars: 0,
       lastGachaDate: null,
       unlockedDressUp: [],
+      referralCode,
+      invitedBy: appliedRef || null,
+      invitedCount: 0,
+      unlockedRooms: ['bedroom'],
+      ownedFurniture: [],
+      hiddenFurniture: [],
       card: {
         ...payload.card,
         avatar: { ...payload.card.avatar },
@@ -1403,10 +1509,41 @@ export default function App() {
         stickers: [],
       },
     };
-    updateMemberStore((prev) => ({
-      list: [...prev.list, newMember],
-      cur: payload.pin,
-    }));
+    updateMemberStore((prev) => {
+      const updatedList = appliedRef
+        ? prev.list.map((m) => {
+            if (m.referralCode.toUpperCase() !== appliedRef || m.pin === payload.pin) return m;
+            const nextCount = m.invitedCount + 1;
+            return {
+              ...m,
+              invitedCount: nextCount,
+              unlockedRooms: computeUnlockedRooms(nextCount, m.unlockedRooms),
+            };
+          })
+        : prev.list;
+      return {
+        list: [...updatedList, newMember],
+        cur: payload.pin,
+      };
+    });
+
+    void saveMemberHouseToSupabase({
+      pin: newMember.pin,
+      name: newMember.name,
+      memberNo: newMember.memberNo,
+      referral_code: newMember.referralCode,
+      invited_by: newMember.invitedBy,
+      invited_count: 0,
+      unlocked_rooms: ['bedroom'],
+      owned_furniture: [],
+      hidden_furniture: [],
+    });
+
+    if (appliedRef) {
+      void creditReferralInviterInSupabase(appliedRef, payload.pin);
+      clearRememberedReferral();
+      setPendingRefCode('');
+    }
     return null;
   };
 
@@ -1437,8 +1574,204 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    setMyHouseModalOpen(false);
+    setActiveScene('shop');
     updateMemberStore((prev) => ({ ...prev, cur: null }));
   };
+
+  const handleUnlockRoomWithStars = useCallback(
+    async (roomId: HouseRoomId): Promise<{ ok: boolean; error?: string }> => {
+      const cur = memberStoreRef.current.cur;
+      if (!cur) return { ok: false, error: 'กรุณาเข้าสู่ระบบสมาชิกก่อนค่ะ' };
+      const target = memberStoreRef.current.list.find((m) => m.pin === cur);
+      if (!target) return { ok: false, error: 'ไม่พบข้อมูลสมาชิก' };
+      if (target.unlockedRooms.includes(roomId)) return { ok: true };
+
+      const roomMeta = getHouseRoomMeta(roomId);
+      if (target.stars < roomMeta.starCost) {
+        return { ok: false, error: `ต้องใช้ ${roomMeta.starCost} ดาว (ตอนนี้มี ${target.stars} ดาว)` };
+      }
+
+      const nextStars = target.stars - roomMeta.starCost;
+      const nextRooms = computeUnlockedRooms(target.invitedCount, [
+        ...target.unlockedRooms,
+        roomId,
+      ]);
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === cur
+            ? {
+                ...m,
+                stars: nextStars,
+                unlockedRooms: nextRooms,
+              }
+            : m
+        ),
+      }));
+
+      await Promise.all([
+        saveMemberHouseToSupabase({
+          pin: target.pin,
+          name: target.name,
+          memberNo: target.memberNo,
+          referral_code: target.referralCode,
+          invited_by: target.invitedBy,
+          invited_count: target.invitedCount,
+          unlocked_rooms: nextRooms,
+          owned_furniture: target.ownedFurniture,
+          hidden_furniture: target.hiddenFurniture,
+        }),
+        saveMemberGachaponToSupabase(target.pin, {
+          stars: nextStars,
+          lastGachaDate: target.lastGachaDate,
+          unlockedDressUp: target.unlockedDressUp,
+          equippedDressUp: target.card.avatar.dressUp || {},
+        }),
+      ]);
+
+      return { ok: true };
+    },
+    [updateMemberStore]
+  );
+
+  const handleToggleFurnitureVisibility = useCallback(
+    (pin: string, furnitureId: HouseFurnitureId) => {
+      const target = memberStoreRef.current.list.find((m) => m.pin === pin);
+      if (!target || !target.ownedFurniture.includes(furnitureId)) return;
+
+      const isCurrentlyHidden = target.hiddenFurniture.includes(furnitureId);
+      const nextHidden = isCurrentlyHidden
+        ? target.hiddenFurniture.filter((id) => id !== furnitureId)
+        : sanitizeFurnitureList([...target.hiddenFurniture, furnitureId]);
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === pin ? { ...m, hiddenFurniture: nextHidden } : m
+        ),
+      }));
+
+      void saveMemberHouseToSupabase({
+        pin: target.pin,
+        name: target.name,
+        memberNo: target.memberNo,
+        referral_code: target.referralCode,
+        invited_by: target.invitedBy,
+        invited_count: target.invitedCount,
+        unlocked_rooms: target.unlockedRooms,
+        owned_furniture: target.ownedFurniture,
+        hidden_furniture: nextHidden,
+      });
+    },
+    [updateMemberStore]
+  );
+
+  const handleUnlockHouseFurniture = useCallback(
+    async (
+      pin: string,
+      item: HouseFurnitureMeta,
+      customCost?: number
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const target = memberStoreRef.current.list.find((m) => m.pin === pin);
+      if (!target) return { ok: false, error: 'ไม่พบข้อมูลสมาชิก' };
+      if (target.ownedFurniture.includes(item.id)) return { ok: true };
+      const cost = typeof customCost === 'number' ? customCost : item.cost;
+      if (target.stars < cost) {
+        return { ok: false, error: 'จำนวนดาวสะสมไม่เพียงพอค่ะ' };
+      }
+
+      const nextStars = target.stars - cost;
+      const nextOwned = sanitizeFurnitureList([...target.ownedFurniture, item.id]);
+      const nextHidden = target.hiddenFurniture.filter((id) => id !== item.id);
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === pin
+            ? {
+                ...m,
+                stars: nextStars,
+                ownedFurniture: nextOwned,
+                hiddenFurniture: nextHidden,
+              }
+            : m
+        ),
+      }));
+
+      await Promise.all([
+        saveMemberHouseToSupabase({
+          pin: target.pin,
+          name: target.name,
+          memberNo: target.memberNo,
+          referral_code: target.referralCode,
+          invited_by: target.invitedBy,
+          invited_count: target.invitedCount,
+          unlocked_rooms: target.unlockedRooms,
+          owned_furniture: nextOwned,
+          hidden_furniture: nextHidden,
+        }),
+        saveMemberGachaponToSupabase(pin, {
+          stars: nextStars,
+          lastGachaDate: target.lastGachaDate,
+          unlockedDressUp: target.unlockedDressUp,
+          equippedDressUp: target.card.avatar.dressUp || {},
+        }),
+      ]);
+
+      return { ok: true };
+    },
+    [updateMemberStore]
+  );
+
+  const handleOpenMyHouseModal = useCallback(() => {
+    if (!currentMember) {
+      setMemberModalOpen(true);
+      return;
+    }
+    setHoveredShelf(null);
+    setMemberModalOpen(false);
+    setCartOpen(false);
+    setActiveShelfPanel(null);
+    setMyHouseModalOpen(true);
+    void refreshMemberHouseFromSupabase(currentMember.pin);
+  }, [currentMember, refreshMemberHouseFromSupabase]);
+
+  const handleEnterHouse3D = useCallback(() => {
+    const cur = memberStoreRef.current.cur;
+    const member = cur ? memberStoreRef.current.list.find((m) => m.pin === cur) || null : null;
+    if (!member) {
+      setMemberModalOpen(true);
+      return;
+    }
+    setHoveredShelf(null);
+    setFocusedObject(null);
+    setActiveShelfPanel(null);
+    setCartOpen(false);
+    setMemberModalOpen(false);
+    setMyHouseModalOpen(false);
+    setGachaponOpen(false);
+    setAssistantOpen(false);
+    setOwnerMenuOpen(false);
+    setActiveScene('house');
+    void refreshMemberHouseFromSupabase(member.pin);
+  }, [refreshMemberHouseFromSupabase]);
+
+  const handleOpenGachaponFromHouse = useCallback(() => {
+    setMyHouseModalOpen(false);
+    setHoveredShelf(null);
+    setFocusedObject(null);
+    setActiveScene('shop');
+    setGachaponOpen(true);
+  }, []);
+
+  const handleWarpToShop = useCallback(() => {
+    setMyHouseModalOpen(false);
+    setHoveredShelf(null);
+    setFocusedObject(null);
+    setActiveScene('shop');
+  }, []);
 
   const handleVerifyGachaponPin = useCallback(
     async (pin: string): Promise<{ ok: boolean; error?: string }> => {
@@ -1493,16 +1826,30 @@ export default function App() {
         }),
       }));
 
+      void refreshMemberHouseFromSupabase(clean);
       return { ok: true };
     },
-    [updateMemberStore]
+    [refreshMemberHouseFromSupabase, updateMemberStore]
   );
 
   const handleRecordGachaponSpin = useCallback(
-    async (pin: string, wonStars: 1 | 2 | 3, dateYmd: string) => {
+    async (
+      pin: string,
+      wonStars: 1 | 2 | 3,
+      dateYmd: string,
+      bonusFurnitureId?: HouseFurnitureId
+    ) => {
       const target = memberStoreRef.current.list.find((m) => m.pin === pin);
       if (!target) return;
       const nextStars = target.stars + wonStars;
+      const hasNewBonus =
+        Boolean(bonusFurnitureId) && !target.ownedFurniture.includes(bonusFurnitureId!);
+      const nextOwned = hasNewBonus
+        ? sanitizeFurnitureList([...target.ownedFurniture, bonusFurnitureId!])
+        : target.ownedFurniture;
+      const nextHidden = hasNewBonus
+        ? target.hiddenFurniture.filter((id) => id !== bonusFurnitureId)
+        : target.hiddenFurniture;
 
       updateMemberStore((prev) => ({
         ...prev,
@@ -1512,17 +1859,37 @@ export default function App() {
                 ...m,
                 stars: nextStars,
                 lastGachaDate: dateYmd,
+                ownedFurniture: nextOwned,
+                hiddenFurniture: nextHidden,
               }
             : m
         ),
       }));
 
-      await saveMemberGachaponToSupabase(pin, {
-        stars: nextStars,
-        lastGachaDate: dateYmd,
-        unlockedDressUp: target.unlockedDressUp,
-        equippedDressUp: target.card.avatar.dressUp || {},
-      });
+      const syncTasks: Promise<unknown>[] = [
+        saveMemberGachaponToSupabase(pin, {
+          stars: nextStars,
+          lastGachaDate: dateYmd,
+          unlockedDressUp: target.unlockedDressUp,
+          equippedDressUp: target.card.avatar.dressUp || {},
+        }),
+      ];
+      if (hasNewBonus) {
+        syncTasks.push(
+          saveMemberHouseToSupabase({
+            pin: target.pin,
+            name: target.name,
+            memberNo: target.memberNo,
+            referral_code: target.referralCode,
+            invited_by: target.invitedBy,
+            invited_count: target.invitedCount,
+            unlocked_rooms: target.unlockedRooms,
+            owned_furniture: nextOwned,
+            hidden_furniture: nextHidden,
+          })
+        );
+      }
+      await Promise.all(syncTasks);
     },
     [updateMemberStore]
   );
@@ -1628,8 +1995,10 @@ export default function App() {
   }, []);
 
   const anyBlockingModalOpen =
+    activeScene === 'house' ||
     roleModalOpen ||
     memberModalOpen ||
+    myHouseModalOpen ||
     gachaponOpen ||
     staffPinModalOpen ||
     cartOpen ||
@@ -1641,8 +2010,121 @@ export default function App() {
     Boolean(qrShelfCode) ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
+  // Protect customer views from text copy / right-click / image drag-save without affecting Admin/Staff screens or screenshots
+  const isStaffAdminActive =
+    (stockRoomMode && stockUnlocked) ||
+    (Boolean(qrShelfCode) && qrShelfMode === 'staff') ||
+    Boolean(activeShelfPanel?.isStockRoomMode) ||
+    spreadsheetModalOpen ||
+    qrPrintModalOpen ||
+    staffPdfModalOpen;
+  const isCustomerProtectActive = !isStaffAdminActive;
+
+  useEffect(() => {
+    const body = document.body;
+    if (!isCustomerProtectActive) {
+      body.classList.remove('kk-customer-protect');
+      return;
+    }
+
+    body.classList.add('kk-customer-protect');
+
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+      return (
+        target.isContentEditable ||
+        Boolean(target.closest('input, textarea, [contenteditable="true"]'))
+      );
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (isEditableTarget(e.target)) return;
+      e.preventDefault();
+    };
+
+    const handleCopyOrCut = (e: ClipboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      e.preventDefault();
+    };
+
+    const handleDragStart = (e: DragEvent) => {
+      if (e.target instanceof HTMLImageElement || !isEditableTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'c' || key === 'x' || e.code === 'KeyC' || e.code === 'KeyX') {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener('contextmenu', handleContextMenu);
+    document.addEventListener('copy', handleCopyOrCut);
+    document.addEventListener('cut', handleCopyOrCut);
+    document.addEventListener('dragstart', handleDragStart);
+    document.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      body.classList.remove('kk-customer-protect');
+      document.removeEventListener('contextmenu', handleContextMenu);
+      document.removeEventListener('copy', handleCopyOrCut);
+      document.removeEventListener('cut', handleCopyOrCut);
+      document.removeEventListener('dragstart', handleDragStart);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isCustomerProtectActive]);
+
+  const handleRootContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!isCustomerProtectActive) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          Boolean(target.closest('input, textarea, [contenteditable="true"]')))
+      ) {
+        return;
+      }
+      e.preventDefault();
+    },
+    [isCustomerProtectActive]
+  );
+
+  const handleRootCopy = useCallback(
+    (e: React.ClipboardEvent<HTMLDivElement>) => {
+      if (!isCustomerProtectActive) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          Boolean(target.closest('input, textarea, [contenteditable="true"]')))
+      ) {
+        return;
+      }
+      e.preventDefault();
+    },
+    [isCustomerProtectActive]
+  );
+
   return (
-    <div ref={containerRef} className="kk-root relative w-full h-full overflow-hidden">
+    <div
+      ref={containerRef}
+      onContextMenu={handleRootContextMenu}
+      onCopy={handleRootCopy}
+      className={`kk-root relative w-full h-full overflow-hidden${
+        isCustomerProtectActive ? ' kk-customer-protect' : ''
+      }`}
+    >
       {webglError && (
         <div className="fixed inset-0 flex items-center justify-center p-6 bg-[#FAF6F0] text-[#4a3a30]">
           <div className="max-w-sm text-center space-y-2 p-6 rounded-3xl border-4 border-[#5FB894] bg-white">
@@ -1657,7 +2139,7 @@ export default function App() {
       )}
 
       {/* Top-left customer product/category search with 3D character auto-walk */}
-      {!stockRoomMode && !webglError && (
+      {activeScene === 'shop' && !stockRoomMode && !webglError && (
         <ShopSearchBar
           items={shopItems}
           products={products}
@@ -1668,7 +2150,7 @@ export default function App() {
       )}
 
       {/* Top-right toolbar: front page shows only navigation, member card (+ cart when items added); Owner Mode collapses all settings into a clean dropdown */}
-      <div id="bar" ref={barRef}>
+      <div id="bar" ref={barRef} className={activeScene === 'shop' ? undefined : 'hidden!'}>
         <button
           id="door"
           ref={doorBtnRef}
@@ -1712,6 +2194,17 @@ export default function App() {
             <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#D96B43] text-white text-[11px] font-bold tabular-nums">
               {cartTotalCount}
             </span>
+          </button>
+        )}
+        {!stockRoomMode && currentMember && (
+          <button
+            id="my-house-btn"
+            type="button"
+            onClick={handleEnterHouse3D}
+            className="border-[#5FB894]! bg-[#eefaf4]! text-[#245943]! font-bold"
+            aria-label="เข้าสู่บ้านของฉัน 3D ทันที"
+          >
+            🏠 บ้านของฉัน
           </button>
         )}
         {!stockRoomMode && (
@@ -2165,6 +2658,43 @@ export default function App() {
         </Suspense>
       )}
 
+      {/* Isolated 3D Voxel Member House Scene (strictly single-scene: mounts only after 3D shop is destroyed) */}
+      {activeScene === 'house' && currentMember && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-30 bg-[#1B2450] flex items-center justify-center text-sm font-bold text-[#FAF6F0]">
+              กำลังเปิดบ้าน 3D ของคุณ {currentMember.name}...
+            </div>
+          }
+        >
+          <MemberHouseView
+            member={currentMember}
+            onOpenMyHouseModal={handleOpenMyHouseModal}
+            onWarpToShop={handleWarpToShop}
+          />
+        </Suspense>
+      )}
+
+      {/* My House & Friend Referral Unlock Modal (lazy-loaded) */}
+      {myHouseModalOpen && currentMember && (
+        <Suspense fallback={null}>
+          <MyHouseModal
+            open={myHouseModalOpen}
+            member={currentMember}
+            inHouseScene={activeScene === 'house'}
+            showShopName={shopSettings.showShopName}
+            onUnlockRoomWithStars={handleUnlockRoomWithStars}
+            onToggleFurnitureVisibility={(furnitureId) =>
+              handleToggleFurnitureVisibility(currentMember.pin, furnitureId)
+            }
+            onEnterHouse3D={handleEnterHouse3D}
+            onOpenGachaponFromHouse={handleOpenGachaponFromHouse}
+            onRefreshFromSupabase={() => refreshMemberHouseFromSupabase(currentMember.pin)}
+            onClose={() => setMyHouseModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
       {/* Digital Member Card & 4-digit PIN Member Modal (lazy-loaded) */}
       {memberModalOpen && (
         <Suspense fallback={null}>
@@ -2175,6 +2705,7 @@ export default function App() {
             currentMember={currentMember}
             products={products}
             showShopName={shopSettings.showShopName}
+            pendingRefCode={pendingRefCode}
             onLogin={handleLogin}
             onSignup={handleSignup}
             onUpdateProfile={handleUpdateProfile}
@@ -2182,11 +2713,13 @@ export default function App() {
             onLogout={handleLogout}
             onGoToZone={handleGoToZone}
             onFocusMyAvatar={handleFocusMyAvatar}
+            onOpenMyHouse={handleOpenMyHouseModal}
+            onEnterHouse3D={handleEnterHouse3D}
           />
         </Suspense>
       )}
 
-      {/* 3D Gachapon Machine & Star-Based Avatar Dress-Up Shop (lazy-loaded) */}
+      {/* 3D Gachapon Machine & Star-Based Avatar Dress-Up + House Furniture Shop (lazy-loaded) */}
       {gachaponOpen && (
         <Suspense fallback={null}>
           <GachaponModal
@@ -2199,6 +2732,9 @@ export default function App() {
             onRecordSpinReward={handleRecordGachaponSpin}
             onUnlockDressUpItem={handleUnlockDressUpItem}
             onToggleEquipDressUp={handleToggleEquipDressUp}
+            onUnlockHouseFurniture={handleUnlockHouseFurniture}
+            onToggleFurnitureVisibility={handleToggleFurnitureVisibility}
+            onEnterHouse3D={handleEnterHouse3D}
             onTrigger3DSpinAnim={() => engineRef.current?.triggerGachaponSpinAnim()}
           />
         </Suspense>

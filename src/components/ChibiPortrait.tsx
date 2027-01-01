@@ -55,20 +55,24 @@ export const ChibiPortrait: React.FC<ChibiPortraitProps> = ({
   }
 
   return (
-    <img
-      src={dataUrl}
-      alt={alt}
-      loading="lazy"
-      decoding="async"
-      draggable={false}
+    <div
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`${className} object-contain select-none ${
+      className={`${className} inline-flex items-center justify-center select-none ${
         interactiveRotate ? 'cursor-ew-resize touch-none' : ''
       }`}
       title={interactiveRotate ? 'ลากซ้าย-ขวาเพื่อหมุนดูตัวละคร 3D' : undefined}
-    />
+    >
+      <img
+        src={dataUrl}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        className="w-full h-full object-contain pointer-events-none select-none"
+      />
+    </div>
   );
 };

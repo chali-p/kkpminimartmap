@@ -7,6 +7,15 @@ import {
   createDefaultChibiAppearance,
 } from '../shop3d/chibiModel';
 import { sanitizeEquippedDressUp, sanitizeUnlockedDressUp } from './gachaponStore';
+import {
+  HouseFurnitureId,
+  HouseRoomId,
+  computeUnlockedRooms,
+  generateReferralCode,
+  sanitizeFurnitureList,
+  sanitizeReferralCode,
+  sanitizeUnlockedRooms,
+} from './houseStore';
 
 export type CardBgId =
   | 'cream'
@@ -36,6 +45,12 @@ export interface Member {
   stars: number;
   lastGachaDate: string | null;
   unlockedDressUp: string[];
+  referralCode: string;
+  invitedBy: string | null;
+  invitedCount: number;
+  unlockedRooms: HouseRoomId[];
+  ownedFurniture: HouseFurnitureId[];
+  hiddenFurniture: HouseFurnitureId[];
   card: MemberCardStyle;
 }
 
@@ -191,19 +206,44 @@ function normalizeMember(raw: Partial<Member>, index: number): Member {
       ? raw.lastGachaDate
       : null;
 
+  const memberPin = typeof raw.pin === 'string' ? raw.pin : '0000';
+  const memberNo =
+    typeof raw.memberNo === 'string' && raw.memberNo.trim()
+      ? raw.memberNo
+      : generateMemberNo(index);
+  const invitedCount = Math.max(0, Math.floor(Number(raw.invitedCount) || 0));
+  const rawRooms = Array.isArray(raw.unlockedRooms)
+    ? sanitizeUnlockedRooms(raw.unlockedRooms)
+    : (['bedroom'] as HouseRoomId[]);
+  const unlockedRooms = computeUnlockedRooms(invitedCount, rawRooms);
+  const ownedFurniture = sanitizeFurnitureList(raw.ownedFurniture);
+  const hiddenFurniture = sanitizeFurnitureList(raw.hiddenFurniture).filter((id) =>
+    ownedFurniture.includes(id)
+  );
+  const referralCode =
+    sanitizeReferralCode(typeof raw.referralCode === 'string' ? raw.referralCode : '') ||
+    generateReferralCode(memberPin, memberNo);
+  const invitedBy =
+    typeof raw.invitedBy === 'string' && sanitizeReferralCode(raw.invitedBy)
+      ? sanitizeReferralCode(raw.invitedBy)
+      : null;
+
   return {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : 'สมาชิก',
-    pin: typeof raw.pin === 'string' ? raw.pin : '0000',
-    memberNo:
-      typeof raw.memberNo === 'string' && raw.memberNo.trim()
-        ? raw.memberNo
-        : generateMemberNo(index),
+    pin: memberPin,
+    memberNo,
     joinedAt:
       typeof raw.joinedAt === 'string' && raw.joinedAt ? raw.joinedAt : new Date().toISOString(),
     favs: Array.isArray(raw.favs) ? raw.favs.map(String) : [],
     stars: Math.max(0, Math.floor(Number(raw.stars) || 0)),
     lastGachaDate,
     unlockedDressUp: sanitizeUnlockedDressUp(raw.unlockedDressUp),
+    referralCode,
+    invitedBy,
+    invitedCount,
+    unlockedRooms,
+    ownedFurniture,
+    hiddenFurniture,
     card: {
       avatar,
       bgTheme,

@@ -85,6 +85,7 @@ export function ShelfQrPortal({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
+  const [previewProduct, setPreviewProduct] = useState<ShopProduct | null>(null);
   const QR_PAGE_SIZE = 24;
   const [visibleLimit, setVisibleLimit] = useState(QR_PAGE_SIZE);
   const loadMoreQrRef = useRef<HTMLDivElement | null>(null);
@@ -762,13 +763,21 @@ export function ShelfQrPortal({
                               {/* Product Thumbnail + Title & Quiet Metadata */}
                               <div className="flex items-start gap-3 min-w-0 flex-1">
                                 {p.image_url && (
-                                  <img
-                                    src={p.image_url}
-                                    alt={p.name}
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="w-12 h-12 rounded-xl object-cover border border-[#eadbc8] shrink-0 bg-[#FAF6F0]"
-                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewProduct(p)}
+                                    className="w-12 h-12 rounded-xl overflow-hidden border border-[#eadbc8] shrink-0 bg-[#FAF6F0] cursor-pointer hover:border-[#5FB894] active:scale-95 transition select-none"
+                                    aria-label={`ขยายดูรูปสินค้า ${p.name}`}
+                                  >
+                                    <img
+                                      src={p.image_url}
+                                      alt={p.name}
+                                      loading="lazy"
+                                      decoding="async"
+                                      draggable={false}
+                                      className="w-full h-full object-cover pointer-events-none select-none"
+                                    />
+                                  </button>
                                 )}
                                 <div className="min-w-0 flex-1">
                                   <div className="text-sm sm:text-base font-bold text-[#4a3a30] leading-snug">
@@ -917,6 +926,52 @@ export function ShelfQrPortal({
         >
           สอบถามได้นะคะ 💬
         </button>
+      )}
+
+      {/* Protected product photo preview modal */}
+      {previewProduct && previewProduct.image_url && (
+        <div
+          className="fixed inset-0 z-50 bg-[#2b2019]/75 flex items-center justify-center p-4"
+          onClick={() => setPreviewProduct(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`รูปสินค้า ${previewProduct.name}`}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-[#FAF6F0] border-2 border-[#5FB894] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-white border-b border-[#eadbc8] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#4a3a30] truncate">
+                  {previewProduct.name}
+                </div>
+                <div className="text-xs font-extrabold text-[#D96B43] tabular-nums">
+                  {previewProduct.price.toLocaleString('th-TH')} บาท
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProduct(null)}
+                className="w-8 h-8 rounded-xl border border-[#e2d2be] bg-[#FAF6F0] flex items-center justify-center text-[#6b4f3f] hover:bg-[#efe5d8] shrink-0 cursor-pointer"
+                aria-label="ปิดรูปสินค้า"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div
+              onClick={() => setPreviewProduct(null)}
+              className="p-4 flex items-center justify-center bg-white cursor-pointer select-none"
+            >
+              <img
+                src={previewProduct.image_url}
+                alt={previewProduct.name}
+                draggable={false}
+                className="max-h-[60vh] w-auto max-w-full rounded-2xl object-contain pointer-events-none select-none"
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Real Camera Barcode Price Scanner Modal (lazy-loaded on demand) */}

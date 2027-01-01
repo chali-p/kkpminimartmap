@@ -7237,7 +7237,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
             .map(
               (p) =>
                 `<div class="card">${
-                  p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy" decoding="async">` : '<div class="ic">🧺</div>'
+                  p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy" decoding="async" draggable="false">` : '<div class="ic">🧺</div>'
                 }<div>${esc(p.name)}</div><small>${esc(p.size)}</small><h3>${esc(p.price)} บาท</h3>${
                   p.barcode ? `<small>บาร์โค้ด ${esc(p.barcode)}</small>` : ''
                 }</div>`

@@ -7,6 +7,12 @@ import {
   getTodayBangkokYmd,
   rollGachaponStars,
 } from '../member/gachaponStore';
+import {
+  HOUSE_FURNITURE_CATALOG,
+  HouseFurnitureId,
+  HouseFurnitureMeta,
+  rollUnownedHouseFurniture,
+} from '../member/houseStore';
 import { Member } from '../member/memberStore';
 import { ChibiPortrait } from './ChibiPortrait';
 
@@ -17,13 +23,25 @@ interface GachaponModalProps {
   onClose: () => void;
   onOpenMemberSignup: () => void;
   onVerifyMemberPin: (pin: string) => Promise<{ ok: boolean; error?: string }>;
-  onRecordSpinReward: (pin: string, wonStars: 1 | 2 | 3, dateYmd: string) => Promise<void>;
+  onRecordSpinReward: (
+    pin: string,
+    wonStars: 1 | 2 | 3,
+    dateYmd: string,
+    bonusFurnitureId?: HouseFurnitureId
+  ) => Promise<void>;
   onUnlockDressUpItem: (pin: string, item: DressUpItemMeta) => Promise<{ ok: boolean; error?: string }>;
   onToggleEquipDressUp: (pin: string, item: DressUpItemMeta) => Promise<void>;
+  onUnlockHouseFurniture: (
+    pin: string,
+    item: HouseFurnitureMeta,
+    customCost?: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onToggleFurnitureVisibility: (pin: string, furnitureId: HouseFurnitureId) => void;
+  onEnterHouse3D: () => void;
   onTrigger3DSpinAnim: () => void;
 }
 
-type ModalTab = 'spin' | 'shop';
+type ModalTab = 'spin' | 'shop' | 'furniture';
 
 function StarIcon({ filled = true, className = 'w-4 h-4' }: { filled?: boolean; className?: string }) {
   return (
@@ -87,6 +105,9 @@ export function GachaponModal({
   onRecordSpinReward,
   onUnlockDressUpItem,
   onToggleEquipDressUp,
+  onUnlockHouseFurniture,
+  onToggleFurnitureVisibility,
+  onEnterHouse3D,
   onTrigger3DSpinAnim,
 }: GachaponModalProps) {
   const [pinInput, setPinInput] = useState('');
@@ -98,8 +119,10 @@ export function GachaponModal({
   const [shopSlot, setShopSlot] = useState<DressUpSlot>('head');
   const [spinning, setSpinning] = useState(false);
   const [wonStars, setWonStars] = useState<1 | 2 | 3 | null>(null);
+  const [wonFurniture, setWonFurniture] = useState<HouseFurnitureMeta | null>(null);
   const [showLimitRule, setShowLimitRule] = useState(false);
   const [shopNotice, setShopNotice] = useState<string | null>(null);
+  const [furnitureNotice, setFurnitureNotice] = useState<string | null>(null);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
 
   const spinTimerRef = useRef<number | null>(null);
@@ -112,9 +135,11 @@ export function GachaponModal({
       }
       setSpinning(false);
       setWonStars(null);
+      setWonFurniture(null);
       setShowLimitRule(false);
       setPinError(null);
       setShopNotice(null);
+      setFurnitureNotice(null);
       setVerifiedPin(null);
       setPinInput('');
       setTab('spin');
@@ -179,16 +204,24 @@ export function GachaponModal({
     setShowLimitRule(false);
     setSpinning(true);
     setWonStars(null);
+    setWonFurniture(null);
     setShopNotice(null);
     onTrigger3DSpinAnim();
 
     const reward = rollGachaponStars();
     const spinDate = getTodayBangkokYmd();
+    // Surprise house furniture capsule drop on daily spin (guaranteed on first furniture, 70% otherwise)
+    const shouldDropFurniture =
+      activeMember.ownedFurniture.length === 0 || Math.random() < 0.7;
+    const droppedFurniture = shouldDropFurniture
+      ? rollUnownedHouseFurniture(activeMember.ownedFurniture)
+      : null;
 
     spinTimerRef.current = window.setTimeout(async () => {
       spinTimerRef.current = null;
-      await onRecordSpinReward(activeMember.pin, reward, spinDate);
+      await onRecordSpinReward(activeMember.pin, reward, spinDate, droppedFurniture?.id);
       setWonStars(reward);
+      setWonFurniture(droppedFurniture);
       setSpinning(false);
     }, 1250);
   };
@@ -212,6 +245,47 @@ export function GachaponModal({
     setShopNotice(null);
     await onToggleEquipDressUp(activeMember.pin, item);
     setBusyItemId(null);
+  };
+
+  const handleRollFurnitureCapsule = async () => {
+    if (!activeMember || busyItemId || spinning) return;
+    const nextItem = rollUnownedHouseFurniture(activeMember.ownedFurniture);
+    if (!nextItem) {
+      setFurnitureNotice('คุณสะสมเฟอร์นิเจอร์ครบทุกชิ้นแล้วค่ะ!');
+      return;
+    }
+    if (activeMember.stars < 2) {
+      setFurnitureNotice('ต้องใช้ 2 ดาวในการสุ่มกาชาปองเฟอร์นิเจอร์ค่ะ');
+      return;
+    }
+    setSpinning(true);
+    setFurnitureNotice(null);
+    onTrigger3DSpinAnim();
+    spinTimerRef.current = window.setTimeout(async () => {
+      spinTimerRef.current = null;
+      const res = await onUnlockHouseFurniture(activeMember.pin, nextItem, 2);
+      setSpinning(false);
+      if (!res.ok) {
+        setFurnitureNotice(res.error || 'ไม่สามารถสุ่มเฟอร์นิเจอร์ได้');
+      } else {
+        setFurnitureNotice(
+          `สุ่มได้ "${nextItem.name}" (${nextItem.roomLabel}) วางในบ้าน 3D ให้อัตโนมัติแล้วค่ะ!`
+        );
+      }
+    }, 900);
+  };
+
+  const handleUnlockFurnitureDirect = async (item: HouseFurnitureMeta) => {
+    if (!activeMember || busyItemId) return;
+    setBusyItemId(item.id);
+    setFurnitureNotice(null);
+    const res = await onUnlockHouseFurniture(activeMember.pin, item);
+    setBusyItemId(null);
+    if (!res.ok) {
+      setFurnitureNotice(res.error || 'ไม่สามารถแลกเฟอร์นิเจอร์ชิ้นนี้ได้');
+    } else {
+      setFurnitureNotice(`ได้รับ "${item.name}" แล้ว! แสดงในห้อง${item.roomLabel}อัตโนมัติค่ะ`);
+    }
   };
 
   return (
@@ -334,28 +408,39 @@ export function GachaponModal({
           /* Authenticated Member View: Spin + Avatar Dress-Up Shop */
           <div className="p-4 sm:p-5 space-y-4">
             {/* Segmented Mode Switch */}
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#EFE6DC]">
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#EFE6DC]">
               <button
                 type="button"
                 onClick={() => setTab('spin')}
-                className={`py-2 px-3 rounded-xl text-[13.5px] font-bold transition cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[12.5px] font-bold transition cursor-pointer ${
                   tab === 'spin'
                     ? 'bg-white text-[#4a3a30] shadow-sm'
                     : 'text-[#7c6658] hover:text-[#4a3a30]'
                 }`}
               >
-                หมุนกาชาปอง
+                หมุนรายวัน
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('furniture')}
+                className={`py-2 px-2 rounded-xl text-[12.5px] font-bold transition cursor-pointer ${
+                  tab === 'furniture'
+                    ? 'bg-white text-[#1f6b4e] shadow-sm'
+                    : 'text-[#7c6658] hover:text-[#4a3a30]'
+                }`}
+              >
+                🛋️ ของแต่งบ้าน
               </button>
               <button
                 type="button"
                 onClick={() => setTab('shop')}
-                className={`py-2 px-3 rounded-xl text-[13.5px] font-bold transition cursor-pointer ${
+                className={`py-2 px-2 rounded-xl text-[12.5px] font-bold transition cursor-pointer ${
                   tab === 'shop'
                     ? 'bg-white text-[#4a3a30] shadow-sm'
                     : 'text-[#7c6658] hover:text-[#4a3a30]'
                 }`}
               >
-                แลกของแต่งตัวละคร
+                แต่งตัวละคร
               </button>
             </div>
 
@@ -429,13 +514,27 @@ export function GachaponModal({
                       <div className="text-[12.5px] text-[#8a6a2a]">
                         ยอดดาวสะสมปัจจุบัน: {activeMember.stars} ดาว
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setTab('shop')}
-                        className="mt-1 inline-flex items-center justify-center px-4 py-1.5 rounded-xl bg-[#5FB894] text-white text-[12.5px] font-bold hover:brightness-95 transition cursor-pointer"
-                      >
-                        ไปแลกของแต่งตัวละคร
-                      </button>
+                      {wonFurniture && (
+                        <div className="rounded-xl bg-[#eefaf4] border border-[#8fd3b7] px-3 py-2 text-[12.5px] font-bold text-[#1f6b4e]">
+                          🎁 โบนัสกาชาปอง! ได้เฟอร์นิเจอร์บ้าน &ldquo;{wonFurniture.name}&rdquo; ({wonFurniture.roomLabel})
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setTab('furniture')}
+                          className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl bg-[#5FB894] text-white text-[12px] font-bold hover:brightness-95 transition cursor-pointer"
+                        >
+                          🛋️ สุ่ม/ดูของแต่งบ้าน
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTab('shop')}
+                          className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-xl bg-white border border-[#dccab5] text-[#4a3a30] text-[12px] font-bold hover:bg-[#f7f0e8] transition cursor-pointer"
+                        >
+                          แลกของแต่งตัวละคร
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="w-full space-y-2">
@@ -491,6 +590,137 @@ export function GachaponModal({
                       </div>
                     )}
                   </div>
+                </div>
+              </div>
+            ) : tab === 'furniture' ? (
+              /* House Furniture Gachapon Tab */
+              <div className="space-y-3.5">
+                <div className="rounded-3xl bg-white border-2 border-[#cbe9dc] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-[14.5px] font-bold text-[#245943]">
+                        ตู้สุ่มเฟอร์นิเจอร์บ้าน 3D
+                      </h3>
+                      <p className="text-[11.5px] text-[#5c786a]">
+                        สะสมแล้ว {activeMember.ownedFurniture.length} / {HOUSE_FURNITURE_CATALOG.length} ชิ้น · ของที่ได้จะปรากฏในบ้านอัตโนมัติ
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onEnterHouse3D();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#D96B43] text-white text-[11.5px] font-bold hover:brightness-95 transition shrink-0 cursor-pointer"
+                    >
+                      🏠 ไปดูในบ้าน
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        spinning ||
+                        activeMember.stars < 2 ||
+                        activeMember.ownedFurniture.length >= HOUSE_FURNITURE_CATALOG.length
+                      }
+                      onClick={() => void handleRollFurnitureCapsule()}
+                      className="flex-1 py-2.5 px-4 rounded-2xl bg-[#5FB894] text-white text-[13px] font-bold hover:brightness-95 transition cursor-pointer disabled:bg-[#dfd5cc] disabled:text-[#8a796e] disabled:cursor-not-allowed"
+                    >
+                      {spinning
+                        ? 'กำลังสุ่มกาชาปอง...'
+                        : activeMember.ownedFurniture.length >= HOUSE_FURNITURE_CATALOG.length
+                          ? '🎉 สะสมเฟอร์นิเจอร์ครบทุกชิ้นแล้ว'
+                          : '🎁 สุ่มกาชาปองเฟอร์นิเจอร์ (ใช้ 2 ดาว · ไม่ซ้ำ)'}
+                    </button>
+                  </div>
+
+                  {furnitureNotice && (
+                    <p className="text-[12px] font-bold text-[#1f6b4e] bg-[#eefaf4] border border-[#9fdac0] px-3 py-2 rounded-xl">
+                      {furnitureNotice}
+                    </p>
+                  )}
+                </div>
+
+                {/* Furniture Collection & Direct Star Redeem */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {HOUSE_FURNITURE_CATALOG.map((item) => {
+                    const owned = activeMember.ownedFurniture.includes(item.id);
+                    const hidden = activeMember.hiddenFurniture.includes(item.id);
+                    const roomUnlocked = activeMember.unlockedRooms.includes(item.room);
+                    const canAfford = activeMember.stars >= item.cost;
+                    const isBusy = busyItemId === item.id;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-2xl p-3 border-2 transition flex items-start gap-3 ${
+                          owned
+                            ? 'bg-[#F0FAF5] border-[#5FB894]'
+                            : 'bg-white border-[#ece0d5]'
+                        }`}
+                      >
+                        <div
+                          className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-[#e2d4c6] text-base font-bold"
+                          style={{ backgroundColor: `${item.swatch}33`, color: '#4a3a30' }}
+                        >
+                          {item.id === 'sofa' && '🛋️'}
+                          {item.id === 'tv' && '📺'}
+                          {item.id === 'rug' && '🧶'}
+                          {item.id === 'lamp' && '💡'}
+                          {item.id === 'fridge' && '🧊'}
+                          {item.id === 'bathtub' && '🛁'}
+                          {item.id === 'sink' && '🪥'}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[13px] font-bold text-[#4a3a30] truncate">
+                            {item.name}
+                          </div>
+                          <div className="text-[11px] text-[#7a6355]">
+                            วางใน: {item.roomLabel}
+                            {!roomUnlocked && ' (ยังล็อกห้อง)'}
+                          </div>
+                          {item.actionHint && (
+                            <div className="text-[10.5px] font-semibold text-[#2d7a5a]">
+                              ✨ {item.actionHint}
+                            </div>
+                          )}
+
+                          {owned ? (
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span className="text-[11px] font-semibold text-[#3f8f6e]">
+                                {hidden ? 'ซ่อนอยู่' : 'แสดงในบ้าน'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onToggleFurnitureVisibility(activeMember.pin, item.id)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-[#8fd3b7] text-[#1f6b4e] text-[11px] font-bold hover:bg-[#e5f6ee] cursor-pointer"
+                              >
+                                {hidden ? 'แสดงในบ้าน' : 'ซ่อนไว้'}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span className="inline-flex items-center gap-1 text-[11.5px] font-bold text-[#8a6518] tabular-nums">
+                                <StarIcon filled className="w-3.5 h-3.5" />
+                                {item.cost} ดาว
+                              </span>
+                              <button
+                                type="button"
+                                disabled={!canAfford || isBusy}
+                                onClick={() => void handleUnlockFurnitureDirect(item)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#E885A3] text-white hover:brightness-95 transition cursor-pointer disabled:bg-[#e7dcd2] disabled:text-[#9c887b] disabled:cursor-not-allowed"
+                              >
+                                {canAfford ? `แลก ${item.cost} ดาว` : 'ดาวไม่พอ'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ) : (

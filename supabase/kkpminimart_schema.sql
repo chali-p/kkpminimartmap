@@ -279,3 +279,62 @@ begin
   end loop;
 end;
 $$;
+
+-- ============================================================================
+-- 9. Table: shop_members (บ้าน 3D หลังเดียว ปลดล็อกสกิลห้อง & เฟอร์นิเจอร์กาชาปอง)
+-- คอลัมน์หลัก: referral_code, invited_by, invited_count, unlocked_rooms, owned_furniture
+-- ============================================================================
+create table if not exists public.shop_members (
+  pin text primary key,
+  name text not null default 'สมาชิก',
+  member_no text not null default 'KK-0001',
+  referral_code text unique not null,
+  invited_by text null,
+  invited_count integer not null default 0 check (invited_count >= 0),
+  unlocked_rooms text[] not null default '{"bedroom"}',
+  owned_furniture text[] not null default '{}',
+  hidden_furniture text[] not null default '{}',
+  updated_at timestamptz not null default now()
+);
+
+alter table public.shop_members add column if not exists unlocked_rooms text[] not null default '{"bedroom"}';
+alter table public.shop_members add column if not exists owned_furniture text[] not null default '{}';
+alter table public.shop_members add column if not exists hidden_furniture text[] not null default '{}';
+
+create index if not exists idx_shop_members_referral_code on public.shop_members (upper(referral_code));
+
+drop trigger if exists trg_shop_members_updated_at on public.shop_members;
+create trigger trg_shop_members_updated_at
+  before update on public.shop_members
+  for each row execute function public.kkp_set_updated_at();
+
+grant select, insert, update, delete on table public.shop_members to anon, authenticated;
+alter table public.shop_members enable row level security;
+
+drop policy if exists "kkp_members_select" on public.shop_members;
+create policy "kkp_members_select" on public.shop_members
+  for select to anon, authenticated using (true);
+
+drop policy if exists "kkp_members_insert" on public.shop_members;
+create policy "kkp_members_insert" on public.shop_members
+  for insert to anon, authenticated with check (true);
+
+drop policy if exists "kkp_members_update" on public.shop_members;
+create policy "kkp_members_update" on public.shop_members
+  for update to anon, authenticated using (true) with check (true);
+
+alter table public.shop_members replica identity full;
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'shop_members'
+  ) then
+    alter publication supabase_realtime add table public.shop_members;
+  end if;
+end;
+$$;
+

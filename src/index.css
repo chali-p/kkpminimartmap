@@ -623,3 +623,28 @@
   }
 }
 
+/* Customer-only anti-copy & image save/drag protection (inactive in Staff/Admin mode; screenshots remain allowed) */
+.kk-customer-protect,
+.kk-customer-protect * {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.kk-customer-protect input,
+.kk-customer-protect textarea,
+.kk-customer-protect [contenteditable="true"] {
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+.kk-customer-protect img {
+  pointer-events: none;
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
