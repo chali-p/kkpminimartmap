@@ -20,7 +20,7 @@ import {
   resolveActiveFestival,
   type ConcreteFestivalId,
 } from './festivalCalendar';
-import { SHOP_PROMPTPAY_DISPLAY, drawCounterMonitorScreen } from './promptPayQr';
+import { drawCounterMonitorScreen } from './promptPayQr';
 
 export type { HoveredShelfInfo };
 
@@ -7732,17 +7732,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         id: it.id,
         code: paymentQrEnabledFlag ? 'QR จ่ายเงิน' : 'เคาน์เตอร์',
         title: paymentQrEnabledFlag
-          ? 'คิวอาร์โค้ดรับเงิน (พร้อมเพย์)'
+          ? 'คิวอาร์โค้ดรับเงิน'
           : 'จอคอมเคาเตอร์ (ปิด QR รับเงินอยู่)',
-        categoryLabel: paymentQrEnabledFlag
-          ? `พร้อมเพย์ ${SHOP_PROMPTPAY_DISPLAY}`
-          : 'โหมดพนักงาน · ตั้งค่าคิวอาร์รับเงิน',
+        categoryLabel: paymentQrEnabledFlag ? 'พร้อมเพย์' : 'โหมดพนักงาน',
         itemType: it.type,
         hoveredLevel: null,
         rows: null,
         summary: paymentQrEnabledFlag
-          ? 'คลิกที่จอคอมเคาเตอร์เพื่อขยายสแกนจ่ายเงิน หรือพิมพ์ป้าย A4'
-          : 'คลิกเพื่อเปิดโหมดคิวอาร์โค้ดรับเงิน หรือสั่งพิมพ์ป้าย A4',
+          ? 'คลิกเพื่อเปิดคิวอาร์โค้ดรับเงิน'
+          : 'คลิกเพื่อตั้งค่าคิวอาร์โค้ดรับเงิน',
         products: [],
         x: e.clientX,
         y: e.clientY,

@@ -15,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { QuickPasteProductsModal } from './QuickPasteProductsModal';
 import { ShelfBarcodePdfPanel } from './ShelfBarcodePdfPanel';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
 import { getCategoriesForShelf } from '../shop3d/catalogStore';
@@ -100,6 +101,8 @@ export function StockRoomShelfModal({
   const [previewRows, setPreviewRows] = useState<ParsedImportRow[]>([]);
   const [importError, setImportError] = useState<string | null>(null);
   const [importSuccessMsg, setImportSuccessMsg] = useState<string | null>(null);
+  const [quickPasteOpen, setQuickPasteOpen] = useState(false);
+  const [quickPasteSuccessMsg, setQuickPasteSuccessMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draftNameRef = useRef<HTMLInputElement | null>(null);
 
@@ -123,6 +126,8 @@ export function StockRoomShelfModal({
     setPreviewRows([]);
     setImportError(null);
     setImportSuccessMsg(null);
+    setQuickPasteOpen(false);
+    setQuickPasteSuccessMsg(null);
   }, [item]);
 
   const zoneProducts = useMemo(() => {
@@ -260,6 +265,52 @@ export function StockRoomShelfModal({
     }
     setDraftStock('10');
     draftNameRef.current?.focus();
+  };
+
+  const handleConfirmQuickPaste = (payload: {
+    rows: Array<{ name: string; price: number }>;
+    shelfLevel: number | null;
+    k1Door: K1DoorNumber;
+    k1Tier: K1TierNumber;
+  }) => {
+    if (payload.rows.length === 0) return;
+
+    const targetCategory = isK1
+      ? K1_DOOR_CATEGORY_MAP[payload.k1Door]
+      : selectedCategory || activeCategoryLabel;
+
+    const timestamp = Date.now().toString(36);
+    const createdProducts: ShopProduct[] = payload.rows.map((row, idx) => ({
+      id: `qpaste-${timestamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      name: row.name,
+      size: '',
+      price: Math.max(0, Number(row.price) || 0),
+      zone: zoneCode,
+      category: targetCategory,
+      shelf_level: isK1 ? payload.k1Door : payload.shelfLevel,
+      fridge_tier: isK1 ? payload.k1Tier : null,
+      barcode: '',
+      image_url: '',
+      hidden: false,
+      stock: 10,
+    }));
+
+    if (!isK1 && targetCategory) {
+      onAddCategory(zoneCode, targetCategory);
+    }
+
+    onSaveProducts([...products, ...createdProducts]);
+    setQuickPasteOpen(false);
+    setQuickPasteSuccessMsg(
+      `บันทึกสินค้าเข้าเชลฟ์ ${zoneCode} เรียบร้อยแล้ว ${createdProducts.length} รายการ`
+    );
+
+    if (!isK1) {
+      setSelectedCategory(targetCategory);
+      setTab('products');
+    } else if (tab !== 'products') {
+      setTab('products');
+    }
   };
 
   const handleUpdateProduct = (productId: string, patch: Partial<ShopProduct>) => {
@@ -479,6 +530,18 @@ export function StockRoomShelfModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {tab === 'categories' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickPasteSuccessMsg(null);
+                  setQuickPasteOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#fff3e6] border border-[#e8a86b] text-[#a34d14] text-xs font-extrabold hover:bg-[#ffe8d1] transition whitespace-nowrap cursor-pointer"
+              >
+                ⚡ เพิ่มรวดเดียว (วางข้อความ)
+              </button>
+            )}
             {onOpenAllShopSheet && (
               <button
                 type="button"
@@ -711,6 +774,23 @@ export function StockRoomShelfModal({
                 </div>
               )}
 
+              {quickPasteSuccessMsg && (
+                <div className="px-4 py-2.5 rounded-2xl bg-[#eaf8f1] border border-[#5FB894] text-xs sm:text-sm font-bold text-[#1f6b4e] flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2">
+                    <Check className="w-4 h-4 shrink-0" />
+                    {quickPasteSuccessMsg}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickPasteSuccessMsg(null)}
+                    className="p-1 rounded-lg hover:bg-[#d7f0e3] text-[#1f6b4e] cursor-pointer"
+                    aria-label="ปิดข้อความแจ้งเตือน"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* Quick Add Form (supports barcode scanner Enter key) */}
               <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] space-y-2.5">
                 <div className="text-xs font-bold text-[#5FB894]">
@@ -729,7 +809,13 @@ export function StockRoomShelfModal({
                     }}
                     placeholder="ชื่อสินค้า *"
                     className={`${
-                      isK1 ? 'sm:col-span-3' : 'sm:col-span-4'
+                      isK1
+                        ? stockCountingEnabled
+                          ? 'sm:col-span-4'
+                          : 'sm:col-span-5'
+                        : stockCountingEnabled
+                        ? 'sm:col-span-5'
+                        : 'sm:col-span-6'
                     } px-3 py-2 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-sm focus:outline-none focus:border-[#5FB894]`}
                   />
                   <input
@@ -803,22 +889,11 @@ export function StockRoomShelfModal({
                       className="sm:col-span-1 px-2.5 py-2 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-sm tabular-nums focus:outline-none focus:border-[#5FB894]"
                     />
                   )}
-                  <button
-                    type="button"
-                    onClick={handleAddProduct}
-                    disabled={!draftName.trim()}
-                    className={`${
-                      stockCountingEnabled ? 'sm:col-span-1' : 'sm:col-span-2'
-                    } inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 disabled:opacity-45 whitespace-nowrap cursor-pointer`}
-                  >
-                    <Plus className="w-4 h-4" />
-                    เพิ่ม
-                  </button>
                 </div>
 
-                {/* Optional auto-compressed photo upload for new product */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#f3eadf]">
-                  <div className="flex items-center gap-2">
+                {/* Action Row: Photo upload + Normal Add Button + Quick Paste Bulk Add Button */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#f3eadf]">
+                  <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FAF6F0] border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer">
                       <Camera className="w-3.5 h-3.5 text-[#5FB894]" />
                       {uploadingImageKey === '__draft__'
@@ -855,12 +930,34 @@ export function StockRoomShelfModal({
                         </button>
                       </div>
                     )}
+                    {imageCompressNote && (
+                      <span className="text-[11px] font-semibold text-[#1f6b4e]">
+                        {imageCompressNote}
+                      </span>
+                    )}
                   </div>
-                  {imageCompressNote && (
-                    <span className="text-[11px] font-semibold text-[#1f6b4e]">
-                      {imageCompressNote}
-                    </span>
-                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={handleAddProduct}
+                      disabled={!draftName.trim()}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#5FB894] text-white text-xs font-bold hover:brightness-95 disabled:opacity-45 whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      เพิ่มสินค้า
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickPasteSuccessMsg(null);
+                        setQuickPasteOpen(true);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#fff3e6] border-2 border-[#D96B43] text-[#a34d14] text-xs font-extrabold hover:bg-[#ffe8d1] active:scale-[0.98] transition whitespace-nowrap cursor-pointer"
+                    >
+                      ⚡ เพิ่มรวดเดียว (วางข้อความ)
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1287,6 +1384,31 @@ export function StockRoomShelfModal({
           )}
         </div>
       </div>
+
+      <QuickPasteProductsModal
+        open={quickPasteOpen}
+        zoneCode={zoneCode}
+        shelfName={item.name || `เชลฟ์ ${zoneCode}`}
+        isK1={isK1}
+        defaultCategory={activeCategoryLabel}
+        defaultShelfLevel={!isK1 && draftLevel ? Number(draftLevel) : null}
+        defaultK1Door={
+          k1DoorFilter !== 'all'
+            ? k1DoorFilter
+            : draftLevel === '2'
+            ? 2
+            : draftLevel === '3'
+            ? 3
+            : 1
+        }
+        defaultK1Tier={
+          k1TierFilter !== 'all'
+            ? k1TierFilter
+            : (Math.min(5, Math.max(1, Number(draftTier) || 1)) as K1TierNumber)
+        }
+        onConfirmSave={handleConfirmQuickPaste}
+        onClose={() => setQuickPasteOpen(false)}
+      />
     </div>
   );
 }

@@ -294,28 +294,28 @@ export function drawCounterMonitorScreen(
     return;
   }
 
-  // Payment QR ON: Clean PromptPay blue/white monitor screen
+  // Payment QR ON: Clean PromptPay blue/white monitor screen (QR only, phone hidden)
   ctx.fillStyle = '#f4f8fc';
   ctx.fillRect(0, 0, w, h);
 
   // PromptPay Navy Header
   ctx.fillStyle = '#113566';
-  ctx.fillRect(0, 0, w, h * 0.21);
+  ctx.fillRect(0, 0, w, h * 0.2);
 
   // Small accent stripe
   ctx.fillStyle = '#00a6e6';
-  ctx.fillRect(0, h * 0.21, w, h * 0.025);
+  ctx.fillRect(0, h * 0.2, w, h * 0.024);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = `700 ${Math.round(h * 0.095)}px ${fontStack}`;
+  ctx.font = `700 ${Math.round(h * 0.09)}px ${fontStack}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('Thai QR Payment · พร้อมเพย์', w / 2, h * 0.105);
+  ctx.fillText('Thai QR Payment · พร้อมเพย์', w / 2, h * 0.1);
 
-  // Left: Real scannable PromptPay QR code in crisp white card
-  const qrCardSize = Math.round(h * 0.66);
-  const qrCardX = Math.round(w * 0.055);
-  const qrCardY = Math.round(h * 0.28);
+  // Centered large scannable PromptPay QR code in crisp white card
+  const qrCardSize = Math.round(h * 0.69);
+  const qrCardX = Math.round((w - qrCardSize) / 2);
+  const qrCardY = Math.round(h * 0.265);
 
   ctx.save();
   drawRoundedRectPath(ctx, qrCardX, qrCardY, qrCardSize, qrCardSize, 12);
@@ -336,39 +336,6 @@ export function drawCounterMonitorScreen(
     qrCardSize - qrPad * 2,
     1
   );
-
-  // Right: PromptPay details & scan instruction
-  const rightX = qrCardX + qrCardSize + Math.round(w * 0.045);
-  const rightW = w - rightX - Math.round(w * 0.045);
-  const rightCx = rightX + rightW / 2;
-
-  ctx.fillStyle = '#113566';
-  ctx.font = `700 ${Math.round(h * 0.09)}px ${fontStack}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('สแกนจ่ายเงิน', rightCx, h * 0.40, rightW);
-
-  // Mint PromptPay number pill
-  ctx.save();
-  drawRoundedRectPath(ctx, rightX, h * 0.49, rightW, h * 0.17, 12);
-  ctx.fillStyle = '#e7f4ff';
-  ctx.fill();
-  ctx.strokeStyle = '#8ec0eb';
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-  ctx.restore();
-
-  ctx.fillStyle = '#0f3d75';
-  ctx.font = `700 ${Math.round(h * 0.085)}px ${fontStack}`;
-  ctx.fillText(SHOP_PROMPTPAY_DISPLAY, rightCx, h * 0.575, rightW - 14);
-
-  ctx.fillStyle = '#4a5d73';
-  ctx.font = `600 ${Math.round(h * 0.062)}px ${fontStack}`;
-  ctx.fillText('รองรับทุกธนาคาร', rightCx, h * 0.74, rightW);
-
-  ctx.fillStyle = '#1f6b4e';
-  ctx.font = `700 ${Math.round(h * 0.062)}px ${fontStack}`;
-  ctx.fillText('คลิกจอเพื่อขยายสแกน', rightCx, h * 0.85, rightW);
 }
 
 /**
@@ -389,7 +356,6 @@ export async function downloadPaymentQrPdf(options: {
   const showShopName = Boolean(options.showShopName);
   const spec = getPaymentQrA4Spec(options.size);
   const payload = buildPromptPayPayload(phone, amount);
-  const displayPhone = formatThaiPhoneDisplay(phone);
 
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready.catch(() => {});
@@ -447,8 +413,8 @@ export async function downloadPaymentQrPdf(options: {
       ctx.restore();
 
       // Compact PromptPay header bar
-      const hdrY = yMm + 11.2;
-      const hdrH = 9.5;
+      const hdrY = yMm + 11.4;
+      const hdrH = 9.8;
       ctx.save();
       drawRoundedRectPath(ctx, mm(xMm + 3), mm(hdrY), mm(wMm - 6), mm(hdrH), mm(2.2));
       ctx.fillStyle = '#113566';
@@ -461,63 +427,39 @@ export async function downloadPaymentQrPdf(options: {
       ctx.textBaseline = 'middle';
       ctx.fillText('THAI QR · พร้อมเพย์', mm(cxMm), mm(hdrY + hdrH / 2), mm(wMm - 8));
 
-      // Scan title
-      ctx.fillStyle = '#113566';
-      ctx.font = `700 ${mm(3.6)}px ${fontStack}`;
-      ctx.fillText('สแกนจ่ายเงิน', mm(cxMm), mm(yMm + 25.4));
-
-      // Crisp QR Box
-      const qrBox = 38;
+      // Crisp QR Box (larger & cleaner without phone pill)
+      const qrBox = 44;
       const qrX = cxMm - qrBox / 2;
-      const qrY = yMm + 29.2;
+      const qrY = yMm + 25.2;
       ctx.save();
-      drawRoundedRectPath(ctx, mm(qrX), mm(qrY), mm(qrBox), mm(qrBox), mm(2.4));
+      drawRoundedRectPath(ctx, mm(qrX), mm(qrY), mm(qrBox), mm(qrBox), mm(2.6));
       ctx.fillStyle = '#ffffff';
       ctx.fill();
       ctx.strokeStyle = '#c9dcf0';
       ctx.lineWidth = mm(0.45);
       ctx.stroke();
       ctx.restore();
-      drawQrMatrixToCanvas(ctx, payload, mm(qrX + 2.2), mm(qrY + 2.2), mm(qrBox - 4.4), 2);
+      drawQrMatrixToCanvas(ctx, payload, mm(qrX + 2.4), mm(qrY + 2.4), mm(qrBox - 4.8), 2);
 
-      // Phone pill
-      const pillW = 46;
-      const pillH = 8.2;
-      const pillY = qrY + qrBox + 3.2;
-      ctx.save();
-      drawRoundedRectPath(ctx, mm(cxMm - pillW / 2), mm(pillY), mm(pillW), mm(pillH), mm(2.2));
-      ctx.fillStyle = '#eef6ff';
-      ctx.fill();
-      ctx.strokeStyle = '#8cbce8';
-      ctx.lineWidth = mm(0.4);
-      ctx.stroke();
-      ctx.restore();
+      // Scan caption / optional amount
+      const bottomY = qrY + qrBox + 6.8;
+      ctx.fillStyle = '#113566';
+      ctx.font = `700 ${mm(3.8)}px ${fontStack}`;
+      ctx.fillText('สแกนจ่ายเงิน', mm(cxMm), mm(bottomY), mm(wMm - 5));
 
-      ctx.fillStyle = '#0f3d75';
-      ctx.font = `700 ${mm(3.75)}px ${fontStack}`;
-      ctx.fillText(displayPhone, mm(cxMm), mm(pillY + pillH / 2), mm(pillW - 3));
-
-      // Bottom caption / amount
-      const bottomY = pillY + pillH + 4.0;
       if (amount !== null) {
         ctx.fillStyle = '#D96B43';
-        ctx.font = `700 ${mm(3.2)}px ${fontStack}`;
+        ctx.font = `700 ${mm(3.4)}px ${fontStack}`;
         ctx.fillText(
           `${amount.toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท`,
           mm(cxMm),
-          mm(bottomY),
+          mm(bottomY + 5.2),
           mm(wMm - 5)
         );
-      } else {
-        ctx.fillStyle = '#1f6b4e';
-        ctx.font = `700 ${mm(2.7)}px ${fontStack}`;
-        ctx.fillText('รองรับทุกธนาคาร', mm(cxMm), mm(bottomY), mm(wMm - 5));
-      }
-
-      if (showShopName) {
+      } else if (showShopName) {
         ctx.fillStyle = '#7a6252';
-        ctx.font = `600 ${mm(2.3)}px ${fontStack}`;
-        ctx.fillText('kookkikminimart', mm(cxMm), mm(yMm + hMm - 3.6), mm(wMm - 6));
+        ctx.font = `600 ${mm(2.6)}px ${fontStack}`;
+        ctx.fillText('kookkikminimart', mm(cxMm), mm(yMm + hMm - 4.8), mm(wMm - 6));
       }
     } else if (options.size === 'medium') {
       // Medium (2 per A4): Clean landscape counter standee card (190 x 135.5 mm)
@@ -535,8 +477,8 @@ export async function downloadPaymentQrPdf(options: {
       ctx.fillText('THAI QR PAYMENT · พร้อมเพย์', mm(xMm + wMm / 2), mm(yMm + 2 + headerH / 2));
 
       // Left: Large QR box
-      const qrBox = 90;
-      const qrX = xMm + 12;
+      const qrBox = 94;
+      const qrX = xMm + 14;
       const qrY = yMm + headerH + (hMm - headerH - qrBox) / 2 + 1;
       ctx.save();
       drawRoundedRectPath(ctx, mm(qrX), mm(qrY), mm(qrBox), mm(qrBox), mm(3.5));
@@ -548,60 +490,33 @@ export async function downloadPaymentQrPdf(options: {
       ctx.restore();
       drawQrMatrixToCanvas(ctx, payload, mm(qrX + 4.5), mm(qrY + 4.5), mm(qrBox - 9), 2);
 
-      // Right: Payment details
-      const rightCenterX = xMm + 12 + qrBox + (wMm - 12 - qrBox - 8) / 2;
+      // Right: Clean scan caption (phone hidden)
+      const rightCenterX = xMm + 14 + qrBox + (wMm - 14 - qrBox - 10) / 2;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
       ctx.fillStyle = '#113566';
-      ctx.font = `700 ${mm(7.2)}px ${fontStack}`;
-      ctx.fillText('สแกนจ่ายเงิน', mm(rightCenterX), mm(yMm + 46));
-
-      ctx.fillStyle = '#475569';
-      ctx.font = `600 ${mm(4.2)}px ${fontStack}`;
-      ctx.fillText('พร้อมเพย์ (PromptPay)', mm(rightCenterX), mm(yMm + 57));
-
-      // Phone box
-      const pillW = 68;
-      const pillH = 16;
-      ctx.save();
-      drawRoundedRectPath(
-        ctx,
-        mm(rightCenterX - pillW / 2),
-        mm(yMm + 66),
-        mm(pillW),
-        mm(pillH),
-        mm(3.5)
-      );
-      ctx.fillStyle = '#eef6ff';
-      ctx.fill();
-      ctx.strokeStyle = '#8cbce8';
-      ctx.lineWidth = mm(0.5);
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.fillStyle = '#0f3d75';
-      ctx.font = `700 ${mm(6.4)}px ${fontStack}`;
-      ctx.fillText(displayPhone, mm(rightCenterX), mm(yMm + 66 + pillH / 2));
+      ctx.font = `700 ${mm(8.4)}px ${fontStack}`;
+      ctx.fillText('สแกนจ่ายเงิน', mm(rightCenterX), mm(yMm + 64));
 
       if (amount !== null) {
         ctx.fillStyle = '#D96B43';
-        ctx.font = `700 ${mm(6.2)}px ${fontStack}`;
+        ctx.font = `700 ${mm(6.8)}px ${fontStack}`;
         ctx.fillText(
           `ยอดชำระ ${amount.toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท`,
           mm(rightCenterX),
-          mm(yMm + 94)
+          mm(yMm + 82)
         );
       } else {
         ctx.fillStyle = '#1f6b4e';
-        ctx.font = `700 ${mm(4.3)}px ${fontStack}`;
-        ctx.fillText('รองรับแอปธนาคารทุกธนาคาร', mm(rightCenterX), mm(yMm + 94));
+        ctx.font = `700 ${mm(4.6)}px ${fontStack}`;
+        ctx.fillText('PromptPay · พร้อมเพย์', mm(rightCenterX), mm(yMm + 80));
       }
 
       if (showShopName) {
         ctx.fillStyle = '#7a6252';
-        ctx.font = `600 ${mm(4.0)}px ${fontStack}`;
-        ctx.fillText('kookkikminimart', mm(rightCenterX), mm(yMm + 114));
+        ctx.font = `600 ${mm(4.4)}px ${fontStack}`;
+        ctx.fillText('kookkikminimart', mm(rightCenterX), mm(yMm + 102));
       }
     } else {
       // Small (4 per A4, portrait 92.5x136mm) & Large (1 per A4, portrait 190x277mm)
@@ -629,15 +544,10 @@ export async function downloadPaymentQrPdf(options: {
       ctx.textBaseline = 'middle';
       ctx.fillText('THAI QR PAYMENT · พร้อมเพย์', mm(cxMm), mm(yMm + padMm + headerH / 2));
 
-      // Title
-      ctx.fillStyle = '#113566';
-      ctx.font = `700 ${mm(isLarge ? 10.5 : 5.4)}px ${fontStack}`;
-      ctx.fillText('สแกนจ่ายเงิน', mm(cxMm), mm(yMm + (isLarge ? 56 : 29)));
-
-      // QR Box
-      const qrBox = isLarge ? 128 : 62;
+      // QR Box (larger & centered without phone pill)
+      const qrBox = isLarge ? 148 : 72;
       const qrX = cxMm - qrBox / 2;
-      const qrY = yMm + (isLarge ? 68 : 36);
+      const qrY = yMm + (isLarge ? 60 : 30);
 
       ctx.save();
       drawRoundedRectPath(ctx, mm(qrX), mm(qrY), mm(qrBox), mm(qrBox), mm(isLarge ? 5 : 3));
@@ -648,44 +558,28 @@ export async function downloadPaymentQrPdf(options: {
       ctx.stroke();
       ctx.restore();
 
-      const qrPad = isLarge ? 6 : 3;
+      const qrPad = isLarge ? 6.5 : 3.2;
       drawQrMatrixToCanvas(ctx, payload, mm(qrX + qrPad), mm(qrY + qrPad), mm(qrBox - qrPad * 2), 2);
 
-      // PromptPay phone badge
-      const pillW = isLarge ? 116 : 62;
-      const pillH = isLarge ? 22 : 11.5;
-      const pillY = qrY + qrBox + (isLarge ? 14 : 6.5);
-      ctx.save();
-      drawRoundedRectPath(ctx, mm(cxMm - pillW / 2), mm(pillY), mm(pillW), mm(pillH), mm(isLarge ? 5 : 3));
-      ctx.fillStyle = '#eef6ff';
-      ctx.fill();
-      ctx.strokeStyle = '#8cbce8';
-      ctx.lineWidth = mm(isLarge ? 0.7 : 0.45);
-      ctx.stroke();
-      ctx.restore();
+      // Scan caption / optional amount
+      const afterQrY = qrY + qrBox + (isLarge ? 18 : 10);
+      ctx.fillStyle = '#113566';
+      ctx.font = `700 ${mm(isLarge ? 11.5 : 5.8)}px ${fontStack}`;
+      ctx.fillText('สแกนจ่ายเงิน', mm(cxMm), mm(afterQrY));
 
-      ctx.fillStyle = '#0f3d75';
-      ctx.font = `700 ${mm(isLarge ? 10 : 5.1)}px ${fontStack}`;
-      ctx.fillText(displayPhone, mm(cxMm), mm(pillY + pillH / 2));
-
-      const afterPillY = pillY + pillH + (isLarge ? 13 : 6.5);
       if (amount !== null) {
         ctx.fillStyle = '#D96B43';
-        ctx.font = `700 ${mm(isLarge ? 9 : 4.5)}px ${fontStack}`;
+        ctx.font = `700 ${mm(isLarge ? 9.2 : 4.6)}px ${fontStack}`;
         ctx.fillText(
           `ยอดชำระ ${amount.toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท`,
           mm(cxMm),
-          mm(afterPillY)
+          mm(afterQrY + (isLarge ? 14 : 7.5))
         );
-      } else {
-        ctx.fillStyle = '#1f6b4e';
-        ctx.font = `700 ${mm(isLarge ? 6.8 : 3.5)}px ${fontStack}`;
-        ctx.fillText('รองรับแอปธนาคารทุกธนาคาร (PromptPay)', mm(cxMm), mm(afterPillY));
       }
 
       if (showShopName) {
         ctx.fillStyle = '#7a6252';
-        ctx.font = `600 ${mm(isLarge ? 6 : 3.2)}px ${fontStack}`;
+        ctx.font = `600 ${mm(isLarge ? 6.2 : 3.4)}px ${fontStack}`;
         ctx.fillText('kookkikminimart', mm(cxMm), mm(yMm + hMm - (isLarge ? 14 : 6.5)));
       }
     }

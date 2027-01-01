@@ -213,3 +213,118 @@ export function downloadImportTemplateCsv(shelfCode: string, defaultCategory: st
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+export interface QuickPastePreviewRow {
+  id: string;
+  name: string;
+  price: number;
+  missingPrice?: boolean;
+}
+
+export interface QuickPasteParseResult {
+  rows: QuickPastePreviewRow[];
+  skippedCount: number;
+}
+
+const THAI_DIGIT_MAP: Record<string, string> = {
+  '๐': '0',
+  '๑': '1',
+  '๒': '2',
+  '๓': '3',
+  '๔': '4',
+  '๕': '5',
+  '๖': '6',
+  '๗': '7',
+  '๘': '8',
+  '๙': '9',
+};
+
+function convertThaiDigits(input: string): string {
+  return input.replace(/[๐-๙]/g, (ch) => THAI_DIGIT_MAP[ch] ?? ch);
+}
+
+function cleanParsedProductName(rawName: string): string {
+  return rawName
+    .trim()
+    .replace(/[\s\-:=–—|\t,]+$/, '')
+    .replace(/\s+ราคา$/, '')
+    .replace(/[\s\-:=–—|\t,]+$/, '')
+    .trim();
+}
+
+function parseNumericPrice(rawNum: string): number {
+  const num = Number(rawNum.replace(/,/g, ''));
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+export function parseQuickPasteProductLines(rawText: string): QuickPasteParseResult {
+  const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = normalized
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  const rows: QuickPastePreviewRow[] = [];
+  let skippedCount = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const originalLine = lines[i];
+    const line = convertThaiDigits(originalLine);
+
+    // 1. Primary rule: last number group at the end of the line (with or without "บาท")
+    const trailingMatch = line.match(
+      /^(.*?)(\d[\d,]*(?:\.\d+)?)\s*(?:บาท|บ\.|฿|\.-|baht|thb)?\s*$/i
+    );
+
+    if (trailingMatch) {
+      const name = cleanParsedProductName(trailingMatch[1]);
+      if (!name) {
+        skippedCount++;
+        continue;
+      }
+      rows.push({
+        id: `qp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        price: parseNumericPrice(trailingMatch[2]),
+        missingPrice: false,
+      });
+      continue;
+    }
+
+    // 2. Fallback: find the last number group anywhere in the line
+    const allNumbers = Array.from(line.matchAll(/(\d[\d,]*(?:\.\d+)?)/g));
+    if (allNumbers.length > 0) {
+      const last = allNumbers[allNumbers.length - 1];
+      const matchIndex = last.index ?? 0;
+      const name = cleanParsedProductName(line.slice(0, matchIndex));
+      if (!name) {
+        skippedCount++;
+        continue;
+      }
+      rows.push({
+        id: `qp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        price: parseNumericPrice(last[1]),
+        missingPrice: false,
+      });
+      continue;
+    }
+
+    // 3. No number found on line: keep product name with price 0 so staff can edit or delete it in preview
+    const fallbackName = cleanParsedProductName(originalLine);
+    if (!fallbackName) {
+      skippedCount++;
+      continue;
+    }
+    rows.push({
+      id: `qp-${Date.now().toString(36)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      name: fallbackName,
+      price: 0,
+      missingPrice: true,
+    });
+  }
+
+  return { rows, skippedCount };
+}
+

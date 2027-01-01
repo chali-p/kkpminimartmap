@@ -441,38 +441,33 @@ export function QrHangTagPrintModal({
                         }}
                       />
                       <div className="kk-payqr-header">THAI QR · พร้อมเพย์</div>
+                      <div className="kk-payqr-box">
+                        <QRCodeSVG
+                          value={paymentQrPayload}
+                          size={156}
+                          bgColor="#ffffff"
+                          fgColor="#111827"
+                          level="M"
+                          style={{ width: '38mm', height: '38mm', display: 'block' }}
+                        />
+                      </div>
                       <div
                         style={{
-                          fontSize: '9.5pt',
+                          fontSize: '10pt',
                           fontWeight: 800,
                           color: '#113566',
-                          lineHeight: 1.05,
+                          lineHeight: 1.1,
                         }}
                       >
                         สแกนจ่ายเงิน
                       </div>
-                      <div className="kk-payqr-box">
-                        <QRCodeSVG
-                          value={paymentQrPayload}
-                          size={128}
-                          bgColor="#ffffff"
-                          fgColor="#111827"
-                          level="M"
-                          style={{ width: '32mm', height: '32mm', display: 'block' }}
-                        />
-                      </div>
-                      <div className="kk-payqr-phone-pill">{SHOP_PROMPTPAY_DISPLAY}</div>
-                      {parsedPaymentAmount !== null ? (
+                      {parsedPaymentAmount !== null && (
                         <div style={{ fontSize: '8.5pt', fontWeight: 800, color: '#D96B43', lineHeight: 1.1 }}>
                           {parsedPaymentAmount.toLocaleString('th-TH', { minimumFractionDigits: 2 })} บาท
                         </div>
-                      ) : (
-                        <div style={{ fontSize: '7.5pt', fontWeight: 700, color: '#1f6b4e', lineHeight: 1.1 }}>
-                          รองรับทุกธนาคาร
-                        </div>
                       )}
                       {showShopName && (
-                        <div style={{ fontSize: '6.2pt', fontWeight: 700, color: '#7a6252', lineHeight: 1 }}>
+                        <div style={{ fontSize: '6.5pt', fontWeight: 700, color: '#7a6252', lineHeight: 1 }}>
                           kookkikminimart
                         </div>
                       )}
@@ -488,25 +483,19 @@ export function QrHangTagPrintModal({
                         <div className="kk-payqr-box">
                           <QRCodeSVG
                             value={paymentQrPayload}
-                            size={295}
+                            size={310}
                             bgColor="#ffffff"
                             fgColor="#111827"
                             level="M"
-                            style={{ width: '78mm', height: '78mm', display: 'block' }}
+                            style={{ width: '82mm', height: '82mm', display: 'block' }}
                           />
                         </div>
                         <div className="kk-payqr-med-info">
-                          <div style={{ fontSize: '20pt', fontWeight: 800, color: '#113566' }}>
+                          <div style={{ fontSize: '22pt', fontWeight: 800, color: '#113566' }}>
                             สแกนจ่ายเงิน
                           </div>
-                          <div style={{ fontSize: '11.5pt', fontWeight: 700, color: '#475569' }}>
-                            พร้อมเพย์ (PromptPay)
-                          </div>
-                          <div className="kk-payqr-phone-pill" style={{ fontSize: '17pt' }}>
-                            {SHOP_PROMPTPAY_DISPLAY}
-                          </div>
                           {parsedPaymentAmount !== null ? (
-                            <div style={{ fontSize: '15pt', fontWeight: 800, color: '#D96B43' }}>
+                            <div style={{ fontSize: '16pt', fontWeight: 800, color: '#D96B43' }}>
                               ยอดชำระ{' '}
                               {parsedPaymentAmount.toLocaleString('th-TH', {
                                 minimumFractionDigits: 2,
@@ -514,12 +503,12 @@ export function QrHangTagPrintModal({
                               บาท
                             </div>
                           ) : (
-                            <div style={{ fontSize: '11pt', fontWeight: 700, color: '#1f6b4e' }}>
-                              รองรับแอปธนาคารทุกธนาคาร
+                            <div style={{ fontSize: '12pt', fontWeight: 700, color: '#1f6b4e' }}>
+                              PromptPay · พร้อมเพย์
                             </div>
                           )}
                           {showShopName && (
-                            <div style={{ fontSize: '10pt', fontWeight: 700, color: '#7a6252' }}>
+                            <div style={{ fontSize: '11pt', fontWeight: 700, color: '#7a6252' }}>
                               kookkikminimart
                             </div>
                           )}
@@ -538,9 +527,23 @@ export function QrHangTagPrintModal({
                     }`}
                   >
                     <div className="kk-payqr-header">THAI QR PAYMENT · พร้อมเพย์</div>
+                    <div className="kk-payqr-box">
+                      <QRCodeSVG
+                        value={paymentQrPayload}
+                        size={isLarge ? 480 : 250}
+                        bgColor="#ffffff"
+                        fgColor="#111827"
+                        level="M"
+                        style={{
+                          width: isLarge ? '132mm' : '64mm',
+                          height: isLarge ? '132mm' : '64mm',
+                          display: 'block',
+                        }}
+                      />
+                    </div>
                     <div
                       style={{
-                        fontSize: isLarge ? '28pt' : '14pt',
+                        fontSize: isLarge ? '30pt' : '15pt',
                         fontWeight: 800,
                         color: '#113566',
                         lineHeight: 1.1,
@@ -548,27 +551,7 @@ export function QrHangTagPrintModal({
                     >
                       สแกนจ่ายเงิน
                     </div>
-                    <div className="kk-payqr-box">
-                      <QRCodeSVG
-                        value={paymentQrPayload}
-                        size={isLarge ? 420 : 210}
-                        bgColor="#ffffff"
-                        fgColor="#111827"
-                        level="M"
-                        style={{
-                          width: isLarge ? '112mm' : '54mm',
-                          height: isLarge ? '112mm' : '54mm',
-                          display: 'block',
-                        }}
-                      />
-                    </div>
-                    <div
-                      className="kk-payqr-phone-pill"
-                      style={{ fontSize: isLarge ? '26pt' : '13pt' }}
-                    >
-                      {SHOP_PROMPTPAY_DISPLAY}
-                    </div>
-                    {parsedPaymentAmount !== null ? (
+                    {parsedPaymentAmount !== null && (
                       <div
                         style={{
                           fontSize: isLarge ? '22pt' : '11.5pt',
@@ -581,16 +564,6 @@ export function QrHangTagPrintModal({
                           minimumFractionDigits: 2,
                         })}{' '}
                         บาท
-                      </div>
-                    ) : (
-                      <div
-                        style={{
-                          fontSize: isLarge ? '16pt' : '9pt',
-                          fontWeight: 700,
-                          color: '#1f6b4e',
-                        }}
-                      >
-                        รองรับแอปธนาคารทุกธนาคาร (PromptPay)
                       </div>
                     )}
                     {showShopName && (
