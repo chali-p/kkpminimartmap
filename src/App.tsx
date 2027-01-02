@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, type ComponentType, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Member,
   MemberCardStyle,
@@ -8,6 +8,8 @@ import {
   saveMemberStore,
 } from './member/memberStore';
 import { ChibiPortrait } from './components/ChibiPortrait';
+import { MemberHouseView } from './components/MemberHouseView';
+import type { ChibiAppearance } from './shop3d/chibiModel';
 import { ShelfHoverCard } from './components/ShelfHoverCard';
 import type { ShelfQrMode } from './components/ShelfQrPortal';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
@@ -37,46 +39,56 @@ import {
   saveMemberHouseToSupabase,
 } from './member/houseStore';
 
-const CartModal = lazy(() =>
+function lazyWithRetry<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await factory();
+    } catch {
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      return await factory();
+    }
+  });
+}
+
+const CartModal = lazyWithRetry(() =>
   import('./components/CartModal').then((m) => ({ default: m.CartModal }))
 );
-const CustomerShelfModal = lazy(() =>
+const CustomerShelfModal = lazyWithRetry(() =>
   import('./components/CustomerShelfModal').then((m) => ({ default: m.CustomerShelfModal }))
 );
-const GachaponModal = lazy(() =>
+const GachaponModal = lazyWithRetry(() =>
   import('./components/GachaponModal').then((m) => ({ default: m.GachaponModal }))
 );
-const MemberHouseView = lazy(() =>
-  import('./components/MemberHouseView').then((m) => ({ default: m.MemberHouseView }))
-);
-const MemberModal = lazy(() =>
+const MemberModal = lazyWithRetry(() =>
   import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
 );
-const MyHouseModal = lazy(() =>
+const MyHouseModal = lazyWithRetry(() =>
   import('./components/MyHouseModal').then((m) => ({ default: m.MyHouseModal }))
 );
-const PaymentQrModal = lazy(() =>
+const PaymentQrModal = lazyWithRetry(() =>
   import('./components/PaymentQrModal').then((m) => ({ default: m.PaymentQrModal }))
 );
-const QrHangTagPrintModal = lazy(() =>
+const QrHangTagPrintModal = lazyWithRetry(() =>
   import('./components/QrHangTagPrintModal').then((m) => ({ default: m.QrHangTagPrintModal }))
 );
-const ShelfQrPortal = lazy(() =>
+const ShelfQrPortal = lazyWithRetry(() =>
   import('./components/ShelfQrPortal').then((m) => ({ default: m.ShelfQrPortal }))
 );
-const ShopSpreadsheetModal = lazy(() =>
+const ShopSpreadsheetModal = lazyWithRetry(() =>
   import('./components/ShopSpreadsheetModal').then((m) => ({ default: m.ShopSpreadsheetModal }))
 );
-const StaffPinModal = lazy(() =>
+const StaffPinModal = lazyWithRetry(() =>
   import('./components/StaffPinModal').then((m) => ({ default: m.StaffPinModal }))
 );
-const StaffShelfPdfModal = lazy(() =>
+const StaffShelfPdfModal = lazyWithRetry(() =>
   import('./components/StaffShelfPdfModal').then((m) => ({ default: m.StaffShelfPdfModal }))
 );
-const StockRoomShelfModal = lazy(() =>
+const StockRoomShelfModal = lazyWithRetry(() =>
   import('./components/StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
 );
-const ShopAssistantModal = lazy(() =>
+const ShopAssistantModal = lazyWithRetry(() =>
   import('./components/ShopAssistantModal').then((m) => ({ default: m.ShopAssistantModal }))
 );
 import {
@@ -2042,6 +2054,46 @@ export default function App() {
     [updateMemberStore]
   );
 
+  const handleUpdateAvatarAppearance = useCallback(
+    (nextAppearance: ChibiAppearance) => {
+      const cur = memberStoreRef.current.cur;
+      if (!cur) return;
+      const target = memberStoreRef.current.list.find((m) => m.pin === cur);
+      if (!target) return;
+
+      const nextDressUp: EquippedDressUp = nextAppearance.dressUp
+        ? { ...nextAppearance.dressUp }
+        : {};
+      const cleanedAppearance: ChibiAppearance = {
+        ...nextAppearance,
+        dressUp: Object.keys(nextDressUp).length > 0 ? nextDressUp : undefined,
+      };
+
+      updateMemberStore((prev) => ({
+        ...prev,
+        list: prev.list.map((m) =>
+          m.pin === cur
+            ? {
+                ...m,
+                card: {
+                  ...m.card,
+                  avatar: cleanedAppearance,
+                },
+              }
+            : m
+        ),
+      }));
+
+      void saveMemberGachaponToSupabase(cur, {
+        stars: target.stars,
+        lastGachaDate: target.lastGachaDate,
+        unlockedDressUp: target.unlockedDressUp,
+        equippedDressUp: nextDressUp,
+      });
+    },
+    [updateMemberStore]
+  );
+
   const handleGoToZone = (zoneCode: string) => {
     setActiveScene('shop');
     engineRef.current?.navigateCharacterToShelf(zoneCode, { openPanel: true });
@@ -2722,20 +2774,13 @@ export default function App() {
 
       {/* Isolated 3D Voxel Member House Scene (strictly single-scene: mounts only after 3D shop is destroyed) */}
       {activeScene === 'house' && currentMember && (
-        <Suspense
-          fallback={
-            <div className="fixed inset-0 z-30 bg-[#1B2450] flex items-center justify-center text-sm font-bold text-[#FAF6F0]">
-              กำลังเปิดบ้าน 3D ของคุณ {currentMember.name}...
-            </div>
-          }
-        >
-          <MemberHouseView
-            member={currentMember}
-            onOpenMyHouseModal={handleOpenMyHouseModal}
-            onOpenMemberCard={handleOpenMemberModal}
-            onWarpToShop={handleWarpToShop}
-          />
-        </Suspense>
+        <MemberHouseView
+          member={currentMember}
+          onOpenMyHouseModal={handleOpenMyHouseModal}
+          onOpenMemberCard={handleOpenMemberModal}
+          onWarpToShop={handleWarpToShop}
+          onUpdateAppearance={handleUpdateAvatarAppearance}
+        />
       )}
 
       {/* My House & Friend Referral Unlock Modal (lazy-loaded) */}

@@ -8,17 +8,20 @@ import {
   Store,
 } from 'lucide-react';
 import type { Member } from '../member/memberStore';
+import type { ChibiAppearance } from '../shop3d/chibiModel';
 import {
   type MemberHouseEngineController,
   type MemberHouseStatus,
   createMemberHouseEngine,
 } from '../shop3d/createMemberHouseEngine';
+import { WardrobeModal } from './WardrobeModal';
 
 interface MemberHouseViewProps {
   member: Member;
   onOpenMyHouseModal: () => void;
   onOpenMemberCard: () => void;
   onWarpToShop: () => void;
+  onUpdateAppearance: (nextAppearance: ChibiAppearance) => void;
 }
 
 export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
@@ -26,20 +29,31 @@ export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
   onOpenMyHouseModal,
   onOpenMemberCard,
   onWarpToShop,
+  onUpdateAppearance,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MemberHouseEngineController | null>(null);
   const onWarpToShopRef = useRef(onWarpToShop);
   onWarpToShopRef.current = onWarpToShop;
+  const latestAppearanceRef = useRef(member.card.avatar);
+  latestAppearanceRef.current = member.card.avatar;
+  const latestRoomsRef = useRef(member.unlockedRooms);
+  latestRoomsRef.current = member.unlockedRooms;
+  const latestOwnedRef = useRef(member.ownedFurniture);
+  latestOwnedRef.current = member.ownedFurniture;
+  const latestHiddenRef = useRef(member.hiddenFurniture);
+  latestHiddenRef.current = member.hiddenFurniture;
+  const lastSyncedAvatarKeyRef = useRef<string>('');
 
   const [webglError, setWebglError] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [status, setStatus] = useState<MemberHouseStatus>({
     floor: 1,
     pose: 'idle',
     lightOn: true,
     tvOn: false,
-    hint: 'แตะพื้น เก้าอี้ เตียง หรือประตูไปร้านค้าเพื่อโต้ตอบได้เลยค่ะ',
+    hint: 'แตะพื้น เก้าอี้ เตียง ตู้เสื้อผ้า หรือประตูไปร้านค้าเพื่อโต้ตอบได้เลยค่ะ',
   });
 
   // Mount isolated 3D House engine (destroyed completely on unmount before shop loads)
@@ -47,14 +61,18 @@ export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
     const mountEl = canvasMountRef.current;
     if (!mountEl) return;
 
+    const initialAppearance = latestAppearanceRef.current;
+    lastSyncedAvatarKeyRef.current = JSON.stringify(initialAppearance);
+
     const controller = createMemberHouseEngine({
       container: mountEl,
       memberName: member.name,
-      appearance: member.card.avatar,
-      unlockedRooms: member.unlockedRooms,
-      ownedFurniture: member.ownedFurniture,
-      hiddenFurniture: member.hiddenFurniture,
+      appearance: initialAppearance,
+      unlockedRooms: latestRoomsRef.current,
+      ownedFurniture: latestOwnedRef.current,
+      hiddenFurniture: latestHiddenRef.current,
       onWarpToShop: () => onWarpToShopRef.current(),
+      onOpenWardrobe: () => setWardrobeOpen(true),
       onStatusChange: (nextStatus) => setStatus(nextStatus),
     });
 
@@ -67,8 +85,16 @@ export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
       controller.destroy();
       engineRef.current = null;
     };
-    // Recreate engine only if member identity/avatar changes; rooms & furniture toggle in-place
-  }, [member.pin, member.name, member.card.avatar]);
+    // Recreate engine only if member identity changes; avatar, rooms & furniture update in-place
+  }, [member.pin, member.name]);
+
+  // Swap 3D character outfit/accessories live in-place without reloading the house scene
+  useEffect(() => {
+    const nextKey = JSON.stringify(member.card.avatar);
+    if (!engineRef.current || nextKey === lastSyncedAvatarKeyRef.current) return;
+    lastSyncedAvatarKeyRef.current = nextKey;
+    engineRef.current.syncAvatar(member.card.avatar);
+  }, [member.card.avatar]);
 
   // Toggle rooms & gachapon furniture visibility in-place (visible = true/false) without reloading scene
   useEffect(() => {
@@ -236,6 +262,14 @@ export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
           )}
         </button>
       </div>
+
+      {/* Interactive Wardrobe Modal opened by clicking the 3D wardrobe */}
+      <WardrobeModal
+        open={wardrobeOpen}
+        member={member}
+        onUpdateAppearance={onUpdateAppearance}
+        onClose={() => setWardrobeOpen(false)}
+      />
     </div>
   );
 };

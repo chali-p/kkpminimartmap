@@ -34,6 +34,7 @@ export interface MemberHouseEngineOptions {
   ownedFurniture: HouseFurnitureId[];
   hiddenFurniture: HouseFurnitureId[];
   onWarpToShop: () => void;
+  onOpenWardrobe?: () => void;
   onStatusChange?: (status: MemberHouseStatus) => void;
 }
 
@@ -43,6 +44,7 @@ export interface MemberHouseEngineController {
     ownedFurniture: HouseFurnitureId[],
     hiddenFurniture: HouseFurnitureId[]
   ) => void;
+  syncAvatar: (nextAppearance: ChibiAppearance) => void;
   sitOnChair: () => void;
   sleepOnBed: () => void;
   triggerWave: () => void;
@@ -347,6 +349,7 @@ export function createMemberHouseEngine(
   } catch {
     return {
       syncHouseState: () => {},
+      syncAvatar: () => {},
       sitOnChair: () => {},
       sleepOnBed: () => {},
       triggerWave: () => {},
@@ -693,9 +696,9 @@ export function createMemberHouseEngine(
   bedroomGroup.add(portalGroup);
   interactables.push(portalGroup);
 
-  // Interactive 3D Wall Light Switch right beside the Magic Portal Door
+  // Interactive 3D Wall Light Switch on the left of the Magic Portal Door (near headboard)
   const lightSwitchGroup = new THREE.Group();
-  lightSwitchGroup.position.set(1.58, 1.24, -2.91);
+  lightSwitchGroup.position.set(-0.68, 1.24, -2.91);
   // Mint trim backplate & cream switch plate
   addBox(lightSwitchGroup, 0.36, 0.46, 0.03, mintMat, 0, 0, 0, false);
   addBox(lightSwitchGroup, 0.3, 0.4, 0.05, makeMat(0xfaf6f0, 0.72), 0, 0, 0.02, false);
@@ -748,6 +751,40 @@ export function createMemberHouseEngine(
   tagInteractive(lightSwitchGroup, 'lamp');
   bedroomGroup.add(lightSwitchGroup);
   interactables.push(lightSwitchGroup);
+
+  // Cozy Pastel 3D Voxel Wardrobe in the back-right corner (beside the Magic Portal Door)
+  const wardrobeGroup = new THREE.Group();
+  wardrobeGroup.position.set(2.08, 0, -2.42);
+  // 4 short wooden feet
+  for (const fx of [-0.52, 0.52]) {
+    for (const fz of [-0.26, 0.26]) {
+      addBox(wardrobeGroup, 0.11, 0.12, 0.11, woodDarkMat, fx, 0.06, fz);
+    }
+  }
+  // Main warm wood cabinet body
+  addBox(wardrobeGroup, 1.24, 1.84, 0.68, woodLightMat, 0, 1.04, 0);
+  // Top crown cornice & mint accent strip
+  addBox(wardrobeGroup, 1.32, 0.1, 0.74, woodMidMat, 0, 2.0, 0);
+  addBox(wardrobeGroup, 1.26, 0.06, 0.7, mintMat, 0, 1.91, 0.01);
+  // Two cream panelled doors with subtle center gap
+  const wardrobeDoorMat = makeMat(0xf4eadb, 0.76);
+  addBox(wardrobeGroup, 0.54, 1.26, 0.045, wardrobeDoorMat, -0.29, 1.24, 0.34);
+  addBox(wardrobeGroup, 0.54, 1.26, 0.045, wardrobeDoorMat, 0.29, 1.24, 0.34);
+  // Inset mint panels inside each door
+  addBox(wardrobeGroup, 0.38, 1.04, 0.02, wallMintMat, -0.29, 1.24, 0.365, false);
+  addBox(wardrobeGroup, 0.38, 1.04, 0.02, wallMintMat, 0.29, 1.24, 0.365, false);
+  // Center vertical trim line & cute round door knobs
+  addBox(wardrobeGroup, 0.03, 1.28, 0.04, woodDarkMat, 0, 1.24, 0.345, false);
+  addCyl(wardrobeGroup, 0.04, 0.04, 0.06, terracottaMat, -0.09, 1.18, 0.38);
+  addCyl(wardrobeGroup, 0.04, 0.04, 0.06, terracottaMat, 0.09, 1.18, 0.38);
+  // Wide bottom storage drawer with two wooden handles
+  addBox(wardrobeGroup, 1.12, 0.34, 0.05, wallMintMat, 0, 0.36, 0.345);
+  addBox(wardrobeGroup, 0.16, 0.045, 0.045, woodDarkMat, -0.28, 0.38, 0.38);
+  addBox(wardrobeGroup, 0.16, 0.045, 0.045, woodDarkMat, 0.28, 0.38, 0.38);
+
+  tagInteractive(wardrobeGroup, 'wardrobe');
+  bedroomGroup.add(wardrobeGroup);
+  interactables.push(wardrobeGroup);
 
   // =========================================================================
   // ROOM 2: LIVING ROOM (Unlock at 1 invite or 3 stars — visible = true/false)
@@ -1117,7 +1154,7 @@ export function createMemberHouseEngine(
   // MEMBER 3D CHIBI AVATAR + FLOATING BADGES
   // =========================================================================
   const avatarGroup = new THREE.Group();
-  const chibiRig: ChibiRig = buildChibiModel(opts.appearance, { castShadow: true });
+  let chibiRig: ChibiRig = buildChibiModel(opts.appearance, { castShadow: true });
   const nameSprite = createMemberNameSprite(opts.memberName);
   const zzzSprite = createFloatingBadgeSprite('Zzz...', '#5FB894');
   const waveSprite = createFloatingBadgeSprite('สวัสดี 👋', '#F4C65D');
@@ -1472,7 +1509,7 @@ export function createMemberHouseEngine(
   }
 
   function commandToggleLight() {
-    const switchStandPos = new THREE.Vector3(1.58, 0, -2.28);
+    const switchStandPos = new THREE.Vector3(-0.68, 0, -2.28);
     enqueueRouteTo(
       switchStandPos,
       1,
@@ -1482,11 +1519,27 @@ export function createMemberHouseEngine(
         avatarGroup.rotation.y = Math.PI;
         lightOn = !lightOn;
         applyRoomLighting();
-        emitSparkles(new THREE.Vector3(1.58, 0.0, -2.75), 4);
+        emitSparkles(new THREE.Vector3(-0.68, 0.0, -2.75), 4);
         pose = 'idle';
         emitStatus(
           lightOn ? 'เปิดไฟในห้องสว่างสดใสแล้ว 💡' : 'ปิดไฟห้อง เปิดโหมดบรรยากาศอบอุ่น 🌙'
         );
+      }
+    );
+  }
+
+  function commandCheckWardrobe() {
+    enqueueRouteTo(
+      new THREE.Vector3(2.08, 0, -1.52),
+      1,
+      'กำลังเดินไปที่ตู้เสื้อผ้า...',
+      () => {
+        resetAvatarPose();
+        avatarGroup.rotation.y = Math.PI;
+        emitSparkles(new THREE.Vector3(2.08, 0.3, -2.0), 6);
+        pose = 'idle';
+        emitStatus('เปิดตู้เสื้อผ้าเปลี่ยนชุดแล้วค่ะ ✨');
+        opts.onOpenWardrobe?.();
       }
     );
   }
@@ -1646,6 +1699,10 @@ export function createMemberHouseEngine(
     }
     if (action === 'lamp') {
       commandToggleLight();
+      return;
+    }
+    if (action === 'wardrobe') {
+      commandCheckWardrobe();
       return;
     }
     if (action === 'stairs') {
@@ -1906,6 +1963,25 @@ export function createMemberHouseEngine(
       ownedFurniture = [...nextOwned];
       hiddenFurniture = [...nextHidden];
       applyVisibilityState(roomsChanged);
+    },
+    syncAvatar: (nextAppearance) => {
+      const prevPos = chibiRig.position.clone();
+      const prevRot = chibiRig.rotation.clone();
+      const prevLeg0X = chibiRig.legs[0]?.rotation.x ?? 0;
+      const prevLeg1X = chibiRig.legs[1]?.rotation.x ?? 0;
+
+      avatarGroup.remove(chibiRig);
+      disposeObjectTree(chibiRig, true);
+
+      const nextRig = buildChibiModel(nextAppearance, { castShadow: true });
+      nextRig.position.copy(prevPos);
+      nextRig.rotation.copy(prevRot);
+      if (nextRig.legs[0]) nextRig.legs[0].rotation.x = prevLeg0X;
+      if (nextRig.legs[1]) nextRig.legs[1].rotation.x = prevLeg1X;
+
+      chibiRig = nextRig;
+      avatarGroup.add(chibiRig);
+      emitSparkles(avatarGroup.position, 6);
     },
     sitOnChair: () => {
       const seat = currentFloor === 2 && unlockedRooms.includes('floor2')
