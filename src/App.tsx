@@ -19,7 +19,10 @@ import { ShelfHoverCard } from './components/ShelfHoverCard';
 import type { ShelfQrMode } from './components/ShelfQrPortal';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
 import { ShopAssistantModal } from './components/ShopAssistantModal';
-import { PickingListDrawer } from './components/PickingListDrawer';
+import {
+  PickingListDrawer,
+  type QuickAddBalloonProductInput,
+} from './components/PickingListDrawer';
 import { StaffPinModal } from './components/StaffPinModal';
 import { SyncToastBanner } from './components/SyncToastBanner';
 import { WalkModeHud } from './components/WalkModeHud';
@@ -104,6 +107,7 @@ import {
   syncProductsToSupabase,
   syncSettingsToSupabase,
   unsubscribeShopRealtime,
+  upsertSingleProductToSupabase,
 } from './lib/supabaseShopSync';
 import {
   CartItem,
@@ -1599,6 +1603,73 @@ export default function App() {
     [products, shopItems, showSyncToast, stockUnlocked, syncCartWithProducts]
   );
 
+  const handleQuickAddBalloonProduct = useCallback(
+    async (payload: QuickAddBalloonProductInput) => {
+      if (!stockUnlocked || !stockRoomMode) return;
+
+      const targetZone = (payload.subZone?.trim() || payload.mainZone).trim().toUpperCase();
+      const matchedShelf = shopItems.find(
+        (it) => it.code && it.code.trim().toUpperCase() === targetZone
+      );
+      const newProduct: ShopProduct = {
+        id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: payload.name.trim(),
+        size: '',
+        price: Math.max(0, Number(payload.price) || 0),
+        zone: targetZone,
+        category: matchedShelf?.name?.trim() || `โซน ${payload.mainZone.toUpperCase()}`,
+        shelf_level: targetZone === 'K1' ? 1 : null,
+        fridge_tier: targetZone === 'K1' ? 1 : null,
+        barcode: (payload.barcode || '').trim(),
+        image_url: '',
+        hidden: false,
+        stock: 10,
+      };
+
+      inFlightWritesRef.current.products += 1;
+      lastLocalWriteRef.current.products = Date.now();
+      showSyncToast({
+        kind: 'loading',
+        message: 'กำลังบันทึกสินค้าใหม่ขึ้น Supabase...',
+      });
+
+      try {
+        const saved = await upsertSingleProductToSupabase(newProduct);
+        if (saved.id) {
+          knownProductIdsRef.current.add(saved.id);
+        }
+        lastLocalWriteRef.current.products = Date.now();
+        supabaseReadyRef.current = true;
+
+        const liveCurrent = engineRef.current?.getProducts() ?? products;
+        const nextProducts = [...liveCurrent, saved];
+        if (engineRef.current) {
+          engineRef.current.applyRemoteProducts(nextProducts);
+        } else {
+          setProducts(nextProducts);
+          syncCartWithProducts(nextProducts, shopItems);
+        }
+
+        showSyncToast({
+          kind: 'success',
+          message: 'เพิ่มสินค้าเรียบร้อยแล้ว',
+          detail: `${saved.name} (${saved.price.toLocaleString()} บ.) · โซน ${saved.zone}`,
+        });
+      } catch (err) {
+        const formatted = formatSupabaseError(err);
+        showSyncToast({
+          kind: 'error',
+          message: 'บันทึกสินค้าใหม่ไม่สำเร็จ',
+          detail: formatted,
+        });
+        throw new Error(formatted);
+      } finally {
+        inFlightWritesRef.current.products = Math.max(0, inFlightWritesRef.current.products - 1);
+      }
+    },
+    [products, shopItems, showSyncToast, stockRoomMode, stockUnlocked, syncCartWithProducts]
+  );
+
   const refreshMemberHouseFromSupabase = useCallback(
     async (pin: string) => {
       const localMember = memberStoreRef.current.list.find((m) => m.pin === pin);
@@ -3084,6 +3155,10 @@ export default function App() {
           items={shopItems}
           products={products}
           checkedIds={pickingCheckedIds}
+          isStaffMode={stockRoomMode && stockUnlocked}
+          onQuickAddProduct={
+            stockRoomMode && stockUnlocked ? handleQuickAddBalloonProduct : undefined
+          }
           onToggleCheck={handleTogglePickingCheck}
           onResetTicks={handleResetPickingTicks}
           onClose={() => {

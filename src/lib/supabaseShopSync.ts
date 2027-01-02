@@ -621,6 +621,16 @@ export async function deleteProductsFromSupabase(
   };
 }
 
+export async function upsertSingleProductToSupabase(
+  product: ShopProduct
+): Promise<ShopProduct> {
+  const sb = getSupabaseClient();
+  const row = mapShopProductToDbRow(product);
+  const { error } = await sb.from('shop_products').upsert([row], { onConflict: 'id' });
+  if (error) throw error;
+  return mapDbRowToShopProduct(row);
+}
+
 export async function syncCategoriesToSupabase(
   categoriesMap: Record<string, string[]>
 ): Promise<void> {
