@@ -8,6 +8,7 @@ import {
   scoreProductKeywordMatch,
 } from '../shop3d/catalogStore';
 import { getK1DoorNumber, getK1TierNumber } from '../shop3d/k1FridgeProducts';
+import { normalizeMainZone } from '../shop3d/storeMapData';
 import { SearchBarcodeScannerModal } from './SearchBarcodeScannerModal';
 
 export interface SearchNavigationTarget {
@@ -23,6 +24,7 @@ interface ShopSearchBarProps {
   disabled?: boolean;
   onSelectTarget: (target: SearchNavigationTarget) => void;
   onScannerOpenChange?: (open: boolean) => void;
+  onSearchBalloonsChange?: (state: { active: boolean; zones: string[] }) => void;
 }
 
 interface ProductMatch {
@@ -65,6 +67,7 @@ export function ShopSearchBar({
   disabled,
   onSelectTarget,
   onScannerOpenChange,
+  onSearchBalloonsChange,
 }: ShopSearchBarProps) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
@@ -152,6 +155,28 @@ export function ShopSearchBar({
 
     return scored.slice(0, 12);
   }, [query, products, shelfNameMap, remoteLookupMatch]);
+
+  // Show and highlight matching 3D aisle balloons only while actively searching
+  useEffect(() => {
+    if (!onSearchBalloonsChange) return;
+    const isActivelySearching = !disabled && open && query.trim().length > 0;
+    if (!isActivelySearching) {
+      onSearchBalloonsChange({ active: false, zones: [] });
+      return;
+    }
+    const zoneSet = new Set<string>();
+    for (const m of productMatches) {
+      const mainZone = normalizeMainZone(m.product.zone);
+      if (mainZone) zoneSet.add(mainZone);
+    }
+    onSearchBalloonsChange({ active: true, zones: Array.from(zoneSet) });
+  }, [disabled, open, query, productMatches, onSearchBalloonsChange]);
+
+  useEffect(() => {
+    return () => {
+      onSearchBalloonsChange?.({ active: false, zones: [] });
+    };
+  }, [onSearchBalloonsChange]);
 
   const handleChoose = useCallback(
     (target: SearchNavigationTarget) => {

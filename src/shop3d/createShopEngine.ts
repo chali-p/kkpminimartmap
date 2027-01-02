@@ -22,6 +22,8 @@ import {
 } from './festivalCalendar';
 import { drawCounterMonitorScreen } from './promptPayQr';
 import { createShopStaffNpc } from './shopStaffNpc';
+import { createAisleSignage3D } from './aisleSignage3d';
+import { normalizeMainZone } from './storeMapData';
 
 export type { HoveredShelfInfo };
 
@@ -96,6 +98,7 @@ export interface ShopEngineOptions {
   onHoverShelf?: (info: HoveredShelfInfo | null) => void;
   onFocusChange?: (info: FocusedObjectInfo | null) => void;
   onOpenShelf?: (payload: OpenShelfPayload) => void;
+  onOpenAislePicking?: (mainZoneCode: string, anchorItem?: ShopItem) => void;
   onSettingsChanged?: (settings: ShopSettingsState, isRemote?: boolean) => void;
   onRequestStaffPin?: () => void;
   onStockLockChanged?: (unlocked: boolean) => void;
@@ -124,6 +127,9 @@ export interface ShopEngineController {
   setPaymentQrEnabled: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean, syncRemote?: boolean) => void;
   goToZone: (zoneCode: string) => boolean;
+  focusAisleZone: (zoneCode: string) => boolean;
+  setHighlightedAisles: (zoneCodes: string[]) => void;
+  setAisleBalloonsVisible: (visible: boolean) => void;
   navigateCharacterToShelf: (
     zoneCode: string,
     options?: { category?: string; productId?: string; openPanel?: boolean }
@@ -254,6 +260,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       setPaymentQrEnabled: () => {},
       setSoundEnabled: () => {},
       goToZone: () => false,
+      focusAisleZone: () => false,
+      setHighlightedAisles: () => {},
+      setAisleBalloonsVisible: () => {},
       navigateCharacterToShelf: () => false,
       syncMemberAvatar: () => {},
       focusMemberAvatar: () => {},
@@ -6905,6 +6914,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     if (!skipColliderRebuild) rebuildFurnitureColliders();
   }
 
+  const aisleSignage = createAisleSignage3D();
+  S.add(aisleSignage.group);
+
   function draw() {
     groups.forEach((g) => S.remove(g));
     steam = [];
@@ -6940,6 +6952,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       return g;
     });
     rebuildFurnitureColliders();
+    aisleSignage.rebuild(data.items);
   }
   draw();
 
@@ -7524,6 +7537,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   function clearHover() {
     hoverHelper.visible = false;
     hoverGlow.visible = false;
+    aisleSignage.setHoveredZone(null);
     el.style.cursor = '';
     touchPinned = false;
     if (activeHoverId !== null) {
@@ -7567,12 +7581,25 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     | { kind: 'gachapon'; hit: THREE.Intersection }
     | { kind: 'staff'; hit: THREE.Intersection }
     | { kind: 'shopNpc'; hit: THREE.Intersection }
+    | { kind: 'aisleSign'; hit: THREE.Intersection; zoneCode: string }
     | { kind: 'door'; hit: THREE.Intersection }
     | { kind: 'item'; hit: THREE.Intersection; group: THREE.Object3D; item: ShopItem };
 
   // ระบบตรวจจับ Raycaster แบบรวมตัวบังทั้งหมด (ผนัง กระจก เคาน์เตอร์ ตู้แช่ ชั้นวาง) และหยุดการแพร่กระจายทันทีที่วัตถุชิ้นแรกสุด (intersects[0])
   function pickClosestTarget(e: PointerEvent): ClosestPickResult {
     aim(e);
+
+    // ในมุมมองภาพรวม (Overview) ให้คลิกลูกโป่งบอกตำแหน่งลอยบนเชลฟ์ได้แม่นยำเมื่อเปิดโหมดแผนผังร้าน
+    if (!door && aisleSignage.isVisible() && aisleSignage.group.children.length > 0) {
+      const signHits = ray.intersectObjects(aisleSignage.group.children, true);
+      if (signHits.length > 0) {
+        const zoneCode = String(signHits[0].object.userData?.aisleZoneCode || '');
+        if (zoneCode) {
+          return { kind: 'aisleSign', hit: signHits[0], zoneCode };
+        }
+      }
+    }
+
     const targets: THREE.Object3D[] = [
       occluderGroup,
       doors,
@@ -7580,6 +7607,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       gachaponGroup,
       bear,
       shopStaffNpc.group,
+      ...(aisleSignage.isVisible() ? [aisleSignage.group] : []),
       ...groups,
     ];
     if (ownerExitSignGroup.visible) targets.push(ownerExitSignGroup);
@@ -7651,6 +7679,15 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         break;
       }
 
+      if (isDescendantOf(obj, aisleSignage.group)) {
+        const zoneCode = String(obj.userData?.aisleZoneCode || '');
+        if (zoneCode) {
+          stopPropagation();
+          resolved = { kind: 'aisleSign', hit, zoneCode };
+          break;
+        }
+      }
+
       if (isDescendantOf(obj, doors)) {
         stopPropagation();
         resolved = { kind: 'door', hit };
@@ -7695,9 +7732,19 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       return false;
     }
 
-    // ใน Walk Mode จำกัดระยะเอื้อมถึงไม่เกิน 3.8 เมตร (3–4 เมตร) เพื่อความสมจริง
-    if (door && picked.hit.distance > WALK_REACH_DISTANCE) {
+    // ใน Walk Mode จำกัดระยะเอื้อมถึงไม่เกิน 3.8 เมตร (ยกเว้นป้ายตัวอักษรลอยด้านบนให้แตะได้ไกลขึ้นเล็กน้อย)
+    if (
+      door &&
+      picked.hit.distance > (picked.kind === 'aisleSign' ? 6.5 : WALK_REACH_DISTANCE)
+    ) {
       clearHover();
+      return false;
+    }
+
+    if (picked.kind === 'aisleSign') {
+      clearHover();
+      aisleSignage.setHoveredZone(picked.zoneCode);
+      el.style.cursor = 'pointer';
       return false;
     }
 
@@ -7909,6 +7956,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     gachaponHit?: boolean;
     staffHit?: boolean;
     shopNpcHit?: boolean;
+    aisleZoneCode?: string;
     fridgeDoor?: K1DoorNumber;
     fridgeDoorMesh?: boolean;
   }
@@ -8886,10 +8934,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
     // ตรวจจับจากวัตถุชิ้นแรกที่ใกล้กล้องที่สุดเท่านั้น (intersects[0]) รวมผนัง กระจก เคาน์เตอร์ ตู้แช่ และชั้นวางทุกชิ้นเป็น Occluder
     const picked = pickClosestTarget(e);
-    const withinReach = !door || picked.kind === 'none' || picked.hit.distance <= WALK_REACH_DISTANCE;
+    const maxReach = picked.kind === 'aisleSign' ? 6.5 : WALK_REACH_DISTANCE;
+    const withinReach = !door || picked.kind === 'none' || picked.hit.distance <= maxReach;
 
     if (withinReach) {
-      if (picked.kind === 'door') {
+      if (picked.kind === 'aisleSign') {
+        down.aisleZoneCode = picked.zoneCode;
+      } else if (picked.kind === 'door') {
         down.door = picked.hit.point.x;
       } else if (picked.kind === 'backdoor') {
         down.backDoorHit = true;
@@ -8974,25 +9025,39 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       } else if (down.shopNpcHit) {
         clearHover();
         shopStaffNpc.triggerGreeting(door ? cam.position : folks[0]?.position ?? null);
+      } else if (down.aisleZoneCode) {
+        clearHover();
+        const zoneCode = down.aisleZoneCode;
+        const anchor = aisleSignage.getZoneAnchor(zoneCode);
+        aisleSignage.setHighlightedZones([zoneCode]);
+        if (!door && anchor) {
+          const t = new T.Vector3(anchor.x, 1.35, anchor.z);
+          const p = new T.Vector3(anchor.x + 2.4, 7.2, anchor.z + 6.4);
+          fly = { t, p };
+        }
+        opts.onOpenAislePicking?.(zoneCode, anchor?.sampleItem);
       } else {
         const it = down.g?.userData.it as ShopItem | undefined;
         if (it) {
           clearHover();
           const stayInWalk = door;
+          const inStockMode = Boolean(opts.isStockRoomMode?.());
           if (it.code && it.code.toUpperCase() === 'K1') {
             const clickedDoor = down.fridgeDoor;
-            const inStockMode = Boolean(opts.isStockRoomMode?.());
             if (clickedDoor && down.fridgeDoorMesh && k1FridgeDoorOpenState[clickedDoor] && !inStockMode) {
               // กดซ้ำที่บานประตูกระจกที่เปิดอยู่ เพื่อปิดประตูบานนั้นใน 3D
               setFridgeDoorOpen(clickedDoor, false);
               if (!stayInWalk) focusItem(it, down.g, false);
             } else {
-              // เปิดประตูบานที่คลิกใน 3D พร้อมโฟกัสมุมมองและเปิดรายการสินค้าของบานนั้นทันที
+              // เปิดประตูบานที่คลิกใน 3D พร้อมโฟกัสมุมมองและเปิดรายการสินค้าทันที
               if (clickedDoor && !inStockMode) {
                 setFridgeDoorOpen(clickedDoor, true);
               }
               if (!stayInWalk) focusItem(it, down.g, false);
-              if (opts.onOpenShelf) {
+              if (!inStockMode && opts.onOpenAislePicking) {
+                aisleSignage.setHighlightedZones(['K1']);
+                opts.onOpenAislePicking('K1', it);
+              } else if (opts.onOpenShelf) {
                 opts.onOpenShelf({
                   item: it,
                   initialCategory: clickedDoor ? K1_DOOR_CATEGORY_MAP[clickedDoor] : undefined,
@@ -9004,17 +9069,21 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
             }
           } else if (it.code) {
             if (!stayInWalk) focusItem(it, down.g, false);
-            if (opts.onOpenShelf) {
+            if (!inStockMode && opts.onOpenAislePicking) {
+              const mainZone = normalizeMainZone(it.code);
+              aisleSignage.setHighlightedZones([mainZone]);
+              opts.onOpenAislePicking(mainZone, it);
+            } else if (opts.onOpenShelf) {
               opts.onOpenShelf({
                 item: it,
-                isStockRoomMode: Boolean(opts.isStockRoomMode?.()),
+                isStockRoomMode: inStockMode,
               });
             } else if (focusedItemId === it.id || stayInWalk) {
               shelf(it);
             }
           } else if (
             it.type === 'counter' &&
-            (paymentQrEnabledFlag || Boolean(opts.isStockRoomMode?.()))
+            (paymentQrEnabledFlag || inStockMode)
           ) {
             if (!stayInWalk) focusItem(it, down.g, false);
             opts.onOpenPaymentQr?.();
@@ -9970,6 +10039,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       resolveCollision: resolveWalkCollision,
     });
 
+    // Update 3D floating pastel aisle balloons (wind sway, string tie, camera-facing letter & hover/highlight bounce)
+    aisleSignage.update(t, dt, door, cam.position);
+
     for (const s of steam) {
       const k = (t * 0.4 + s.userData.st) % 1;
       s.position.y = 1.3 + k * 0.9;
@@ -10231,6 +10303,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       disposeObjectTree(gachaponGroup);
       S.remove(shopStaffNpc.group);
       shopStaffNpc.dispose();
+      S.remove(aisleSignage.group);
+      aisleSignage.dispose();
       if (opts.npcGreetingEl) {
         opts.npcGreetingEl.style.display = 'none';
       }
@@ -10344,6 +10418,24 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       if (dlg.open) dlg.close();
       go(it, false);
       return true;
+    },
+    focusAisleZone(zoneCode: string) {
+      const norm = normalizeMainZone(zoneCode);
+      const anchor = aisleSignage.getZoneAnchor(norm);
+      if (!anchor) return false;
+      if (dlg.open) dlg.close();
+      if (door) setDoor(false, false);
+      aisleSignage.setHighlightedZones([norm]);
+      const t = new T.Vector3(anchor.x, 1.4, anchor.z);
+      const p = new T.Vector3(anchor.x + 2.6, 7.6, anchor.z + 6.8);
+      fly = { t, p };
+      return true;
+    },
+    setHighlightedAisles(zoneCodes: string[]) {
+      aisleSignage.setHighlightedZones(zoneCodes);
+    },
+    setAisleBalloonsVisible(visible: boolean) {
+      aisleSignage.setVisible(visible);
     },
     navigateCharacterToShelf,
     syncMemberAvatar,

@@ -19,6 +19,7 @@ import { ShelfHoverCard } from './components/ShelfHoverCard';
 import type { ShelfQrMode } from './components/ShelfQrPortal';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
 import { ShopAssistantModal } from './components/ShopAssistantModal';
+import { PickingListDrawer } from './components/PickingListDrawer';
 import { StaffPinModal } from './components/StaffPinModal';
 import { SyncToastBanner } from './components/SyncToastBanner';
 import { WalkModeHud } from './components/WalkModeHud';
@@ -173,6 +174,23 @@ export default function App() {
   const [staffPdfModalOpen, setStaffPdfModalOpen] = useState(false);
   const [paymentQrModalOpen, setPaymentQrModalOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [storeMapOpen, setStoreMapOpen] = useState(false);
+  const [searchBalloonState, setSearchBalloonState] = useState<{
+    active: boolean;
+    zones: string[];
+  }>({ active: false, zones: [] });
+  const [pickingZoneCode, setPickingZoneCode] = useState<string | null>(null);
+  const [pickingSearchQuery, setPickingSearchQuery] = useState('');
+  const [pickingCheckedIds, setPickingCheckedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('kkp-picking-checked-v1');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
   const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
   const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => {
@@ -485,6 +503,38 @@ export default function App() {
   const assistantOpenRef = useRef(assistantOpen);
   assistantOpenRef.current = assistantOpen;
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('kkp-picking-checked-v1', JSON.stringify(Array.from(pickingCheckedIds)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pickingCheckedIds]);
+
+  const handleTogglePickingCheck = useCallback((productId: string) => {
+    setPickingCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  }, []);
+
+  const handleResetPickingTicks = useCallback(() => {
+    setPickingCheckedIds(new Set());
+  }, []);
+
+  // Show 3D aisle balloons when toggled on via Store Map button or while actively searching
+  useEffect(() => {
+    const visible = storeMapOpen || searchBalloonState.active;
+    engineRef.current?.setAisleBalloonsVisible(visible);
+    if (searchBalloonState.active) {
+      engineRef.current?.setHighlightedAisles(searchBalloonState.zones);
+    } else {
+      engineRef.current?.setHighlightedAisles([]);
+    }
+  }, [storeMapOpen, searchBalloonState]);
+
   const qrShelfCodeRef = useRef(qrShelfCode);
   qrShelfCodeRef.current = qrShelfCode;
 
@@ -672,7 +722,16 @@ export default function App() {
         setHoveredShelf(null);
         setCartOpen(false);
         setMemberModalOpen(false);
+        setPickingZoneCode(null);
         setActiveShelfPanel(payload);
+      },
+      onOpenAislePicking: (mainZoneCode) => {
+        setHoveredShelf(null);
+        setCartOpen(false);
+        setMemberModalOpen(false);
+        setActiveShelfPanel(null);
+        setPickingSearchQuery('');
+        setPickingZoneCode(mainZoneCode);
       },
       onSettingsChanged: (nextSettings, isRemote) => {
         setShopSettings(nextSettings);
@@ -2274,6 +2333,7 @@ export default function App() {
           disabled={anyBlockingModalOpen}
           onSelectTarget={handleSearchSelect}
           onScannerOpenChange={setSearchScannerOpen}
+          onSearchBalloonsChange={setSearchBalloonState}
         />
       )}
 
@@ -2309,6 +2369,31 @@ export default function App() {
           title={shopSettings.sound ? 'เสียง: เปิดอยู่ (คลิกเพื่อปิด)' : 'เสียง: ปิดอยู่ (คลิกเพื่อเปิด)'}
         >
           {shopSettings.sound ? '🔊' : '🔇'}
+        </button>
+        <button
+          id="store-map-btn"
+          type="button"
+          onClick={() => {
+            setStoreMapOpen((prev) => !prev);
+          }}
+          className={
+            storeMapOpen
+              ? 'border-[#144e37]! bg-[#1f6b4e]! text-white! ring-2 ring-[#5FB894]/70 font-bold shadow-sm'
+              : 'border-[#5FB894]! bg-[#eefaf4]! text-[#1f6b4e]! font-bold'
+          }
+          aria-label={
+            storeMapOpen
+              ? 'ซ่อนลูกโป่งบอกตำแหน่งล็อคสินค้าในฉาก 3D'
+              : 'แสดงลูกโป่งบอกตำแหน่งล็อคสินค้าในฉาก 3D'
+          }
+          title={
+            storeMapOpen
+              ? 'แผนผังร้าน: เปิดอยู่ (คลิกเพื่อซ่อนลูกโป่ง 3D)'
+              : 'แผนผังร้าน: ปิดอยู่ (คลิกเพื่อแสดงลูกโป่ง 3D)'
+          }
+          aria-pressed={storeMapOpen}
+        >
+          🗺️ แผนผังร้าน
         </button>
         {!stockRoomMode && cartTotalCount > 0 && (
           <button
@@ -2565,7 +2650,7 @@ export default function App() {
       />
 
       {/* Compact bottom-center focus dock when inspecting a clicked object */}
-      {focusedObject && !anyBlockingModalOpen && !activeShelfPanel && (
+      {focusedObject && !anyBlockingModalOpen && !activeShelfPanel && !pickingZoneCode && (
         <div
           className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 max-w-[94vw] px-3.5 py-2 rounded-full bg-[#FAF6F0] border-2 border-[#e6d5c1] shadow-lg text-[#4a3a30]"
           role="region"
@@ -2863,6 +2948,25 @@ export default function App() {
           onToggleFurnitureVisibility={handleToggleFurnitureVisibility}
           onEnterHouse3D={handleEnterHouse3D}
           onTrigger3DSpinAnim={() => engineRef.current?.triggerGachaponSpinAnim()}
+        />
+      )}
+
+      {/* Direct 3D Aisle Picking List Drawer (opens on clicking any 3D aisle balloon or shelf) */}
+      {activeScene === 'shop' && pickingZoneCode && (
+        <PickingListDrawer
+          zoneCode={pickingZoneCode}
+          initialSearchQuery={pickingSearchQuery}
+          items={shopItems}
+          products={products}
+          checkedIds={pickingCheckedIds}
+          onToggleCheck={handleTogglePickingCheck}
+          onResetTicks={handleResetPickingTicks}
+          onClose={() => {
+            setPickingZoneCode(null);
+            if (!searchBalloonState.active) {
+              engineRef.current?.setHighlightedAisles([]);
+            }
+          }}
         />
       )}
 
