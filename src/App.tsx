@@ -2305,7 +2305,7 @@ export default function App() {
           aria-pressed={shopSettings.sound}
           title={shopSettings.sound ? 'เสียง: เปิดอยู่ (คลิกเพื่อปิด)' : 'เสียง: ปิดอยู่ (คลิกเพื่อเปิด)'}
         >
-          {shopSettings.sound ? '🔊 เปิดเสียง' : '🔇 ปิดเสียง'}
+          {shopSettings.sound ? '🔊' : '🔇'}
         </button>
         {!stockRoomMode && cartTotalCount > 0 && (
           <button
