@@ -483,7 +483,7 @@ function ensurePortraitPipeline() {
       antialias: true,
       preserveDrawingBuffer: true,
     });
-    portraitRenderer.setSize(224, 224);
+    portraitRenderer.setSize(384, 384);
     portraitRenderer.setPixelRatio(1);
     portraitRenderer.setClearColor(0x000000, 0);
 

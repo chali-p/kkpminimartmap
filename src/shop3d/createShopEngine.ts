@@ -748,7 +748,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   gachaponGroup.add(gachaponStarTop);
 
   let gachaponSpinTimer = 0;
-  const GACHA_SPIN_DURATION = 1.45;
+  const GACHA_SPIN_DURATION = 2.0;
   function triggerGachaponSpinAnim() {
     gachaponSpinTimer = GACHA_SPIN_DURATION;
     gachaponDropBall.visible = false;

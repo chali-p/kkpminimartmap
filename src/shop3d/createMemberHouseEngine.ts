@@ -178,116 +178,113 @@ function createVoxelTileTexture(
   return tex;
 }
 
-function createPortalRainbowTexture(): THREE.CanvasTexture {
-  const cv = document.createElement('canvas');
-  cv.width = 512;
-  cv.height = 512;
-  const ctx = cv.getContext('2d');
-  if (ctx) {
-    const cx = 256;
-    const cy = 256;
-    const img = ctx.createImageData(512, 512);
-    const data = img.data;
-
-    const palette: [number, number, number][] = [
-      [255, 86, 132],
-      [255, 152, 67],
-      [255, 224, 71],
-      [74, 214, 148],
-      [66, 191, 255],
-      [112, 118, 255],
-      [204, 102, 255],
-    ];
-    const n = palette.length;
-
-    for (let y = 0; y < 512; y++) {
-      const dy = (y - cy) / 256;
-      for (let x = 0; x < 512; x++) {
-        const dx = (x - cx) / 256;
-        const r = Math.hypot(dx, dy);
-        const angle = Math.atan2(dy, dx);
-
-        const arms = 3;
-        const twist = r * 11.5 + Math.sin(r * 16.0) * 0.25;
-        const spiralPhase = ((angle * arms) / (Math.PI * 2) + twist / (Math.PI * 2)) * n;
-        const wrapped = ((spiralPhase % n) + n) % n;
-        const idx0 = Math.floor(wrapped);
-        const idx1 = (idx0 + 1) % n;
-        const frac = wrapped - idx0;
-
-        const ripple = 0.86 + 0.14 * Math.sin(r * 46.0 - angle * arms);
-        const centerGlow = Math.exp(-r * r * 18.0);
-
-        const c0 = palette[idx0];
-        const c1 = palette[idx1];
-        const rCol = (c0[0] + (c1[0] - c0[0]) * frac) * ripple;
-        const gCol = (c0[1] + (c1[1] - c0[1]) * frac) * ripple;
-        const bCol = (c0[2] + (c1[2] - c0[2]) * frac) * ripple;
-
-        const p = (y * 512 + x) * 4;
-        data[p] = Math.min(255, Math.round(rCol + (255 - rCol) * centerGlow * 0.88));
-        data[p + 1] = Math.min(255, Math.round(gCol + (255 - gCol) * centerGlow * 0.88));
-        data[p + 2] = Math.min(255, Math.round(bCol + (255 - bCol) * centerGlow * 0.88));
-        data[p + 3] = 255;
+function createPortalVortexMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
-    }
-    ctx.putImageData(img, 0, 0);
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      varying vec2 vUv;
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-    ctx.lineWidth = 3;
-    for (let rad = 34; rad <= 230; rad += 32) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+      void main() {
+        // Center coordinates with slight vertical elongation to fit the rectangular doorway
+        vec2 p = vUv - 0.5;
+        p.y *= 1.38;
 
-    const stars: [number, number, number][] = [
-      [115, 110, 9],
-      [392, 128, 8],
-      [130, 385, 8],
-      [388, 378, 10],
-      [256, 74, 7],
-      [256, 438, 7],
-      [88, 256, 7],
-      [422, 256, 7],
-    ];
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    for (const [sx, sy, sr] of stars) {
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - sr);
-      ctx.quadraticCurveTo(sx, sy, sx + sr, sy);
-      ctx.quadraticCurveTo(sx, sy, sx, sy + sr);
-      ctx.quadraticCurveTo(sx, sy, sx - sr, sy);
-      ctx.quadraticCurveTo(sx, sy, sx, sy - sr);
-      ctx.fill();
-    }
-  }
-  return new THREE.CanvasTexture(cv);
+        float r = length(p);
+        float a = atan(p.y, p.x);
+
+        // Hypnotic multi-arm rainbow vortex swirling inward like a dimensional portal
+        float arms = 3.0;
+        float twist = r * 11.5 - uTime * 2.4 + sin(r * 12.0 - uTime * 3.2) * 0.28;
+        float phase = a * arms + twist;
+
+        // Vibrant pastel-friendly rainbow spectrum
+        vec3 col = 0.56 + 0.44 * cos(phase + vec3(0.0, 2.094395, 4.18879));
+        // Slight vibrancy boost
+        float luma = dot(col, vec3(0.299, 0.587, 0.114));
+        col = mix(vec3(luma), col, 1.18);
+
+        // Concentric inward-moving dimensional energy ripples
+        float ripple = 0.84 + 0.16 * sin(r * 34.0 + uTime * 5.2 - a * arms);
+        col *= ripple;
+
+        // Luminous shimmering energy arcs
+        float arc = smoothstep(0.76, 1.0, sin(a * 6.0 + r * 16.0 - uTime * 3.6));
+        col += vec3(0.22, 0.20, 0.26) * arc * smoothstep(0.06, 0.45, r);
+
+        // Subtle orbiting starlight twinkles inside the portal
+        float starField = pow(max(0.0, sin(a * 9.0 - uTime * 1.4) * sin(r * 22.0 + uTime * 2.6)), 8.0);
+        col += vec3(0.95, 0.96, 1.0) * starField * 0.55;
+
+        // Glowing dimensional core pulling inward
+        float corePulse = 0.86 + 0.14 * sin(uTime * 3.8);
+        float coreGlow = exp(-r * r * 17.5) * corePulse;
+        col = mix(col, vec3(1.0, 0.98, 1.0), coreGlow * 0.92);
+
+        // Soft recessed edge vignette inside the stationary wooden door frame
+        float edgeX = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
+        float edgeY = smoothstep(0.0, 0.06, vUv.y) * smoothstep(1.0, 0.94, vUv.y);
+        float frameMask = 0.72 + 0.28 * (edgeX * edgeY);
+        col *= frameMask;
+
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }
+    `,
+  });
 }
 
 function createPortalSignTexture(): THREE.CanvasTexture {
   const cv = document.createElement('canvas');
   cv.width = 512;
-  cv.height = 140;
+  cv.height = 120;
   const ctx = cv.getContext('2d');
   if (ctx) {
     ctx.fillStyle = '#FAF6F0';
     ctx.strokeStyle = '#5FB894';
     ctx.lineWidth = 10;
     ctx.beginPath();
-    ctx.roundRect(10, 10, 492, 120, 26);
+    ctx.roundRect(10, 10, 492, 100, 26);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#1f6b4e';
-    ctx.font = '700 36px Mali, sans-serif';
+    ctx.font = '700 48px Mali, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('🚪 ไปร้านค้า', 256, 52);
+    ctx.fillText('ไปร้านค้า', 256, 62);
+  }
+  return new THREE.CanvasTexture(cv);
+}
 
-    ctx.fillStyle = '#6b4f3f';
-    ctx.font = '700 24px Mali, sans-serif';
-    ctx.fillText('คลิกเพื่อกลับร้านมินิมาร์ท', 256, 98);
+function createLightSwitchBadgeTexture(isOn: boolean): THREE.CanvasTexture {
+  const cv = document.createElement('canvas');
+  cv.width = 256;
+  cv.height = 112;
+  const ctx = cv.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = isOn ? '#fff7df' : '#2a3568';
+    ctx.strokeStyle = isOn ? '#e8b94f' : '#6c7ec7';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.roundRect(8, 8, 240, 96, 24);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isOn ? '#7a5210' : '#fff6df';
+    ctx.font = '700 40px Mali, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isOn ? '💡 ปิดไฟ' : '🌙 เปิดไฟ', 128, 58);
   }
   return new THREE.CanvasTexture(cv);
 }
@@ -589,6 +586,8 @@ export function createMemberHouseEngine(
     return g;
   }
 
+  const portalVortexMat = createPortalVortexMaterial();
+
   function buildPortalDoor(x: number, y: number, z: number): THREE.Group {
     const g = new THREE.Group();
     g.position.set(x, y, z);
@@ -599,24 +598,22 @@ export function createMemberHouseEngine(
     addBox(g, 1.48, 0.2, 0.3, woodDarkMat, 0, 2.06, 0);
     addBox(g, 1.32, 0.1, 0.32, mintMat, 0, 1.94, 0.02);
 
-    // Stationary hypnotic rainbow magic-portal door pane
-    const swirlTex = createPortalRainbowTexture();
-    swirlTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    // Stationary rectangular doorway with an animated dimensional rainbow vortex inside
     const portalPane = new THREE.Mesh(
       new THREE.PlaneGeometry(1.06, 1.82),
-      new THREE.MeshBasicMaterial({ map: swirlTex, side: THREE.DoubleSide })
+      portalVortexMat
     );
     portalPane.position.set(0, 1.0, 0.05);
     g.add(portalPane);
 
-    // Crisp signboard: 🚪 ไปร้านค้า
+    // Clean minimal signboard: ไปร้านค้า
     const signTex = createPortalSignTexture();
     signTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     const signMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.52, 0.42),
+      new THREE.PlaneGeometry(1.36, 0.34),
       new THREE.MeshBasicMaterial({ map: signTex, transparent: true })
     );
-    signMesh.position.set(0, 2.42, 0.06);
+    signMesh.position.set(0, 2.38, 0.06);
     g.add(signMesh);
 
     tagInteractive(g, 'portal');
@@ -665,8 +662,8 @@ export function createMemberHouseEngine(
   addBox(bedGroup, 1.42, 0.68, 0.12, woodLightMat, 0, 0.56, -0.92);
   addBox(bedGroup, 1.18, 0.36, 0.05, wallMintMat, 0, 0.62, -0.84);
   addBox(bedGroup, 1.28, 0.2, 1.78, makeMat(COL.pillow, 0.88), 0, 0.45, 0.02);
-  addBox(bedGroup, 1.31, 0.14, 1.16, mintMat, 0, 0.56, 0.32);
-  addBox(bedGroup, 0.88, 0.14, 0.36, makeMat(0xfff5e4, 0.88), 0, 0.6, -0.6);
+  addBox(bedGroup, 1.31, 0.14, 1.16, mintMat, 0, 0.56, 0.34);
+  addBox(bedGroup, 0.94, 0.14, 0.42, makeMat(0xfff5e4, 0.88), 0, 0.6, -0.54);
   tagInteractive(bedGroup, 'bed');
   bedroomGroup.add(bedGroup);
   interactables.push(bedGroup);
@@ -695,6 +692,62 @@ export function createMemberHouseEngine(
   const portalGroup = buildPortalDoor(0.45, 0, -2.86);
   bedroomGroup.add(portalGroup);
   interactables.push(portalGroup);
+
+  // Interactive 3D Wall Light Switch right beside the Magic Portal Door
+  const lightSwitchGroup = new THREE.Group();
+  lightSwitchGroup.position.set(1.58, 1.24, -2.91);
+  // Mint trim backplate & cream switch plate
+  addBox(lightSwitchGroup, 0.36, 0.46, 0.03, mintMat, 0, 0, 0, false);
+  addBox(lightSwitchGroup, 0.3, 0.4, 0.05, makeMat(0xfaf6f0, 0.72), 0, 0, 0.02, false);
+  // Tactile rocker toggle (tilts up/down on click)
+  const switchRockerMat = makeMat(0xefe4d4, 0.65);
+  const switchRockerMesh = addBox(
+    lightSwitchGroup,
+    0.15,
+    0.2,
+    0.05,
+    switchRockerMat,
+    0,
+    -0.03,
+    0.055,
+    false
+  );
+  switchRockerMesh.rotation.x = -0.26;
+  // Glowing LED indicator dot at top of switch (visible even when room is dark)
+  const switchIndicatorMat = new THREE.MeshStandardMaterial({
+    color: 0xffd66b,
+    emissive: 0xffc947,
+    emissiveIntensity: 0.95,
+    roughness: 0.4,
+  });
+  addBox(lightSwitchGroup, 0.1, 0.045, 0.03, switchIndicatorMat, 0, 0.13, 0.05, false);
+  // Compact crisp badge above the wall switch
+  const switchBadgeOnTex = createLightSwitchBadgeTexture(true);
+  const switchBadgeOffTex = createLightSwitchBadgeTexture(false);
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+  switchBadgeOnTex.anisotropy = maxAniso;
+  switchBadgeOffTex.anisotropy = maxAniso;
+  const switchBadgeMat = new THREE.MeshBasicMaterial({
+    map: switchBadgeOnTex,
+    transparent: true,
+  });
+  const switchBadgeMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.62, 0.27),
+    switchBadgeMat
+  );
+  switchBadgeMesh.position.set(0, 0.42, 0.06);
+  lightSwitchGroup.add(switchBadgeMesh);
+  // Generous invisible tap hitbox for easy mobile/desktop clicking
+  const switchHitbox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 0.88, 0.28),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  switchHitbox.position.set(0, 0.14, 0.06);
+  lightSwitchGroup.add(switchHitbox);
+
+  tagInteractive(lightSwitchGroup, 'lamp');
+  bedroomGroup.add(lightSwitchGroup);
+  interactables.push(lightSwitchGroup);
 
   // =========================================================================
   // ROOM 2: LIVING ROOM (Unlock at 1 invite or 3 stars — visible = true/false)
@@ -1140,7 +1193,9 @@ export function createMemberHouseEngine(
   const bedSpec = {
     floor: 1 as const,
     approach: new THREE.Vector3(-0.82, 0, -1.55),
-    sleepPos: new THREE.Vector3(-1.85, 0.62, -1.55),
+    // Chibi head sits at local y=1.18 -> after R_x(-PI/2), head is at z'=-1.18,
+    // so sleepPos.z = -1.04 places head center at world z = -2.22 right on the pillow (-2.26)
+    sleepPos: new THREE.Vector3(-1.85, 0.65, -1.04),
   };
 
   const bathSpec = {
@@ -1219,6 +1274,12 @@ export function createMemberHouseEngine(
       cozyLampLight.intensity = isFurnitureActive('lamp') ? 0.25 : 0;
       for (const m of windowGlassMats) m.emissiveIntensity = 0.14;
       for (const m of lampShadeMats) m.emissiveIntensity = 0.35;
+      switchRockerMesh.rotation.x = -0.26;
+      switchIndicatorMat.color.setHex(0xffd66b);
+      switchIndicatorMat.emissive.setHex(0xffc947);
+      switchIndicatorMat.emissiveIntensity = 0.95;
+      switchBadgeMat.map = switchBadgeOnTex;
+      switchBadgeMat.needsUpdate = true;
     } else {
       // Cozy dimmed evening room mode
       ambient.intensity = 0.08;
@@ -1228,6 +1289,12 @@ export function createMemberHouseEngine(
       cozyLampLight.intensity = isFurnitureActive('lamp') ? 1.15 : 0.45;
       for (const m of windowGlassMats) m.emissiveIntensity = 0.42;
       for (const m of lampShadeMats) m.emissiveIntensity = 0.92;
+      switchRockerMesh.rotation.x = 0.26;
+      switchIndicatorMat.color.setHex(0x88a2ff);
+      switchIndicatorMat.emissive.setHex(0x6c88ff);
+      switchIndicatorMat.emissiveIntensity = 0.75;
+      switchBadgeMat.map = switchBadgeOffTex;
+      switchBadgeMat.needsUpdate = true;
     }
   };
 
@@ -1362,8 +1429,8 @@ export function createMemberHouseEngine(
       chibiRig.rotation.x = -Math.PI / 2;
       chibiRig.position.y = 0.24;
       zzzSprite.visible = true;
-      zzzSprite.position.set(0, 1.08, -0.1);
-      nameSprite.position.set(0, 1.56, 0);
+      zzzSprite.position.set(0.24, 0.88, -1.16);
+      nameSprite.position.set(0, 1.38, -0.92);
       pose = 'sleeping';
       emitStatus('กำลังนอนหลับฝันดี Zzz...');
     });
@@ -1405,9 +1472,23 @@ export function createMemberHouseEngine(
   }
 
   function commandToggleLight() {
-    lightOn = !lightOn;
-    applyRoomLighting();
-    emitStatus(lightOn ? 'เปิดไฟในห้องสว่างสดใสแล้ว 💡' : 'ปิดไฟห้อง เปิดโหมดบรรยากาศอบอุ่น 🌙');
+    const switchStandPos = new THREE.Vector3(1.58, 0, -2.28);
+    enqueueRouteTo(
+      switchStandPos,
+      1,
+      lightOn ? 'กำลังเดินไปปิดไฟ...' : 'กำลังเดินไปเปิดไฟ...',
+      () => {
+        resetAvatarPose();
+        avatarGroup.rotation.y = Math.PI;
+        lightOn = !lightOn;
+        applyRoomLighting();
+        emitSparkles(new THREE.Vector3(1.58, 0.0, -2.75), 4);
+        pose = 'idle';
+        emitStatus(
+          lightOn ? 'เปิดไฟในห้องสว่างสดใสแล้ว 💡' : 'ปิดไฟห้อง เปิดโหมดบรรยากาศอบอุ่น 🌙'
+        );
+      }
+    );
   }
 
   function commandTakeBath() {
@@ -1612,7 +1693,7 @@ export function createMemberHouseEngine(
   function afterDraw(cb: () => void) {
     const gl = renderer.getContext() as WebGL2RenderingContext;
     if (!gl || typeof gl.fenceSync !== 'function') {
-      frameId = window.setTimeout(cb, 80);
+      frameId = window.setTimeout(cb, 40);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1624,7 +1705,7 @@ export function createMemberHouseEngine(
         frameId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
-        frameId = window.setTimeout(cb, 80);
+        frameId = window.setTimeout(cb, 40);
       }
     };
     frameId = window.setTimeout(poll, 5);
@@ -1634,6 +1715,9 @@ export function createMemberHouseEngine(
     if (destroyed) return;
     const dt = Math.min(clock.getDelta(), 0.08);
     const elapsed = clock.elapsedTime;
+
+    // 0. Animate dimensional rainbow vortex inside the stationary door frame
+    portalVortexMat.uniforms.uTime.value = elapsed;
 
     // 1. Camera interpolation
     if (camTargetPos && camTargetLook) {
@@ -1713,7 +1797,7 @@ export function createMemberHouseEngine(
     } else if (pose === 'sitting' || pose === 'watching_tv') {
       chibiRig.position.y = Math.sin(elapsed * 2.1) * 0.016;
     } else if (pose === 'sleeping') {
-      zzzSprite.position.y = 1.05 + Math.sin(elapsed * 2.2) * 0.1;
+      zzzSprite.position.y = 0.88 + Math.sin(elapsed * 2.2) * 0.09;
       zzzSprite.material.opacity = 0.65 + Math.sin(elapsed * 2.2) * 0.3;
     } else if (pose === 'waving') {
       actionTimer -= dt;

@@ -3,13 +3,9 @@ import {
   Check,
   Download,
   Gift,
-  Heart,
   Home,
   LogOut,
-  MapPin,
   Palette,
-  Sparkles,
-  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -18,11 +14,7 @@ import {
   createDefaultCardStyle,
   generateMemberNo,
 } from '../member/memberStore';
-import {
-  HOUSE_FURNITURE_CATALOG,
-  getReferralProgressInfo,
-  sanitizeReferralCode,
-} from '../member/houseStore';
+import { sanitizeReferralCode } from '../member/houseStore';
 import { ShopProduct } from '../shop3d/createShopEngine';
 import { CardDesignerControls } from './CardDesignerControls';
 import { DigitalMemberCard, downloadMemberCardPng } from './DigitalMemberCard';
@@ -56,17 +48,12 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   onClose,
   members,
   currentMember,
-  products,
   showShopName = false,
   pendingRefCode = '',
   onLogin,
   onSignup,
   onUpdateProfile,
-  onRemoveFav,
   onLogout,
-  onGoToZone,
-  onFocusMyAvatar,
-  onOpenMyHouse,
   onEnterHouse3D,
 }) => {
   const [authTab, setAuthTab] = useState<'in' | 'up'>('in');
@@ -81,15 +68,11 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [editCard, setEditCard] = useState<MemberCardStyle>(createDefaultCardStyle);
   const [downloading, setDownloading] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
-  const [justSignedUpGift, setJustSignedUpGift] = useState(false);
 
   const cardPreviewRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) {
-      setJustSignedUpGift(false);
-      return;
-    }
+    if (!open) return;
     setErrorMsg('');
     setSavedToast(false);
     if (currentMember) {
@@ -146,7 +129,6 @@ export const MemberModal: React.FC<MemberModalProps> = ({
         setPin('');
         setNickname('');
         setRefCodeInput('');
-        setJustSignedUpGift(true);
       }
     }
   };
@@ -192,10 +174,6 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     }
   };
 
-  const favProducts = currentMember
-    ? products.filter((p) => p.id && currentMember.favs.includes(p.id))
-    : [];
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-[#2d221b]/45"
@@ -216,8 +194,8 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 ? 'แก้ไขบัตร'
                 : 'บัตรสมาชิก'
               : authTab === 'up'
-                ? 'สมัครสมาชิก'
-                : 'เข้าสู่ระบบ'}
+                ? 'ลูกค้าใหม่สมัครบัตรสมาชิกฟรี'
+                : 'เข้าสู่ระบบสมาชิก'}
           </h2>
           <button
             type="button"
@@ -295,15 +273,6 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   cardRef={cardPreviewRef}
                 />
 
-                {justSignedUpGift && (
-                  <div className="flex items-start gap-2 text-xs font-bold text-[#24664a] bg-[#e2f5ec] border border-[#5FB894]/50 py-2.5 px-3 rounded-xl">
-                    <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-[#389b72]" />
-                    <span>
-                      ยินดีต้อนรับค่ะ! คุณได้รับของขวัญต้อนรับ &ldquo;บ้านชั้นเดียว 3D&rdquo; ฟรีแล้ว กดวาร์ปเข้าไปชมได้เลย
-                    </span>
-                  </div>
-                )}
-
                 {savedToast && (
                   <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-[#2d7a5a] bg-[#e2f5ec] border border-[#5FB894]/40 py-2 px-3 rounded-xl">
                     <Check className="w-4 h-4" />
@@ -311,162 +280,45 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   </div>
                 )}
 
-                {/* My 3D House & Referral Quick Card */}
-                {(() => {
-                  const refProgress = getReferralProgressInfo(
-                    currentMember.invitedCount,
-                    currentMember.unlockedRooms
-                  );
-                  return (
-                    <div className="rounded-xl border border-[#8fd3b7] bg-[#eefaf4] p-3 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <Home className="w-4 h-4 text-[#2f7d5d] shrink-0" />
-                          <span className="text-xs font-bold text-[#245943] truncate">
-                            บ้าน 3D ส่วนตัว · ปลดล็อก {currentMember.unlockedRooms.length}/4 ห้อง
-                          </span>
-                        </div>
-                        <span className="text-[11px] font-bold text-[#3d8b6b] shrink-0 tabular-nums">
-                          เฟอร์นิเจอร์ {currentMember.ownedFurniture.length}/
-                          {HOUSE_FURNITURE_CATALOG.length}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#447560] leading-snug">
-                        {refProgress.label}
-                      </p>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onEnterHouse3D();
-                          }}
-                          className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-[#5FB894] text-white font-bold text-xs hover:brightness-95 transition cursor-pointer whitespace-nowrap"
-                        >
-                          <Home className="w-3.5 h-3.5 shrink-0" />
-                          <span>บ้านของฉัน (3D)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onOpenMyHouse();
-                          }}
-                          className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl bg-white border border-[#8fd3b7] text-[#28634a] font-bold text-xs hover:bg-[#e1f5ec] transition cursor-pointer whitespace-nowrap"
-                        >
-                          <Gift className="w-3.5 h-3.5 shrink-0" />
-                          <span>ชวนเพื่อนปลดล็อก</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* Actions */}
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
-                    onClick={startEditProfile}
-                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#5FB894] text-white font-bold text-xs sm:text-sm hover:brightness-95 transition cursor-pointer whitespace-nowrap"
+                    onClick={handleDownloadCard}
+                    disabled={downloading}
+                    className="inline-flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-white border-2 border-[#D8B899] text-[#4a3a30] font-bold text-sm hover:bg-[#f4ede2] transition cursor-pointer whitespace-nowrap disabled:opacity-60"
                   >
-                    <Palette className="w-4 h-4 shrink-0" />
-                    <span>แก้ไขบัตร</span>
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>{downloading ? 'กำลังบันทึก...' : 'บันทึกรูปบัตร'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       onClose();
-                      onFocusMyAvatar();
+                      onEnterHouse3D();
                     }}
-                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#D96B43] text-white font-bold text-xs sm:text-sm hover:brightness-95 transition cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-[#5FB894] text-white font-bold text-sm hover:brightness-95 transition cursor-pointer whitespace-nowrap"
                   >
-                    <MapPin className="w-4 h-4 shrink-0" />
-                    <span>ดูตัวฉันในร้าน 3D</span>
+                    <Home className="w-4 h-4 shrink-0" />
+                    <span>กลับไปที่บ้าน</span>
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadCard}
-                  disabled={downloading}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-white border border-[#D8B899] text-[#4a3a30] font-bold text-xs sm:text-sm hover:bg-[#f4ede2] transition cursor-pointer whitespace-nowrap disabled:opacity-60"
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>{downloading ? 'กำลังบันทึก...' : 'บันทึกรูปบัตร'}</span>
-                </button>
-
-                <hr className="border-[#e5d8c8]" />
-
-                {/* Wishlist */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold flex items-center gap-1.5 text-[#4a3a30]">
-                      <Heart className="w-4 h-4 text-[#D96B43]" />
-                      <span>รายการอยากซื้อ</span>
-                    </h3>
-                    <span className="text-xs text-[#7a6252] tabular-nums">
-                      {favProducts.length}
-                    </span>
-                  </div>
-
-                  {favProducts.length > 0 ? (
-                    <div className="space-y-2">
-                      {favProducts.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between gap-2 p-3 rounded-xl bg-white border border-[#e5d8c8]"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold text-[#4a3a30] truncate">
-                              {p.name}
-                            </div>
-                            <div className="text-xs text-[#7a6252] tabular-nums">
-                              {p.price} บาท · โซน {p.zone}
-                              {p.size ? ` · ${p.size}` : ''}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {p.zone && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onClose();
-                                  onGoToZone(p.zone);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#e6f5ee] text-[#2f7d5d] text-xs font-bold hover:bg-[#d4eee2] cursor-pointer whitespace-nowrap"
-                              >
-                                <MapPin className="w-3.5 h-3.5" />
-                                <span>ไปดู</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => p.id && onRemoveFav(p.id)}
-                              className="p-1.5 rounded-lg bg-[#FAF6F0] border border-[#e0d4c4] text-[#9c5a44] hover:bg-[#fdece8] cursor-pointer"
-                              aria-label="เอาออก"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="py-4 px-3 rounded-xl bg-white/70 border border-[#e5d8c8] text-center text-xs text-[#8a7566]">
-                      ยังไม่มีรายการอยากซื้อ
-                    </div>
-                  )}
-                </div>
-
-                {/* Logout */}
-                <div className="flex justify-end pt-2 border-t border-[#e5d8c8]">
+                <div className="flex items-center justify-between pt-2 border-t border-[#e5d8c8]">
+                  <button
+                    type="button"
+                    onClick={startEditProfile}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#7a6252] hover:text-[#4a3a30] transition cursor-pointer"
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    <span>แก้ไขบัตร</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       onLogout();
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-xl bg-white border border-[#D8B899] text-[#4a3a30] text-xs font-bold hover:bg-[#fdece8] hover:border-[#D96B43] hover:text-[#b8462c] transition cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#9c5a44] hover:text-[#b8462c] transition cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>ออกจากระบบ</span>
@@ -481,30 +333,30 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setAuthTab('in');
-                    setErrorMsg('');
-                  }}
-                  className={`py-2 px-3 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
-                    authTab === 'in'
-                      ? 'bg-[#D96B43] text-white shadow-sm'
-                      : 'text-[#4a3a30] hover:bg-white/70'
-                  }`}
-                >
-                  เข้าสู่ระบบ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setAuthTab('up');
                     setErrorMsg('');
                   }}
-                  className={`py-2 px-3 rounded-lg text-sm font-bold transition-colors cursor-pointer ${
+                  className={`py-2.5 px-2.5 rounded-lg text-xs sm:text-sm font-bold leading-snug transition-colors cursor-pointer ${
                     authTab === 'up'
                       ? 'bg-[#D96B43] text-white shadow-sm'
                       : 'text-[#4a3a30] hover:bg-white/70'
                   }`}
                 >
-                  สมัครสมาชิก
+                  ลูกค้าใหม่สมัครบัตรสมาชิกฟรี
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('in');
+                    setErrorMsg('');
+                  }}
+                  className={`py-2.5 px-2.5 rounded-lg text-xs sm:text-sm font-bold leading-snug transition-colors cursor-pointer ${
+                    authTab === 'in'
+                      ? 'bg-[#D96B43] text-white shadow-sm'
+                      : 'text-[#4a3a30] hover:bg-white/70'
+                  }`}
+                >
+                  เข้าสู่ระบบสมาชิก
                 </button>
               </div>
 
@@ -618,9 +470,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                         />
                         <button
                           type="submit"
-                          className="px-5 py-2 rounded-xl bg-[#D96B43] text-white font-bold text-sm hover:brightness-95 transition cursor-pointer whitespace-nowrap"
+                          className="px-4 py-2 rounded-xl bg-[#D96B43] text-white font-bold text-sm hover:brightness-95 transition cursor-pointer whitespace-nowrap"
                         >
-                          เข้าสู่ระบบ
+                          เข้าสู่ระบบสมาชิก
                         </button>
                       </div>
                     </div>

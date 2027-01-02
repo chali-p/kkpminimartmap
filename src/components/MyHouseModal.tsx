@@ -439,12 +439,12 @@ export const MyHouseModal: React.FC<MyHouseModalProps> = ({
             {inHouseScene ? (
               <>
                 <Sparkles className="w-4 h-4 shrink-0" />
-                <span>กลับไปเล่นในบ้าน 3D</span>
+                <span>กลับไปยังบ้าน</span>
               </>
             ) : (
               <>
                 <Home className="w-4 h-4 shrink-0" />
-                <span>วาร์ปไปที่บ้าน 3D ของฉัน</span>
+                <span>กลับไปยังบ้าน</span>
               </>
             )}
           </button>

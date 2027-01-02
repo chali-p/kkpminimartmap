@@ -58,6 +58,7 @@ export const DigitalMemberCard: React.FC<DigitalMemberCardProps> = ({
             <ChibiPortrait
               appearance={card.avatar}
               interactiveRotate
+              expandable
               className="w-[72px] h-[72px] sm:w-[84px] sm:h-[84px] scale-110"
               alt={name || 'สมาชิก'}
             />

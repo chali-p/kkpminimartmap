@@ -169,7 +169,12 @@ export default function App() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [qrShelfCode, setQrShelfCode] = useState<string | null>(() => readShelfParamFromUrl());
   const [qrShelfMode, setQrShelfMode] = useState<ShelfQrMode>('welcome');
-  const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => !readShelfParamFromUrl());
+  const [roleModalOpen, setRoleModalOpen] = useState<boolean>(() => {
+    if (readShelfParamFromUrl()) return false;
+    const initialMember =
+      memberStore.cur && memberStore.list.some((m) => m.pin === memberStore.cur);
+    return !initialMember;
+  });
   const [pinOpenedFromRoleModal, setPinOpenedFromRoleModal] = useState(false);
   const [staffPinTarget, setStaffPinTarget] = useState<'backroom' | 'qrShelf'>('backroom');
   const [activeShelfPanel, setActiveShelfPanel] = useState<OpenShelfPayload | null>(null);
@@ -1057,6 +1062,7 @@ export default function App() {
     setHoveredShelf(null);
     setStaffPinModalOpen(false);
     setCartOpen(false);
+    setMyHouseModalOpen(false);
     setActiveShelfPanel(null);
     engineRef.current?.closeNativeDialog();
     if (engineRef.current) {
@@ -1457,8 +1463,11 @@ export default function App() {
   );
 
   // Sync current logged-in member's house & referral progress with Supabase
+  // and ensure the Customer/Staff role prompt never shows once logged in
   useEffect(() => {
     if (!currentMember?.pin) return;
+    setRoleModalOpen(false);
+    setPinOpenedFromRoleModal(false);
     void refreshMemberHouseFromSupabase(currentMember.pin);
   }, [currentMember?.pin, refreshMemberHouseFromSupabase]);
 
@@ -1467,6 +1476,18 @@ export default function App() {
     const found = memberStore.list.find((m) => m.pin === pin);
     if (!found) return 'ไม่พบรหัสนี้ ลองใหม่หรือสมัครสมาชิก';
     updateMemberStore((prev) => ({ ...prev, cur: pin }));
+    setRoleModalOpen(false);
+    setPinOpenedFromRoleModal(false);
+    setHoveredShelf(null);
+    setFocusedObject(null);
+    setActiveShelfPanel(null);
+    setCartOpen(false);
+    setMemberModalOpen(false);
+    setMyHouseModalOpen(false);
+    setGachaponOpen(false);
+    setAssistantOpen(false);
+    setOwnerMenuOpen(false);
+    setActiveScene('house');
     void refreshMemberHouseFromSupabase(pin);
     return null;
   };
@@ -1544,6 +1565,17 @@ export default function App() {
       clearRememberedReferral();
       setPendingRefCode('');
     }
+
+    setHoveredShelf(null);
+    setFocusedObject(null);
+    setActiveShelfPanel(null);
+    setCartOpen(false);
+    setMemberModalOpen(false);
+    setMyHouseModalOpen(false);
+    setGachaponOpen(false);
+    setAssistantOpen(false);
+    setOwnerMenuOpen(false);
+    setActiveScene('house');
     return null;
   };
 
@@ -1837,19 +1869,32 @@ export default function App() {
       pin: string,
       wonStars: 1 | 2 | 3,
       dateYmd: string,
-      bonusFurnitureId?: HouseFurnitureId
+      bonusFurnitureId?: HouseFurnitureId,
+      bonusDressUpItem?: DressUpItemMeta
     ) => {
       const target = memberStoreRef.current.list.find((m) => m.pin === pin);
       if (!target) return;
       const nextStars = target.stars + wonStars;
-      const hasNewBonus =
+      const hasNewFurniture =
         Boolean(bonusFurnitureId) && !target.ownedFurniture.includes(bonusFurnitureId!);
-      const nextOwned = hasNewBonus
+      const nextOwned = hasNewFurniture
         ? sanitizeFurnitureList([...target.ownedFurniture, bonusFurnitureId!])
         : target.ownedFurniture;
-      const nextHidden = hasNewBonus
+      const nextHidden = hasNewFurniture
         ? target.hiddenFurniture.filter((id) => id !== bonusFurnitureId)
         : target.hiddenFurniture;
+
+      const hasNewDressUp =
+        Boolean(bonusDressUpItem) && !target.unlockedDressUp.includes(bonusDressUpItem!.id);
+      const nextUnlockedDressUp = hasNewDressUp
+        ? [...target.unlockedDressUp, bonusDressUpItem!.id]
+        : target.unlockedDressUp;
+      const nextEquippedDressUp: EquippedDressUp = hasNewDressUp
+        ? {
+            ...(target.card.avatar.dressUp || {}),
+            [bonusDressUpItem!.slot]: bonusDressUpItem!.id,
+          }
+        : target.card.avatar.dressUp || {};
 
       updateMemberStore((prev) => ({
         ...prev,
@@ -1859,8 +1904,18 @@ export default function App() {
                 ...m,
                 stars: nextStars,
                 lastGachaDate: dateYmd,
+                unlockedDressUp: nextUnlockedDressUp,
                 ownedFurniture: nextOwned,
                 hiddenFurniture: nextHidden,
+                card: hasNewDressUp
+                  ? {
+                      ...m.card,
+                      avatar: {
+                        ...m.card.avatar,
+                        dressUp: nextEquippedDressUp,
+                      },
+                    }
+                  : m.card,
               }
             : m
         ),
@@ -1870,11 +1925,11 @@ export default function App() {
         saveMemberGachaponToSupabase(pin, {
           stars: nextStars,
           lastGachaDate: dateYmd,
-          unlockedDressUp: target.unlockedDressUp,
-          equippedDressUp: target.card.avatar.dressUp || {},
+          unlockedDressUp: nextUnlockedDressUp,
+          equippedDressUp: nextEquippedDressUp,
         }),
       ];
-      if (hasNewBonus) {
+      if (hasNewFurniture) {
         syncTasks.push(
           saveMemberHouseToSupabase({
             pin: target.pin,
@@ -1895,15 +1950,20 @@ export default function App() {
   );
 
   const handleUnlockDressUpItem = useCallback(
-    async (pin: string, item: DressUpItemMeta): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      pin: string,
+      item: DressUpItemMeta,
+      customCost?: number
+    ): Promise<{ ok: boolean; error?: string }> => {
       const target = memberStoreRef.current.list.find((m) => m.pin === pin);
       if (!target) return { ok: false, error: 'ไม่พบข้อมูลสมาชิก' };
       if (target.unlockedDressUp.includes(item.id)) return { ok: true };
-      if (target.stars < item.cost) {
+      const cost = typeof customCost === 'number' ? customCost : item.cost;
+      if (target.stars < cost) {
         return { ok: false, error: 'จำนวนดาวสะสมไม่เพียงพอค่ะ' };
       }
 
-      const nextStars = target.stars - item.cost;
+      const nextStars = target.stars - cost;
       const nextUnlocked = [...target.unlockedDressUp, item.id];
       const nextEquipped: EquippedDressUp = {
         ...(target.card.avatar.dressUp || {}),
@@ -1983,10 +2043,12 @@ export default function App() {
   );
 
   const handleGoToZone = (zoneCode: string) => {
+    setActiveScene('shop');
     engineRef.current?.navigateCharacterToShelf(zoneCode, { openPanel: true });
   };
 
   const handleFocusMyAvatar = () => {
+    setActiveScene('shop');
     engineRef.current?.focusMemberAvatar();
   };
 
@@ -2214,7 +2276,7 @@ export default function App() {
             onClick={handleOpenMemberModal}
             className={currentMember ? 'border-[#5FB894]!' : ''}
             aria-label={
-              currentMember ? `บัตรสมาชิกคุณ ${currentMember.name}` : 'เข้าสู่ระบบ / สมัครสมาชิก'
+              currentMember ? `บัตรสมาชิกคุณ ${currentMember.name}` : 'เข้าสู่ระบบสมาชิก'
             }
           >
             {currentMember ? (
@@ -2228,7 +2290,7 @@ export default function App() {
                 <span>{currentMember.name}</span>
               </>
             ) : (
-              '🪪 สมาชิก / บัตรสมาชิก'
+              '🪪 เข้าสู่ระบบสมาชิก'
             )}
           </button>
         )}
@@ -2640,9 +2702,9 @@ export default function App() {
       {/* Native dialog for furniture editor, add item, stock racks, and festival/stock-counting settings */}
       <dialog id="dlg" ref={dlgRef} />
 
-      {/* Startup Role Selection Modal (Customer -> Walk Mode, Staff -> PIN/Owner Mode) */}
+      {/* Startup Role Selection Modal (Only shown when opening the site without a logged-in member) */}
       <RoleSelectionModal
-        open={roleModalOpen && !qrShelfCode}
+        open={roleModalOpen && !qrShelfCode && !currentMember}
         onSelectCustomer={handleSelectCustomerRole}
         onSelectStaff={handleSelectStaffRole}
       />
@@ -2670,6 +2732,7 @@ export default function App() {
           <MemberHouseView
             member={currentMember}
             onOpenMyHouseModal={handleOpenMyHouseModal}
+            onOpenMemberCard={handleOpenMemberModal}
             onWarpToShop={handleWarpToShop}
           />
         </Suspense>
