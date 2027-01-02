@@ -85,8 +85,13 @@ const StaffShelfPdfModal = lazyWithRetry(() =>
 const StockRoomShelfModal = lazyWithRetry(() =>
   import('./components/StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
 );
+const ResetProductsModal = lazyWithRetry(() =>
+  import('./components/ResetProductsModal').then((m) => ({ default: m.ResetProductsModal }))
+);
+import type { BulkDeleteProductsRequest } from './components/ResetProductsModal';
 import {
   SyncToastPayload,
+  deleteProductsFromSupabase,
   fetchAndBootstrapSupabase,
   fetchCategoriesFromSupabase,
   fetchLayoutItemsFromSupabase,
@@ -172,6 +177,11 @@ export default function App() {
   const [qrPrintModalOpen, setQrPrintModalOpen] = useState(false);
   const [qrPrintInitialTab, setQrPrintInitialTab] = useState<'shelf' | 'payment'>('shelf');
   const [staffPdfModalOpen, setStaffPdfModalOpen] = useState(false);
+  const [resetProductsModal, setResetProductsModal] = useState<{
+    open: boolean;
+    initialShelfCode?: string;
+    initialK1Door?: 'all' | 1 | 2 | 3;
+  }>({ open: false });
   const [paymentQrModalOpen, setPaymentQrModalOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [storeMapOpen, setStoreMapOpen] = useState(false);
@@ -497,6 +507,9 @@ export default function App() {
   const staffPdfModalOpenRef = useRef(staffPdfModalOpen);
   staffPdfModalOpenRef.current = staffPdfModalOpen;
 
+  const resetProductsModalOpenRef = useRef(resetProductsModal.open);
+  resetProductsModalOpenRef.current = resetProductsModal.open;
+
   const paymentQrModalOpenRef = useRef(paymentQrModalOpen);
   paymentQrModalOpenRef.current = paymentQrModalOpen;
 
@@ -691,6 +704,7 @@ export default function App() {
         spreadsheetModalOpenRef.current ||
         qrPrintModalOpenRef.current ||
         staffPdfModalOpenRef.current ||
+        resetProductsModalOpenRef.current ||
         paymentQrModalOpenRef.current ||
         assistantOpenRef.current ||
         Boolean(qrShelfCodeRef.current) ||
@@ -1249,6 +1263,7 @@ export default function App() {
     setSpreadsheetModalOpen(false);
     setQrPrintModalOpen(false);
     setStaffPdfModalOpen(false);
+    setResetProductsModal({ open: false });
     setPaymentQrModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
@@ -1307,6 +1322,7 @@ export default function App() {
     setSpreadsheetModalOpen(false);
     setQrPrintModalOpen(false);
     setStaffPdfModalOpen(false);
+    setResetProductsModal({ open: false });
     setPaymentQrModalOpen(false);
     setStockRoomMode(false);
     setActiveShelfPanel(null);
@@ -1491,6 +1507,97 @@ export default function App() {
   const handleSaveProducts = useCallback((nextProducts: ShopProduct[]) => {
     engineRef.current?.setProducts(nextProducts);
   }, []);
+
+  const handleOpenResetProductsModal = useCallback(
+    (opts?: { shelfCode?: string; k1Door?: 'all' | 1 | 2 | 3 }) => {
+      if (!stockUnlocked) return;
+      setOwnerMenuOpen(false);
+      setHoveredShelf(null);
+      setResetProductsModal({
+        open: true,
+        initialShelfCode: opts?.shelfCode,
+        initialK1Door: opts?.k1Door ?? 'all',
+      });
+    },
+    [stockUnlocked]
+  );
+
+  const handleExecuteBulkResetProducts = useCallback(
+    async (req: BulkDeleteProductsRequest) => {
+      if (!stockUnlocked) return;
+
+      // Cancel any pending debounced product sync so stale rows cannot overwrite the delete
+      if (productSyncTimerRef.current !== null) {
+        window.clearTimeout(productSyncTimerRef.current);
+        productSyncTimerRef.current = null;
+      }
+      pendingProductsRef.current = null;
+      queuedProductsRef.current = null;
+
+      inFlightWritesRef.current.products += 1;
+      lastLocalWriteRef.current.products = Date.now();
+      showSyncToast({
+        kind: 'loading',
+        message: 'กำลังรีเซตข้อมูลสินค้าใน Supabase...',
+      });
+
+      try {
+        const result = await deleteProductsFromSupabase(req.idsToDelete, {
+          deleteAll: req.deleteAll,
+        });
+        knownProductIdsRef.current = result.remainingIds;
+        lastLocalWriteRef.current.products = Date.now();
+        supabaseReadyRef.current = true;
+
+        const deletedIdSet = new Set(req.idsToDelete);
+        const liveCurrent = engineRef.current?.getProducts() ?? products;
+        const nextProducts = req.deleteAll
+          ? []
+          : liveCurrent.filter((p) => !(p.id && deletedIdSet.has(p.id)));
+
+        if (engineRef.current) {
+          engineRef.current.applyRemoteProducts(nextProducts);
+        } else {
+          setProducts(nextProducts);
+          syncCartWithProducts(nextProducts, shopItems);
+        }
+
+        // Remove deleted product IDs from Picking List checked state
+        setPickingCheckedIds((prev) => {
+          if (prev.size === 0) return prev;
+          if (req.deleteAll) return new Set<string>();
+          let changed = false;
+          const next = new Set<string>();
+          prev.forEach((id) => {
+            if (deletedIdSet.has(id)) {
+              changed = true;
+            } else {
+              next.add(id);
+            }
+          });
+          return changed ? next : prev;
+        });
+
+        const countText = (result.deletedCount || req.idsToDelete.length).toLocaleString();
+        showSyncToast({
+          kind: 'success',
+          message: 'รีเซตข้อมูลเรียบร้อยแล้ว',
+          detail: `${req.summaryLabel} (${countText} รายการ)`,
+        });
+      } catch (err) {
+        const formatted = formatSupabaseError(err);
+        showSyncToast({
+          kind: 'error',
+          message: 'รีเซตข้อมูลสินค้าใน Supabase ไม่สำเร็จ',
+          detail: formatted,
+        });
+        throw new Error(formatted);
+      } finally {
+        inFlightWritesRef.current.products = Math.max(0, inFlightWritesRef.current.products - 1);
+      }
+    },
+    [products, shopItems, showSyncToast, stockUnlocked, syncCartWithProducts]
+  );
 
   const refreshMemberHouseFromSupabase = useCallback(
     async (pin: string) => {
@@ -2190,6 +2297,7 @@ export default function App() {
     spreadsheetModalOpen ||
     qrPrintModalOpen ||
     staffPdfModalOpen ||
+    resetProductsModal.open ||
     paymentQrModalOpen ||
     assistantOpen ||
     searchScannerOpen ||
@@ -2203,7 +2311,8 @@ export default function App() {
     Boolean(activeShelfPanel?.isStockRoomMode) ||
     spreadsheetModalOpen ||
     qrPrintModalOpen ||
-    staffPdfModalOpen;
+    staffPdfModalOpen ||
+    resetProductsModal.open;
   const isCustomerProtectActive = !isStaffAdminActive;
 
   useEffect(() => {
@@ -2574,6 +2683,20 @@ export default function App() {
             </button>
 
             <div className="my-1 border-t border-[#efe3d4]" />
+            <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-bold text-[#a35c56]">
+              จัดการข้อมูลขั้นสูง
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              className="bg-[#fff5f5]! text-[#b42318]! border! border-[#f5c2c0]! hover:bg-[#ffe8e6]! font-semibold"
+              onClick={() => handleOpenResetProductsModal()}
+              aria-label="จัดการข้อมูลขั้นสูงและรีเซตรายการสินค้า"
+            >
+              🗑️ รีเซตรายการสินค้า
+            </button>
+
+            <div className="my-1 border-t border-[#efe3d4]" />
 
             <button
               type="button"
@@ -2733,6 +2856,7 @@ export default function App() {
             onAddCategory={handleAddCustomCategory}
             onSaveProducts={handleSaveProducts}
             onOpenAllShopSheet={handleOpenSpreadsheetModal}
+            onOpenResetProducts={handleOpenResetProductsModal}
             onClose={() => setActiveShelfPanel(null)}
           />
         </Suspense>
@@ -2765,6 +2889,7 @@ export default function App() {
             onAddCategory={handleAddCustomCategory}
             onSaveProducts={handleSaveProducts}
             onOpenAllShopSheet={handleOpenSpreadsheetModal}
+            onOpenResetProducts={handleOpenResetProductsModal}
             onOpenAssistant={handleOpenAssistant}
           />
         </Suspense>
@@ -2968,6 +3093,21 @@ export default function App() {
             }
           }}
         />
+      )}
+
+      {/* Admin/Staff-Only 3-Level Reset / Bulk Delete Products Modal (lazy-loaded) */}
+      {stockUnlocked && resetProductsModal.open && (
+        <Suspense fallback={null}>
+          <ResetProductsModal
+            open={resetProductsModal.open}
+            items={shopItems}
+            products={products}
+            initialShelfCode={resetProductsModal.initialShelfCode}
+            initialK1Door={resetProductsModal.initialK1Door}
+            onExecuteReset={handleExecuteBulkResetProducts}
+            onClose={() => setResetProductsModal({ open: false })}
+          />
+        </Suspense>
       )}
 
       {/* Real-time Supabase Loading / Success / Error Notification Toast (Staff Mode only) */}

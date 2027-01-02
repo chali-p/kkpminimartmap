@@ -404,7 +404,9 @@ export async function fetchAndBootstrapSupabase(
     finalItems = dbLayoutRows.map(mapDbRowToShopItem);
   }
 
-  if (dbProductRows.length === 0 && fallback.products.length > 0) {
+  // Only auto-seed default products on a truly brand-new empty Supabase project (no layout rows yet).
+  // Once the shop exists, an empty shop_products table means staff intentionally reset all products.
+  if (dbLayoutRows.length === 0 && dbProductRows.length === 0 && fallback.products.length > 0) {
     const productPayload = fallback.products.map(mapShopProductToDbRow);
     // Upsert in chunks of 100 to stay fast and reliable
     for (let i = 0; i < productPayload.length; i += 100) {
@@ -582,6 +584,41 @@ export async function syncProductsToSupabase(
   }
 
   return nextIds;
+}
+
+export async function deleteProductsFromSupabase(
+  productIds: string[],
+  options: { deleteAll?: boolean } = {}
+): Promise<{ deletedCount: number; remainingIds: Set<string> }> {
+  const sb = getSupabaseClient();
+  const liveDbIds = await fetchAllTableIds('shop_products');
+
+  let idsToDelete: string[];
+  if (options.deleteAll) {
+    idsToDelete = Array.from(liveDbIds);
+  } else {
+    const requested = new Set(
+      productIds.map((id) => String(id || '').trim()).filter(Boolean)
+    );
+    idsToDelete = Array.from(requested);
+  }
+
+  for (let i = 0; i < idsToDelete.length; i += 100) {
+    const chunk = idsToDelete.slice(i, i + 100);
+    const { error } = await sb.from('shop_products').delete().in('id', chunk);
+    if (error) throw error;
+  }
+
+  const deletedSet = new Set(idsToDelete);
+  const remainingIds = new Set<string>();
+  liveDbIds.forEach((id) => {
+    if (!deletedSet.has(id)) remainingIds.add(id);
+  });
+
+  return {
+    deletedCount: idsToDelete.length,
+    remainingIds,
+  };
 }
 
 export async function syncCategoriesToSupabase(

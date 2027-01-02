@@ -43,6 +43,7 @@ interface StockRoomShelfModalProps {
   onAddCategory?: (zoneCode: string, categoryName: string) => void;
   onSaveProducts: (nextProducts: ShopProduct[]) => void;
   onOpenAllShopSheet?: () => void;
+  onOpenResetProducts?: (opts: { shelfCode: string; k1Door?: 'all' | K1DoorNumber }) => void;
   backToModeLabel?: string;
   onBackToMode?: () => void;
   onClose: () => void;
@@ -65,6 +66,7 @@ export function StockRoomShelfModal({
   stockCountingEnabled,
   onSaveProducts,
   onOpenAllShopSheet,
+  onOpenResetProducts,
   backToModeLabel,
   onBackToMode,
   onClose,
@@ -526,6 +528,22 @@ export function StockRoomShelfModal({
               >
                 <FileSpreadsheet className="w-4 h-4" />
                 นำเข้าเฉพาะเชลฟ์นี้
+              </button>
+            )}
+            {onOpenResetProducts && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenResetProducts({
+                    shelfCode: zoneCode,
+                    k1Door: isK1 ? k1DoorFilter : 'all',
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#fff5f5] border border-[#f5c2c0] text-[#b42318] text-xs font-bold hover:bg-[#ffe8e6] transition whitespace-nowrap cursor-pointer"
+                title="จัดการข้อมูลขั้นสูง / รีเซตรายการสินค้า"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                จัดการขั้นสูง / รีเซต
               </button>
             )}
           </div>

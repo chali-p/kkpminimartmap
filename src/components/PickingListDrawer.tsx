@@ -52,7 +52,7 @@ export function PickingListDrawer({
   }, [normalizedZone, onClose]);
 
   const allMapProducts = useMemo(
-    () => buildStoreMapProducts(products, true),
+    () => buildStoreMapProducts(products, false),
     [products]
   );
 

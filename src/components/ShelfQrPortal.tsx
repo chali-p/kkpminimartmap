@@ -48,6 +48,7 @@ interface ShelfQrPortalProps {
   onAddCategory: (zoneCode: string, categoryName: string) => void;
   onSaveProducts: (nextProducts: ShopProduct[]) => void;
   onOpenAllShopSheet: () => void;
+  onOpenResetProducts?: (opts: { shelfCode: string; k1Door?: 'all' | K1DoorNumber }) => void;
   onOpenAssistant?: () => void;
 }
 
@@ -73,6 +74,7 @@ export function ShelfQrPortal({
   onAddCategory,
   onSaveProducts,
   onOpenAllShopSheet,
+  onOpenResetProducts,
   onOpenAssistant,
 }: ShelfQrPortalProps) {
   const normalizedCode = shelfCode.trim().toUpperCase();
@@ -336,6 +338,7 @@ export function ShelfQrPortal({
             onAddCategory={onAddCategory}
             onSaveProducts={onSaveProducts}
             onOpenAllShopSheet={onOpenAllShopSheet}
+            onOpenResetProducts={onOpenResetProducts}
             backToModeLabel="กลับหน้าเลือกโหมด"
             onBackToMode={onExitStaffToWelcome}
             onClose={onExitStaffToWelcome}
