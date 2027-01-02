@@ -59,7 +59,22 @@ export interface DbSettingsRow {
   stock_counting_enabled: boolean;
 }
 
-const VALID_ITEM_TYPES = new Set<ShopItem['type']>([
+// Exact values permitted by Supabase check constraint: shop_layout_items_item_type_check
+const DB_ALLOWED_ITEM_TYPES = new Set<string>([
+  'shelf',
+  'fridge',
+  'plant',
+  'counter',
+  'candy',
+  'liquor',
+  'chest',
+  'baskets',
+  'futureboard',
+  'creamrack',
+]);
+
+// Client-side 3D furniture types supported by the engine (includes 'medicine', stored as 'shelf' in DB)
+const CLIENT_ITEM_TYPES = new Set<ShopItem['type']>([
   'shelf',
   'fridge',
   'plant',
@@ -72,6 +87,24 @@ const VALID_ITEM_TYPES = new Set<ShopItem['type']>([
   'creamrack',
   'medicine',
 ]);
+
+// Frontend-only actors/props (e.g. NPC staff) must never be persisted to shop_layout_items
+const NON_PERSISTABLE_ITEM_TYPES = new Set<string>([
+  'staff',
+  'npc',
+  'character',
+  'door',
+  'gachapon',
+]);
+
+export function isPersistableLayoutItem(item: ShopItem | null | undefined): item is ShopItem {
+  if (!item) return false;
+  const rawType = String((item as { type?: unknown }).type ?? '').trim().toLowerCase();
+  if (!rawType || NON_PERSISTABLE_ITEM_TYPES.has(rawType)) return false;
+  const rawId = String(item.id ?? '').trim().toLowerCase();
+  if (rawId.startsWith('npc-') || rawId.startsWith('staff-')) return false;
+  return true;
+}
 
 function inferRoomZone(item: ShopItem): 'room1' | 'room2' | 'exterior' {
   if (item.z > 5.05) return 'exterior';
@@ -107,9 +140,11 @@ function sanitizeFiniteNumber(value: unknown, fallback: number, min = -100, max 
 
 export function mapShopItemToDbRow(item: ShopItem): DbLayoutItemRow {
   const code = String(item.code ?? '').trim().toUpperCase();
+  const rawType = String(item.type ?? '').trim();
+  const dbItemType = DB_ALLOWED_ITEM_TYPES.has(rawType) ? rawType : 'shelf';
   return {
     id: String(item.id || `item-${Math.random().toString(36).slice(2, 10)}`),
-    item_type: VALID_ITEM_TYPES.has(item.type) ? item.type : 'shelf',
+    item_type: dbItemType,
     code,
     name: String(item.name ?? '').trim(),
     room_zone: inferRoomZone(item),
@@ -126,14 +161,25 @@ export function mapShopItemToDbRow(item: ShopItem): DbLayoutItemRow {
 }
 
 export function mapDbRowToShopItem(row: DbLayoutItemRow): ShopItem {
-  const safeType = VALID_ITEM_TYPES.has(row.item_type as ShopItem['type'])
-    ? (row.item_type as ShopItem['type'])
-    : 'shelf';
+  const code = String(row.code ?? '').trim().toUpperCase();
+  const name = String(row.name ?? '').trim();
+  const rawType = String(row.item_type ?? '').trim();
+  const isMedicineCabinet =
+    rawType === 'medicine' ||
+    /^MED\d*$/i.test(code) ||
+    (rawType === 'shelf' && name.includes('ตู้ขายยา'));
+
+  const safeType: ShopItem['type'] = isMedicineCabinet
+    ? 'medicine'
+    : CLIENT_ITEM_TYPES.has(rawType as ShopItem['type'])
+      ? (rawType as ShopItem['type'])
+      : 'shelf';
+
   return {
     id: String(row.id),
     type: safeType,
-    code: String(row.code ?? '').trim().toUpperCase(),
-    name: String(row.name ?? '').trim(),
+    code,
+    name,
     x: sanitizeFiniteNumber(row.x, 0, -50, 50),
     z: sanitizeFiniteNumber(row.z, 0, -50, 50),
     rot: sanitizeFiniteNumber(row.rot, 0, -Math.PI * 4, Math.PI * 4),
@@ -342,12 +388,17 @@ export async function fetchAndBootstrapSupabase(
 
   // If this is a brand-new Supabase project with empty layout/products, seed initial 3D shop & catalog automatically
   if (dbLayoutRows.length === 0 && fallback.items.length > 0) {
-    const layoutPayload = fallback.items.map(mapShopItemToDbRow);
-    const { error } = await sb
-      .from('shop_layout_items')
-      .upsert(layoutPayload, { onConflict: 'id' });
-    if (error) throw error;
-    finalItems = fallback.items;
+    const persistableFallback = fallback.items.filter(isPersistableLayoutItem);
+    const dedupedPayload = Array.from(
+      new Map(persistableFallback.map(mapShopItemToDbRow).map((r) => [r.id, r])).values()
+    );
+    if (dedupedPayload.length > 0) {
+      const { error } = await sb
+        .from('shop_layout_items')
+        .upsert(dedupedPayload, { onConflict: 'id' });
+      if (error) throw error;
+    }
+    finalItems = persistableFallback;
     seededFresh = true;
   } else {
     finalItems = dbLayoutRows.map(mapDbRowToShopItem);
@@ -465,7 +516,14 @@ export async function syncLayoutItemsToSupabase(
   knownDbIds: Set<string>
 ): Promise<Set<string>> {
   const sb = getSupabaseClient();
-  const payload = nextItems.map(mapShopItemToDbRow);
+  const payload = Array.from(
+    new Map(
+      nextItems
+        .filter(isPersistableLayoutItem)
+        .map(mapShopItemToDbRow)
+        .map((r) => [r.id, r])
+    ).values()
+  );
   const nextIds = new Set(payload.map((r) => r.id).filter(Boolean));
 
   const liveDbIds = await fetchAllTableIds('shop_layout_items');
