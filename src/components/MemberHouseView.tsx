@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -14,10 +14,12 @@ import {
   type MemberHouseStatus,
   createMemberHouseEngine,
 } from '../shop3d/createMemberHouseEngine';
+import { type VirtualMoveInput, VirtualJoystickPad } from './VirtualJoystickPad';
 import { WardrobeModal } from './WardrobeModal';
 
 interface MemberHouseViewProps {
   member: Member;
+  externalModalOpen?: boolean;
   onOpenMyHouseModal: () => void;
   onOpenMemberCard: () => void;
   onWarpToShop: () => void;
@@ -26,6 +28,7 @@ interface MemberHouseViewProps {
 
 export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
   member,
+  externalModalOpen = false,
   onOpenMyHouseModal,
   onOpenMemberCard,
   onWarpToShop,
@@ -35,6 +38,9 @@ export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
   const engineRef = useRef<MemberHouseEngineController | null>(null);
   const onWarpToShopRef = useRef(onWarpToShop);
   onWarpToShopRef.current = onWarpToShop;
+  const handleManualMove = useCallback((input: VirtualMoveInput) => {
+    engineRef.current?.setManualMoveInput(input);
+  }, []);
   const latestAppearanceRef = useRef(member.card.avatar);
   latestAppearanceRef.current = member.card.avatar;
   const latestRoomsRef = useRef(member.unlockedRooms);
@@ -262,6 +268,13 @@ export const MemberHouseView: React.FC<MemberHouseViewProps> = ({
           )}
         </button>
       </div>
+
+      {/* Bottom-Left Circular Translucent 4-Direction Virtual Joystick */}
+      <VirtualJoystickPad
+        hidden={webglError || wardrobeOpen || externalModalOpen}
+        ariaLabel="ปุ่มจอยสติ๊กบังคับเดินในบ้าน 3 มิติ"
+        onChange={handleManualMove}
+      />
 
       {/* Interactive Wardrobe Modal opened by clicking the 3D wardrobe */}
       <WardrobeModal

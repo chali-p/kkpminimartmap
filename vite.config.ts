@@ -38,6 +38,8 @@ export default defineConfig(() => {
         'lucide-react',
         'three',
         'three/examples/jsm/controls/OrbitControls.js',
+        '@supabase/supabase-js',
+        'qrcode.react',
       ],
     },
     resolve: {

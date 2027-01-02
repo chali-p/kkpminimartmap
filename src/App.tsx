@@ -7,12 +7,19 @@ import {
   loadMemberStore,
   saveMemberStore,
 } from './member/memberStore';
+import { CartModal } from './components/CartModal';
 import { ChibiPortrait } from './components/ChibiPortrait';
+import { CustomerShelfModal } from './components/CustomerShelfModal';
+import { GachaponModal } from './components/GachaponModal';
 import { MemberHouseView } from './components/MemberHouseView';
+import { MemberModal } from './components/MemberModal';
+import { MyHouseModal } from './components/MyHouseModal';
 import type { ChibiAppearance } from './shop3d/chibiModel';
 import { ShelfHoverCard } from './components/ShelfHoverCard';
 import type { ShelfQrMode } from './components/ShelfQrPortal';
 import { SearchNavigationTarget, ShopSearchBar } from './components/ShopSearchBar';
+import { ShopAssistantModal } from './components/ShopAssistantModal';
+import { StaffPinModal } from './components/StaffPinModal';
 import { SyncToastBanner } from './components/SyncToastBanner';
 import { WalkModeHud } from './components/WalkModeHud';
 import { RoleSelectionModal } from './components/RoleSelectionModal';
@@ -43,30 +50,22 @@ function lazyWithRetry<T extends ComponentType<any>>(
   factory: () => Promise<{ default: T }>
 ) {
   return lazy(async () => {
-    try {
-      return await factory();
-    } catch {
-      await new Promise((resolve) => window.setTimeout(resolve, 350));
-      return await factory();
+    const delays = [400, 1000, 2000];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await factory();
+      } catch (err) {
+        lastError = err;
+        if (attempt < delays.length) {
+          await new Promise((resolve) => window.setTimeout(resolve, delays[attempt]));
+        }
+      }
     }
+    throw lastError;
   });
 }
 
-const CartModal = lazyWithRetry(() =>
-  import('./components/CartModal').then((m) => ({ default: m.CartModal }))
-);
-const CustomerShelfModal = lazyWithRetry(() =>
-  import('./components/CustomerShelfModal').then((m) => ({ default: m.CustomerShelfModal }))
-);
-const GachaponModal = lazyWithRetry(() =>
-  import('./components/GachaponModal').then((m) => ({ default: m.GachaponModal }))
-);
-const MemberModal = lazyWithRetry(() =>
-  import('./components/MemberModal').then((m) => ({ default: m.MemberModal }))
-);
-const MyHouseModal = lazyWithRetry(() =>
-  import('./components/MyHouseModal').then((m) => ({ default: m.MyHouseModal }))
-);
 const PaymentQrModal = lazyWithRetry(() =>
   import('./components/PaymentQrModal').then((m) => ({ default: m.PaymentQrModal }))
 );
@@ -79,17 +78,11 @@ const ShelfQrPortal = lazyWithRetry(() =>
 const ShopSpreadsheetModal = lazyWithRetry(() =>
   import('./components/ShopSpreadsheetModal').then((m) => ({ default: m.ShopSpreadsheetModal }))
 );
-const StaffPinModal = lazyWithRetry(() =>
-  import('./components/StaffPinModal').then((m) => ({ default: m.StaffPinModal }))
-);
 const StaffShelfPdfModal = lazyWithRetry(() =>
   import('./components/StaffShelfPdfModal').then((m) => ({ default: m.StaffShelfPdfModal }))
 );
 const StockRoomShelfModal = lazyWithRetry(() =>
   import('./components/StockRoomShelfModal').then((m) => ({ default: m.StockRoomShelfModal }))
-);
-const ShopAssistantModal = lazyWithRetry(() =>
-  import('./components/ShopAssistantModal').then((m) => ({ default: m.ShopAssistantModal }))
 );
 import {
   SyncToastPayload,
@@ -196,7 +189,23 @@ export default function App() {
   const [focusedObject, setFocusedObject] = useState<FocusedObjectInfo | null>(null);
   const [viewMode, setViewMode] = useState<ShopViewMode>('overview');
   const [walkHintVisible, setWalkHintVisible] = useState(false);
+  const [nativeDialogOpen, setNativeDialogOpen] = useState(false);
+  const [searchScannerOpen, setSearchScannerOpen] = useState(false);
   const walkHintTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const dlg = dlgRef.current;
+    if (!dlg) return;
+    const syncOpen = () => setNativeDialogOpen(Boolean(dlg.open));
+    syncOpen();
+    const observer = new MutationObserver(syncOpen);
+    observer.observe(dlg, { attributes: true, attributeFilter: ['open'] });
+    dlg.addEventListener('close', syncOpen);
+    return () => {
+      observer.disconnect();
+      dlg.removeEventListener('close', syncOpen);
+    };
+  }, []);
   const [fridgeDoors, setFridgeDoors] = useState<Record<K1DoorNumber, boolean>>({
     1: false,
     2: false,
@@ -2121,6 +2130,7 @@ export default function App() {
     staffPdfModalOpen ||
     paymentQrModalOpen ||
     assistantOpen ||
+    searchScannerOpen ||
     Boolean(qrShelfCode) ||
     Boolean(activeShelfPanel?.isStockRoomMode);
 
@@ -2252,7 +2262,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Top-left customer product/category search with 3D character auto-walk */}
+      {/* Top-left customer product/category search + QR/Barcode scanner with 3D character auto-walk */}
       {activeScene === 'shop' && !stockRoomMode && !webglError && (
         <ShopSearchBar
           items={shopItems}
@@ -2260,6 +2270,7 @@ export default function App() {
           customCategoriesMap={customCategoriesMap}
           disabled={anyBlockingModalOpen}
           onSelectTarget={handleSearchSelect}
+          onScannerOpenChange={setSearchScannerOpen}
         />
       )}
 
@@ -2525,11 +2536,18 @@ export default function App() {
         info={anyBlockingModalOpen || activeShelfPanel ? null : hoveredShelf}
       />
 
-      {/* Walk Mode HUD: fading hint and touch D-pad (only shown during Walk Mode) */}
+      {/* Bottom-Left Circular Virtual Joystick & Walk Mode Hint */}
       <WalkModeHud
         viewMode={viewMode}
         showHint={walkHintVisible}
-        hidden={webglError || anyBlockingModalOpen || Boolean(activeShelfPanel)}
+        hidden={
+          webglError ||
+          anyBlockingModalOpen ||
+          nativeDialogOpen ||
+          Boolean(activeShelfPanel) ||
+          stockRoomMode ||
+          ownerMenuOpen
+        }
         onVirtualMove={handleVirtualWalkMove}
       />
 
@@ -2567,31 +2585,29 @@ export default function App() {
         </div>
       )}
 
-      {/* Customer category-first shelf drawer (lazy-loaded on demand) */}
+      {/* Customer category-first shelf drawer */}
       {activeShelfPanel && !activeShelfPanel.isStockRoomMode && (
-        <Suspense fallback={null}>
-          <CustomerShelfModal
-            item={activeShelfPanel.item}
-            initialCategory={activeShelfPanel.initialCategory}
-            highlightProductId={activeShelfPanel.highlightProductId}
-            products={products}
-            customCategoriesMap={customCategoriesMap}
-            stockCountingEnabled={shopSettings.stockCountingEnabled}
-            cart={cart}
-            memberFavs={currentMember ? currentMember.favs : null}
-            fridgeDoors={fridgeDoors}
-            onToggleFridgeDoor={(doorNum) => engineRef.current?.toggleFridgeDoor(doorNum)}
-            onSetFridgeDoorOpen={(doorNum, open) =>
-              engineRef.current?.setFridgeDoorOpen(doorNum, open)
-            }
-            onSetAllFridgeDoorsOpen={(open) => engineRef.current?.setAllFridgeDoorsOpen(open)}
-            onAddToCart={handleAddToCart}
-            onToggleFav={handleToggleFav}
-            onOpenCart={handleOpenCart}
-            onGoTo3DOverview={handleGoTo3DOverviewFromQr}
-            onClose={() => setActiveShelfPanel(null)}
-          />
-        </Suspense>
+        <CustomerShelfModal
+          item={activeShelfPanel.item}
+          initialCategory={activeShelfPanel.initialCategory}
+          highlightProductId={activeShelfPanel.highlightProductId}
+          products={products}
+          customCategoriesMap={customCategoriesMap}
+          stockCountingEnabled={shopSettings.stockCountingEnabled}
+          cart={cart}
+          memberFavs={currentMember ? currentMember.favs : null}
+          fridgeDoors={fridgeDoors}
+          onToggleFridgeDoor={(doorNum) => engineRef.current?.toggleFridgeDoor(doorNum)}
+          onSetFridgeDoorOpen={(doorNum, open) =>
+            engineRef.current?.setFridgeDoorOpen(doorNum, open)
+          }
+          onSetAllFridgeDoorsOpen={(open) => engineRef.current?.setAllFridgeDoorsOpen(open)}
+          onAddToCart={handleAddToCart}
+          onToggleFav={handleToggleFav}
+          onOpenCart={handleOpenCart}
+          onGoTo3DOverview={handleGoTo3DOverviewFromQr}
+          onClose={() => setActiveShelfPanel(null)}
+        />
       )}
 
       {/* Compact bottom-right assistant trigger while browsing a shelf drawer in 3D view */}
@@ -2706,17 +2722,15 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Smart Shop Assistant Auto-Reply Chat Modal (lazy-loaded) */}
+      {/* Smart Shop Assistant Auto-Reply Chat Modal */}
       {assistantOpen && (
-        <Suspense fallback={null}>
-          <ShopAssistantModal
-            open={assistantOpen}
-            items={shopItems}
-            products={products}
-            onNavigateToShelf={handleNavigateFromAssistant}
-            onClose={() => setAssistantOpen(false)}
-          />
-        </Suspense>
+        <ShopAssistantModal
+          open={assistantOpen}
+          items={shopItems}
+          products={products}
+          onNavigateToShelf={handleNavigateFromAssistant}
+          onClose={() => setAssistantOpen(false)}
+        />
       )}
 
       {/* Unified All-Shelves Single-Sheet Excel & Google Sheets Export/Import Modal (lazy-loaded) */}
@@ -2735,20 +2749,18 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Price-Estimator Cart Modal (lazy-loaded) */}
+      {/* Price-Estimator Cart Modal */}
       {cartOpen && (
-        <Suspense fallback={null}>
-          <CartModal
-            open={cartOpen}
-            items={cart}
-            onIncrement={handleIncrementCart}
-            onDecrement={handleDecrementCart}
-            onRemove={handleRemoveCartItem}
-            onClearAll={handleClearCart}
-            onNavigateToShelf={handleNavigateFromCart}
-            onClose={() => setCartOpen(false)}
-          />
-        </Suspense>
+        <CartModal
+          open={cartOpen}
+          items={cart}
+          onIncrement={handleIncrementCart}
+          onDecrement={handleDecrementCart}
+          onRemove={handleRemoveCartItem}
+          onClearAll={handleClearCart}
+          onNavigateToShelf={handleNavigateFromCart}
+          onClose={() => setCartOpen(false)}
+        />
       )}
 
       {/* Native dialog for furniture editor, add item, stock racks, and festival/stock-counting settings */}
@@ -2761,21 +2773,20 @@ export default function App() {
         onSelectStaff={handleSelectStaffRole}
       />
 
-      {/* Staff-only 6-digit PIN modal for Backroom Stock Area (lazy-loaded) */}
+      {/* Staff-only 6-digit PIN modal for Backroom Stock Area */}
       {staffPinModalOpen && (
-        <Suspense fallback={null}>
-          <StaffPinModal
-            open={staffPinModalOpen}
-            onClose={handleCloseStaffPinModal}
-            onSuccess={handleStaffPinSuccess}
-          />
-        </Suspense>
+        <StaffPinModal
+          open={staffPinModalOpen}
+          onClose={handleCloseStaffPinModal}
+          onSuccess={handleStaffPinSuccess}
+        />
       )}
 
       {/* Isolated 3D Voxel Member House Scene (strictly single-scene: mounts only after 3D shop is destroyed) */}
       {activeScene === 'house' && currentMember && (
         <MemberHouseView
           member={currentMember}
+          externalModalOpen={myHouseModalOpen || memberModalOpen || gachaponOpen}
           onOpenMyHouseModal={handleOpenMyHouseModal}
           onOpenMemberCard={handleOpenMemberModal}
           onWarpToShop={handleWarpToShop}
@@ -2783,69 +2794,63 @@ export default function App() {
         />
       )}
 
-      {/* My House & Friend Referral Unlock Modal (lazy-loaded) */}
+      {/* My House & Friend Referral Unlock Modal */}
       {myHouseModalOpen && currentMember && (
-        <Suspense fallback={null}>
-          <MyHouseModal
-            open={myHouseModalOpen}
-            member={currentMember}
-            inHouseScene={activeScene === 'house'}
-            showShopName={shopSettings.showShopName}
-            onUnlockRoomWithStars={handleUnlockRoomWithStars}
-            onToggleFurnitureVisibility={(furnitureId) =>
-              handleToggleFurnitureVisibility(currentMember.pin, furnitureId)
-            }
-            onEnterHouse3D={handleEnterHouse3D}
-            onOpenGachaponFromHouse={handleOpenGachaponFromHouse}
-            onRefreshFromSupabase={() => refreshMemberHouseFromSupabase(currentMember.pin)}
-            onClose={() => setMyHouseModalOpen(false)}
-          />
-        </Suspense>
+        <MyHouseModal
+          open={myHouseModalOpen}
+          member={currentMember}
+          inHouseScene={activeScene === 'house'}
+          showShopName={shopSettings.showShopName}
+          onUnlockRoomWithStars={handleUnlockRoomWithStars}
+          onToggleFurnitureVisibility={(furnitureId) =>
+            handleToggleFurnitureVisibility(currentMember.pin, furnitureId)
+          }
+          onEnterHouse3D={handleEnterHouse3D}
+          onOpenGachaponFromHouse={handleOpenGachaponFromHouse}
+          onRefreshFromSupabase={() => refreshMemberHouseFromSupabase(currentMember.pin)}
+          onClose={() => setMyHouseModalOpen(false)}
+        />
       )}
 
-      {/* Digital Member Card & 4-digit PIN Member Modal (lazy-loaded) */}
+      {/* Digital Member Card & 4-digit PIN Member Modal */}
       {memberModalOpen && (
-        <Suspense fallback={null}>
-          <MemberModal
-            open={memberModalOpen}
-            onClose={() => setMemberModalOpen(false)}
-            members={memberStore.list}
-            currentMember={currentMember}
-            products={products}
-            showShopName={shopSettings.showShopName}
-            pendingRefCode={pendingRefCode}
-            onLogin={handleLogin}
-            onSignup={handleSignup}
-            onUpdateProfile={handleUpdateProfile}
-            onRemoveFav={handleToggleFav}
-            onLogout={handleLogout}
-            onGoToZone={handleGoToZone}
-            onFocusMyAvatar={handleFocusMyAvatar}
-            onOpenMyHouse={handleOpenMyHouseModal}
-            onEnterHouse3D={handleEnterHouse3D}
-          />
-        </Suspense>
+        <MemberModal
+          open={memberModalOpen}
+          onClose={() => setMemberModalOpen(false)}
+          members={memberStore.list}
+          currentMember={currentMember}
+          products={products}
+          showShopName={shopSettings.showShopName}
+          pendingRefCode={pendingRefCode}
+          onLogin={handleLogin}
+          onSignup={handleSignup}
+          onUpdateProfile={handleUpdateProfile}
+          onRemoveFav={handleToggleFav}
+          onLogout={handleLogout}
+          onGoToZone={handleGoToZone}
+          onFocusMyAvatar={handleFocusMyAvatar}
+          onOpenMyHouse={handleOpenMyHouseModal}
+          onEnterHouse3D={handleEnterHouse3D}
+        />
       )}
 
-      {/* 3D Gachapon Machine & Star-Based Avatar Dress-Up + House Furniture Shop (lazy-loaded) */}
+      {/* 3D Gachapon Machine & Star-Based Avatar Dress-Up + House Furniture Shop */}
       {gachaponOpen && (
-        <Suspense fallback={null}>
-          <GachaponModal
-            open={gachaponOpen}
-            members={memberStore.list}
-            currentMember={currentMember}
-            onClose={() => setGachaponOpen(false)}
-            onOpenMemberSignup={handleOpenMemberModal}
-            onVerifyMemberPin={handleVerifyGachaponPin}
-            onRecordSpinReward={handleRecordGachaponSpin}
-            onUnlockDressUpItem={handleUnlockDressUpItem}
-            onToggleEquipDressUp={handleToggleEquipDressUp}
-            onUnlockHouseFurniture={handleUnlockHouseFurniture}
-            onToggleFurnitureVisibility={handleToggleFurnitureVisibility}
-            onEnterHouse3D={handleEnterHouse3D}
-            onTrigger3DSpinAnim={() => engineRef.current?.triggerGachaponSpinAnim()}
-          />
-        </Suspense>
+        <GachaponModal
+          open={gachaponOpen}
+          members={memberStore.list}
+          currentMember={currentMember}
+          onClose={() => setGachaponOpen(false)}
+          onOpenMemberSignup={handleOpenMemberModal}
+          onVerifyMemberPin={handleVerifyGachaponPin}
+          onRecordSpinReward={handleRecordGachaponSpin}
+          onUnlockDressUpItem={handleUnlockDressUpItem}
+          onToggleEquipDressUp={handleToggleEquipDressUp}
+          onUnlockHouseFurniture={handleUnlockHouseFurniture}
+          onToggleFurnitureVisibility={handleToggleFurnitureVisibility}
+          onEnterHouse3D={handleEnterHouse3D}
+          onTrigger3DSpinAnim={() => engineRef.current?.triggerGachaponSpinAnim()}
+        />
       )}
 
       {/* Real-time Supabase Loading / Success / Error Notification Toast (Staff Mode only) */}

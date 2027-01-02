@@ -1,6 +1,6 @@
 {
   "name": "kookkikminimart - 3D Interactive Game Map",
   "description": "แผนที่ร้าน kookkikminimart แบบ 3D อินเทอร์แอกทีฟ คงผังร้านจริง 2 ห้อง พร้อมโหมดจัดร้าน ธีมเทศกาล และบัตรสมาชิกอิเล็กทรอนิกส์",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

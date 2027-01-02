@@ -9765,6 +9765,13 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
 
   const clock = new T.Clock();
   const _handleVec = new T.Vector3();
+  const _shopCamFwd = new T.Vector3();
+  const _shopCamRight = new T.Vector3();
+  const _shopMoveDir = new T.Vector3();
+  const _chibiColPos = new T.Vector3();
+  let manualShopWalkHoldTimer = 0;
+  let manualShopWalkCycle = 0;
+
   R.setAnimationLoop(() => {
     if (document.hidden) {
       clock.getDelta();
@@ -9773,8 +9780,69 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
 
+    const modalBlockedNow = isAnyModalOpen();
+    const overviewJoyFwd =
+      !door && !edit && !modalBlockedNow
+        ? (virtualWalkKeys.forward ? 1 : 0) - (virtualWalkKeys.backward ? 1 : 0)
+        : 0;
+    const overviewJoyRight =
+      !door && !edit && !modalBlockedNow
+        ? (virtualWalkKeys.right ? 1 : 0) - (virtualWalkKeys.left ? 1 : 0)
+        : 0;
+    const hasOverviewManualMove = overviewJoyFwd !== 0 || overviewJoyRight !== 0;
+
     for (let fi = 0; fi < folks.length; fi++) {
       const f = folks[fi];
+      if (fi === 0 && (hasOverviewManualMove || manualShopWalkHoldTimer > 0)) {
+        if (hasOverviewManualMove) {
+          characterWalk = null;
+          manualShopWalkHoldTimer = 5.5;
+          cam.getWorldDirection(_shopCamFwd);
+          _shopCamFwd.y = 0;
+          if (_shopCamFwd.lengthSq() < 1e-6) {
+            _shopCamFwd.set(0, 0, -1);
+          } else {
+            _shopCamFwd.normalize();
+          }
+          _shopCamRight.set(-_shopCamFwd.z, 0, _shopCamFwd.x);
+
+          _shopMoveDir
+            .set(0, 0, 0)
+            .addScaledVector(_shopCamFwd, overviewJoyFwd)
+            .addScaledVector(_shopCamRight, overviewJoyRight);
+          const dirLen = _shopMoveDir.length();
+          if (dirLen > 1e-5) {
+            _shopMoveDir.divideScalar(dirLen);
+            const stepSpeed = 3.45;
+            _chibiColPos.set(
+              f.position.x + _shopMoveDir.x * stepSpeed * dt,
+              WALK_EYE_HEIGHT,
+              f.position.z + _shopMoveDir.z * stepSpeed * dt
+            );
+            resolveWalkCollision(_chibiColPos, 0.36);
+            f.position.x = _chibiColPos.x;
+            f.position.z = _chibiColPos.z;
+
+            const targetYaw = Math.atan2(_shopMoveDir.x, _shopMoveDir.z);
+            let yawDiff = targetYaw - f.rotation.y;
+            while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+            while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+            f.rotation.y += yawDiff * Math.min(1, dt * 14);
+
+            manualShopWalkCycle += dt * 11.5;
+            const swing = Math.sin(manualShopWalkCycle) * 0.62;
+            f.rotation.z = swing * 0.06;
+            f.legs[0].rotation.x = swing;
+            f.legs[1].rotation.x = -swing;
+          }
+        } else {
+          manualShopWalkHoldTimer = Math.max(0, manualShopWalkHoldTimer - dt);
+          f.rotation.z *= Math.max(0, 1 - dt * 10);
+          f.legs[0].rotation.x *= Math.max(0, 1 - dt * 10);
+          f.legs[1].rotation.x *= Math.max(0, 1 - dt * 10);
+        }
+        continue;
+      }
       if (fi === 0 && characterWalk) {
         const [wx, wz] = characterWalk.waypoints[characterWalk.stepIndex];
         const dx = wx - f.position.x;

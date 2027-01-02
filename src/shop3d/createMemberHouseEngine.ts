@@ -38,6 +38,13 @@ export interface MemberHouseEngineOptions {
   onStatusChange?: (status: MemberHouseStatus) => void;
 }
 
+export interface HouseMoveInput {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+}
+
 export interface MemberHouseEngineController {
   syncHouseState: (
     unlockedRooms: HouseRoomId[],
@@ -45,6 +52,7 @@ export interface MemberHouseEngineController {
     hiddenFurniture: HouseFurnitureId[]
   ) => void;
   syncAvatar: (nextAppearance: ChibiAppearance) => void;
+  setManualMoveInput: (input: HouseMoveInput) => void;
   sitOnChair: () => void;
   sleepOnBed: () => void;
   triggerWave: () => void;
@@ -350,6 +358,7 @@ export function createMemberHouseEngine(
     return {
       syncHouseState: () => {},
       syncAvatar: () => {},
+      setManualMoveInput: () => {},
       sitOnChair: () => {},
       sleepOnBed: () => {},
       triggerWave: () => {},
@@ -1196,6 +1205,13 @@ export function createMemberHouseEngine(
   let onArrivalAction: (() => void) | null = null;
   let walkCycle = 0;
   let clickMarkerAlpha = 0;
+  const manualMove: HouseMoveInput = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+  };
+  let wasManualWalking = false;
 
   let camTargetPos: THREE.Vector3 | null = null;
   let camTargetLook: THREE.Vector3 | null = null;
@@ -1616,6 +1632,89 @@ export function createMemberHouseEngine(
     return new THREE.Vector3(cx, 0, cz);
   }
 
+  // Push character cleanly out of an axis-aligned box collider (circle vs AABB)
+  function pushOutAABB(
+    pos: THREE.Vector3,
+    cx: number,
+    cz: number,
+    hx: number,
+    hz: number,
+    radius: number
+  ) {
+    const clx = Math.max(cx - hx, Math.min(cx + hx, pos.x));
+    const clz = Math.max(cz - hz, Math.min(cz + hz, pos.z));
+    const dx = pos.x - clx;
+    const dz = pos.z - clz;
+    const distSq = dx * dx + dz * dz;
+    if (distSq >= radius * radius) return;
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      const push = radius - dist;
+      pos.x += (dx / dist) * push;
+      pos.z += (dz / dist) * push;
+    } else {
+      const penX = hx - Math.abs(pos.x - cx);
+      const penZ = hz - Math.abs(pos.z - cz);
+      if (penX < penZ) {
+        pos.x += (pos.x >= cx ? 1 : -1) * (penX + radius);
+      } else {
+        pos.z += (pos.z >= cz ? 1 : -1) * (penZ + radius);
+      }
+    }
+  }
+
+  // Strict room wall & furniture collision boundary so the character never walks through walls or outside the house
+  function resolveHouseCollision(pos: THREE.Vector3, floor: 1 | 2) {
+    const charR = 0.34;
+    if (floor === 2) {
+      pos.x = THREE.MathUtils.clamp(pos.x, -2.56, 2.56);
+      pos.z = THREE.MathUtils.clamp(pos.z, -2.56, 2.56);
+      pos.y = FLOOR2_Y;
+      return;
+    }
+
+    const hasLiving = unlockedRooms.includes('living');
+    const hasBath = unlockedRooms.includes('bathroom');
+    const minX = -2.56;
+    const minZ = -2.56;
+    const maxX = hasLiving ? 7.7 : 2.56;
+    const maxZ = hasBath ? 6.72 : 2.56;
+
+    for (let pass = 0; pass < 2; pass++) {
+      // Bedroom fixed furniture colliders
+      pushOutAABB(pos, -1.85, -1.72, 0.72, 0.94, charR); // Bed
+      pushOutAABB(pos, -1.92, 1.42, 0.46, 0.58, charR); // Desk
+      pushOutAABB(pos, 2.08, -2.42, 0.65, 0.36, charR); // Wardrobe
+      pushOutAABB(pos, -2.45, 2.42, 0.28, 0.28, charR); // Corner plant
+
+      // Bathroom half-divider wall (leaves wide doorway at x > -0.15)
+      if (hasBath) {
+        pushOutAABB(pos, -1.7, 3.04, 1.32, 0.12, charR);
+      }
+
+      // Active gachapon furniture colliders
+      if (isFurnitureActive('sofa')) pushOutAABB(pos, 5.45, 1.75, 1.08, 0.48, charR);
+      if (isFurnitureActive('tv')) pushOutAABB(pos, 5.45, -2.35, 0.96, 0.32, charR);
+      if (isFurnitureActive('fridge')) pushOutAABB(pos, 7.48, -0.95, 0.42, 0.44, charR);
+      if (isFurnitureActive('bathtub')) pushOutAABB(pos, -1.55, 5.55, 1.04, 0.6, charR);
+      if (isFurnitureActive('sink')) pushOutAABB(pos, -2.45, 3.85, 0.32, 0.5, charR);
+
+      // Outer room boundary walls
+      pos.x = THREE.MathUtils.clamp(pos.x, minX, maxX);
+      pos.z = THREE.MathUtils.clamp(pos.z, minZ, maxZ);
+
+      // L-shape exterior void outside living + bathroom (x > 2.56 && z > 2.56)
+      if (pos.x > 2.56 && pos.z > 2.56) {
+        if (pos.x - 2.56 < pos.z - 2.56) {
+          pos.x = 2.56;
+        } else {
+          pos.z = 2.56;
+        }
+      }
+    }
+    pos.y = 0;
+  }
+
   // Initial setup
   applyVisibilityState(false);
   applyStandingAt(new THREE.Vector3(0.45, 0, 0.45), 1);
@@ -1745,6 +1844,9 @@ export function createMemberHouseEngine(
   let frameId = 0;
   const clock = new THREE.Clock();
   const _stepVec = new THREE.Vector3();
+  const _camFwd = new THREE.Vector3();
+  const _camRight = new THREE.Vector3();
+  const _moveDir = new THREE.Vector3();
   const tvPalette = [0x68d4ff, 0xff9ec4, 0x8ef0b8, 0xffdc7d, 0xb8a3ff];
 
   function afterDraw(cb: () => void) {
@@ -1809,7 +1911,69 @@ export function createMemberHouseEngine(
     }
 
     // 3. Character movement & lightweight pose animations
-    if (pose === 'walking' && waypoints.length > 0) {
+    const manualFwd = (manualMove.forward ? 1 : 0) - (manualMove.backward ? 1 : 0);
+    const manualRight = (manualMove.right ? 1 : 0) - (manualMove.left ? 1 : 0);
+    const hasManualInput = manualFwd !== 0 || manualRight !== 0;
+
+    if (hasManualInput) {
+      // Cancel seated/sleeping/auto-walk state cleanly when player steers with joystick/keyboard
+      if (pose !== 'walking' || waypoints.length > 0) {
+        waypoints = [];
+        onArrivalAction = null;
+        if (pose === 'sleeping') {
+          avatarGroup.position.copy(bedSpec.approach);
+        } else if (pose === 'bathing') {
+          avatarGroup.position.copy(bathSpec.approach);
+        } else if (pose === 'sitting' || pose === 'watching_tv') {
+          avatarGroup.position.y = currentFloor === 2 ? FLOOR2_Y : 0;
+        }
+        resetAvatarPose();
+        pose = 'walking';
+      }
+
+      // Compute horizontal movement vector relative to the current camera view
+      camera.getWorldDirection(_camFwd);
+      _camFwd.y = 0;
+      if (_camFwd.lengthSq() < 1e-6) {
+        _camFwd.set(0, 0, -1);
+      } else {
+        _camFwd.normalize();
+      }
+      _camRight.set(-_camFwd.z, 0, _camFwd.x);
+
+      _moveDir
+        .set(0, 0, 0)
+        .addScaledVector(_camFwd, manualFwd)
+        .addScaledVector(_camRight, manualRight);
+      const dirLen = _moveDir.length();
+      if (dirLen > 1e-5) {
+        _moveDir.divideScalar(dirLen);
+        const speed = 3.15;
+        avatarGroup.position.x += _moveDir.x * speed * dt;
+        avatarGroup.position.z += _moveDir.z * speed * dt;
+        resolveHouseCollision(avatarGroup.position, currentFloor);
+
+        const desiredYaw = Math.atan2(_moveDir.x, _moveDir.z);
+        let diff = desiredYaw - avatarGroup.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        avatarGroup.rotation.y += diff * Math.min(1, dt * 14);
+
+        walkCycle += dt * 11.2;
+        const swing = Math.sin(walkCycle) * 0.56;
+        chibiRig.legs[0].rotation.x = swing;
+        chibiRig.legs[1].rotation.x = -swing;
+        chibiRig.position.y = Math.abs(Math.sin(walkCycle)) * 0.05;
+      }
+      wasManualWalking = true;
+    } else if (wasManualWalking) {
+      wasManualWalking = false;
+      if (waypoints.length === 0 && pose === 'walking') {
+        pose = 'idle';
+      }
+    }
+
+    if (!hasManualInput && pose === 'walking' && waypoints.length > 0) {
       const targetWp = waypoints[0];
       _stepVec.set(
         targetWp.x - avatarGroup.position.x,
@@ -1847,7 +2011,7 @@ export function createMemberHouseEngine(
         chibiRig.legs[1].rotation.x = -swing;
         chibiRig.position.y = Math.abs(Math.sin(walkCycle)) * 0.05;
       }
-    } else if (pose === 'idle') {
+    } else if (!hasManualInput && pose === 'idle') {
       chibiRig.position.y = Math.sin(elapsed * 2.4) * 0.018;
       chibiRig.legs[0].rotation.x = THREE.MathUtils.damp(chibiRig.legs[0].rotation.x, 0, 10, dt);
       chibiRig.legs[1].rotation.x = THREE.MathUtils.damp(chibiRig.legs[1].rotation.x, 0, 10, dt);
@@ -1982,6 +2146,12 @@ export function createMemberHouseEngine(
       chibiRig = nextRig;
       avatarGroup.add(chibiRig);
       emitSparkles(avatarGroup.position, 6);
+    },
+    setManualMoveInput: (input) => {
+      manualMove.forward = input.forward;
+      manualMove.backward = input.backward;
+      manualMove.left = input.left;
+      manualMove.right = input.right;
     },
     sitOnChair: () => {
       const seat = currentFloor === 2 && unlockedRooms.includes('floor2')
