@@ -173,7 +173,7 @@ export function QuickPasteProductsModal({
             <p className="text-xs text-[#7a6252] truncate">
               {isK1
                 ? 'K1 - ตู้แช่เครื่องดื่ม · ระบบกำหนดเชลฟ์ K1 ให้อัตโนมัติ'
-                : `${shelfName || `เชลฟ์ ${zoneCode}`} · หมวด "${defaultCategory}"`}
+                : `${shelfName || `เชลฟ์ ${zoneCode}`} · ระบบกำหนดเชลฟ์ ${zoneCode} ให้อัตโนมัติ`}
             </p>
           </div>
 

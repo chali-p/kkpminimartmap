@@ -1,4 +1,5 @@
 import type { ShopItem, ShopProduct } from './createShopEngine';
+import { scoreProductKeywordMatch } from './catalogStore';
 import { getK1DoorNumber, getK1TierNumber } from './k1FridgeProducts';
 
 export interface AssistantProductMatch {
@@ -102,9 +103,6 @@ function formatLocationNote(p: ShopProduct): string {
   if (p.shelf_level && p.shelf_level >= 1 && p.shelf_level <= 4) {
     parts.push(`ชั้น ${p.shelf_level}`);
   }
-  if (p.category) {
-    parts.push(p.category);
-  }
   return parts.join(' · ');
 }
 
@@ -120,7 +118,6 @@ function searchStoreProducts(
     return { products: [], shelves: [] };
   }
 
-  const tokens = term.split(/\s+/).filter((t) => t.length >= 2);
   const shelfMap = new Map<string, ShopItem>();
   for (const it of items) {
     if (it.code) shelfMap.set(it.code.toUpperCase(), it);
@@ -130,26 +127,18 @@ function searchStoreProducts(
   const scoredProducts: Array<{ score: number; match: AssistantProductMatch }> = [];
 
   for (const p of visibleProducts) {
-    const nameLower = p.name.toLowerCase();
-    const catLower = (p.category || '').toLowerCase();
-    const barcodeLower = (p.barcode || '').toLowerCase();
     const zoneUpper = p.zone.toUpperCase();
     const zoneLower = zoneUpper.toLowerCase();
     const shelfItem = shelfMap.get(zoneUpper);
     const shelfName = shelfItem?.name || `เชลฟ์ ${zoneUpper}`;
     const shelfNameLower = shelfName.toLowerCase();
 
-    let score = 0;
-    if (barcodeLower && barcodeLower === term) score += 120;
-    else if (nameLower === term) score += 100;
-    else if (nameLower.startsWith(term)) score += 85;
-    else if (nameLower.includes(term)) score += 70;
-    else if (catLower.includes(term)) score += 45;
-    else if (zoneLower === term) score += 40;
-    else if (shelfNameLower.includes(term)) score += 30;
-    else if (tokens.length > 1 && tokens.every((tk) => nameLower.includes(tk) || catLower.includes(tk))) {
-      score += 60;
+    let score = scoreProductKeywordMatch(p, term);
+    if (score === 0 && rawLower !== term) {
+      score = scoreProductKeywordMatch(p, rawLower);
     }
+    if (score === 0 && zoneLower === term) score = 200;
+    else if (score === 0 && shelfNameLower.includes(term)) score = 150;
 
     if (score > 0) {
       scoredProducts.push({
@@ -160,7 +149,7 @@ function searchStoreProducts(
           price: p.price,
           zone: zoneUpper,
           shelfName,
-          category: p.category || shelfName,
+          category: '',
           locationNote: formatLocationNote(p),
         },
       });

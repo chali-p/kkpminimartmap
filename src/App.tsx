@@ -142,6 +142,7 @@ export default function App() {
   const addBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
   const staffBubbleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const npcGreetingElRef = useRef<HTMLDivElement | null>(null);
 
   const engineRef = useRef<ShopEngineController | null>(null);
 
@@ -629,6 +630,7 @@ export default function App() {
       addBtn: addBtnRef.current,
       settingsBtn: settingsBtnRef.current,
       staffBubbleBtn: staffBubbleBtnRef.current,
+      npcGreetingEl: npcGreetingElRef.current,
       isExternalModalOpen: () =>
         roleModalOpenRef.current ||
         memberModalOpenRef.current ||
@@ -788,6 +790,7 @@ export default function App() {
         walkHintTimerRef.current = null;
       }
       if (staffBubbleBtnRef.current) staffBubbleBtnRef.current.style.display = 'none';
+      if (npcGreetingElRef.current) npcGreetingElRef.current.style.display = 'none';
       if (penBtnRef.current) penBtnRef.current.style.display = 'none';
       if (hxBtnRef.current) hxBtnRef.current.style.display = 'none';
       if (hzBtnRef.current) hzBtnRef.current.style.display = 'none';
@@ -2530,6 +2533,16 @@ export default function App() {
       >
         <span>สอบถามได้นะคะ 💬</span>
       </button>
+
+      {/* Floating pastel greeting bubble above walking Voxel Shop Staff NPC (fades out in 3s) */}
+      <div
+        id="npc-greeting-bubble"
+        ref={npcGreetingElRef}
+        role="status"
+        aria-live="polite"
+      >
+        <span>ยินดีต้อนรับค่ะ หาสินค้าไม่เจอ กดสแกนหรือพิมพ์ค้นหาได้เลยนะคะ!</span>
+      </div>
 
       {/* Instant hover / touch shelf detail preview card */}
       <ShelfHoverCard

@@ -401,7 +401,7 @@ export function ShopSpreadsheetModal({
                       <span>ตารางแนวตั้งรวมทุกเชลฟ์ (10 คอลัมน์ครบ)</span>
                     </div>
                     <div className="text-[11px] text-[#6b4f3f] mt-1 leading-relaxed">
-                      เรียงทุกรายการลงด้านล่างในตารางเดียว พร้อมคอลัมน์รหัสเชลฟ์ หมวดหมู่ ชั้น/บาน สต็อก และสถานะแสดง/ซ่อน
+                      เรียงทุกรายการลงด้านล่างในตารางเดียว พร้อมคอลัมน์รหัสเชลฟ์ ชั้น/บาน สต็อก และสถานะแสดง/ซ่อน
                     </div>
                   </button>
                 </div>
@@ -571,7 +571,6 @@ export function ShopSpreadsheetModal({
                         <tr>
                           <th className="py-2 px-2.5 w-16">เชลฟ์</th>
                           <th className="py-2 px-2.5 w-32">ชื่อเชลฟ์</th>
-                          <th className="py-2 px-2.5 w-32">หมวดหมู่</th>
                           <th className="py-2 px-2.5 w-20">ชั้น/บาน</th>
                           <th className="py-2 px-2.5 w-16">ชั้นตู้แช่</th>
                           <th className="py-2 px-2.5">ชื่อสินค้า</th>
@@ -598,9 +597,6 @@ export function ShopSpreadsheetModal({
                             <td className="py-1.5 px-2.5 font-bold text-[#1f6b4e]">{row.zone}</td>
                             <td className="py-1.5 px-2.5 truncate max-w-[140px]">
                               {row.shelfName}
-                            </td>
-                            <td className="py-1.5 px-2.5 truncate max-w-[140px]">
-                              {row.category}
                             </td>
                             <td className="py-1.5 px-2.5 tabular-nums whitespace-nowrap">
                               {row.shelfLevelLabel || '-'}
@@ -640,7 +636,7 @@ export function ShopSpreadsheetModal({
                         {filteredExportRows.length > 250 && (
                           <tr>
                             <td
-                              colSpan={stockCountingEnabled ? 10 : 9}
+                              colSpan={stockCountingEnabled ? 9 : 8}
                               className="py-2.5 text-center text-xs font-semibold text-[#7a6252] bg-[#FAF6F0]"
                             >
                               แสดงตัวอย่าง 250 แถวแรก (เมื่อดาวน์โหลดหรือคัดลอกจะได้ครบทั้งหมด{' '}
@@ -782,7 +778,7 @@ export function ShopSpreadsheetModal({
                       </div>
                       <div className="text-[11px] font-semibold text-[#1f6b4e]">
                         {detectedHorizontalImport
-                          ? 'ตรวจพบโครงสร้าง: ชีทเดียวเรียงทุกเชลฟ์แนวนอน (คงข้อมูล K1 และหมวดหมู่เดิมอัตโนมัติ)'
+                          ? 'ตรวจพบโครงสร้าง: ชีทเดียวเรียงทุกเชลฟ์แนวนอน (คงข้อมูล K1 เดิมอัตโนมัติ)'
                           : 'ตรวจพบโครงสร้าง: ตารางแนวตั้งรวมทั้งร้าน'}
                       </div>
                     </div>

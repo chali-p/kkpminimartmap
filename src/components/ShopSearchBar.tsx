@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MapPin, ScanBarcode, Search, Tag, X } from 'lucide-react';
+import { MapPin, ScanBarcode, Search, X } from 'lucide-react';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
-import { getCategoriesForShelf, normalizeProduct } from '../shop3d/catalogStore';
+import {
+  normalizeBarcodeDigits,
+  normalizeProduct,
+  scoreProductKeywordMatch,
+} from '../shop3d/catalogStore';
+import { getK1DoorNumber, getK1TierNumber } from '../shop3d/k1FridgeProducts';
 import { SearchBarcodeScannerModal } from './SearchBarcodeScannerModal';
 
 export interface SearchNavigationTarget {
@@ -14,22 +19,16 @@ export interface SearchNavigationTarget {
 interface ShopSearchBarProps {
   items: ShopItem[];
   products: ShopProduct[];
-  customCategoriesMap: Record<string, string[]>;
+  customCategoriesMap?: Record<string, string[]>;
   disabled?: boolean;
   onSelectTarget: (target: SearchNavigationTarget) => void;
   onScannerOpenChange?: (open: boolean) => void;
 }
 
-interface CategoryMatch {
-  zone: string;
-  shelfName: string;
-  category: string;
-  count: number;
-}
-
 interface ProductMatch {
   product: ShopProduct;
   shelfName: string;
+  score: number;
 }
 
 function extractScannedSearchText(raw: string): string {
@@ -48,14 +47,21 @@ function extractScannedSearchText(raw: string): string {
   return trimmed;
 }
 
-function normalizeDigits(val: string): string {
-  return val.replace(/\D/g, '').replace(/^0+/, '');
+function formatShelfLocation(product: ShopProduct): string {
+  const code = product.zone.toUpperCase();
+  if (code === 'K1') {
+    const door = getK1DoorNumber(product);
+    const tier = getK1TierNumber(product);
+    return `ตู้แช่ K1 · บานที่ ${door} ชั้น ${tier}`;
+  }
+  return product.shelf_level && product.shelf_level >= 1 && product.shelf_level <= 4
+    ? `เชลฟ์ ${code} · ชั้น ${product.shelf_level}`
+    : `เชลฟ์ ${code}`;
 }
 
 export function ShopSearchBar({
   items,
   products,
-  customCategoriesMap,
   disabled,
   onSelectTarget,
   onScannerOpenChange,
@@ -99,77 +105,53 @@ export function ShopSearchBar({
     return map;
   }, [items]);
 
-  const { categoryMatches, productMatches } = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) {
-      return { categoryMatches: [] as CategoryMatch[], productMatches: [] as ProductMatch[] };
-    }
+  const productMatches = useMemo(() => {
+    const trimmed = query.trim();
+    if (!trimmed) return [] as ProductMatch[];
 
-    const qDigits = normalizeDigits(q);
-    const catResults: CategoryMatch[] = [];
-    const seenCatKey = new Set<string>();
-    const visibleProducts = products.filter((p) => !p.hidden);
-
-    for (const it of items) {
-      if (!it.code) continue;
-      const code = it.code.toUpperCase();
-      const cats = getCategoriesForShelf(code, it.name, products, customCategoriesMap, false);
-      for (const cat of cats) {
-        const key = `${code}::${cat}`;
-        if (seenCatKey.has(key)) continue;
-        const match =
-          cat.toLowerCase().includes(q) ||
-          code.toLowerCase().includes(q) ||
-          (it.name || '').toLowerCase().includes(q);
-        if (match) {
-          seenCatKey.add(key);
-          const count = visibleProducts.filter(
-            (p) => p.zone.toUpperCase() === code && (p.category || 'สินค้าทั่วไป') === cat
-          ).length;
-          catResults.push({
-            zone: code,
-            shelfName: it.name || `เชลฟ์ ${code}`,
-            category: cat,
-            count,
-          });
-        }
-      }
-    }
-
-    const prodResults: ProductMatch[] = [];
+    const qLower = trimmed.toLowerCase();
+    const visibleProducts = products.filter((p) => !p.hidden && Boolean(p.zone));
+    const scored: ProductMatch[] = [];
     const seenProductIds = new Set<string>();
-    const pushIfMatched = (p: ShopProduct) => {
+
+    const evaluateProduct = (p: ShopProduct) => {
       if (!p.zone || p.hidden) return;
       const key = p.id || `${p.zone}-${p.name}`;
       if (seenProductIds.has(key)) return;
+
       const code = p.zone.toUpperCase();
-      const shelfName = shelfNameMap.get(code) || `เชลฟ์ ${code}`;
-      const bc = (p.barcode || '').trim().toLowerCase();
-      const bcDigits = normalizeDigits(bc);
-      const hit =
-        p.name.toLowerCase().includes(q) ||
-        (p.category || '').toLowerCase().includes(q) ||
-        (bc && bc.includes(q)) ||
-        (qDigits.length >= 6 && bcDigits.length >= 6 && bcDigits === qDigits) ||
-        code.toLowerCase() === q;
-      if (hit) {
+      let score = scoreProductKeywordMatch(p, trimmed);
+
+      // Allow searching directly by shelf code (e.g. A1, K1, MED1)
+      if (score === 0 && code.toLowerCase() === qLower) {
+        score = 300;
+      }
+
+      if (score > 0) {
         seenProductIds.add(key);
-        prodResults.push({ product: p, shelfName });
+        scored.push({
+          product: p,
+          shelfName: shelfNameMap.get(code) || `เชลฟ์ ${code}`,
+          score,
+        });
       }
     };
 
     for (const p of visibleProducts) {
-      pushIfMatched(p);
+      evaluateProduct(p);
     }
     if (remoteLookupMatch) {
-      pushIfMatched(remoteLookupMatch);
+      evaluateProduct(remoteLookupMatch);
     }
 
-    return {
-      categoryMatches: catResults.slice(0, 6),
-      productMatches: prodResults.slice(0, 8),
-    };
-  }, [query, items, products, customCategoriesMap, shelfNameMap, remoteLookupMatch]);
+    scored.sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.product.name.localeCompare(b.product.name, 'th')
+    );
+
+    return scored.slice(0, 12);
+  }, [query, products, shelfNameMap, remoteLookupMatch]);
 
   const handleChoose = useCallback(
     (target: SearchNavigationTarget) => {
@@ -190,23 +172,22 @@ export function ShopSearchBar({
       setOpen(true);
 
       const qLower = resolved.toLowerCase();
-      const qDigits = normalizeDigits(resolved);
+      const qDigits = normalizeBarcodeDigits(resolved);
       const visibleProducts = products.filter((p) => !p.hidden && Boolean(p.zone));
 
-      // 1. Exact barcode match in local Supabase-synced catalog -> immediately point to shelf in 3D
+      // 1. Exact barcode match in local Supabase-synced catalog -> immediately point to 3D shelf
       const exactBarcodeProduct = visibleProducts.find((p) => {
         const bc = (p.barcode || '').trim().toLowerCase();
         if (!bc) return false;
         if (bc === qLower) return true;
         if (qDigits.length >= 6) {
-          return normalizeDigits(bc) === qDigits;
+          return normalizeBarcodeDigits(bc) === qDigits;
         }
         return false;
       });
       if (exactBarcodeProduct) {
         handleChoose({
           zone: exactBarcodeProduct.zone,
-          category: exactBarcodeProduct.category || 'สินค้าทั่วไป',
           productId: exactBarcodeProduct.id,
         });
         return;
@@ -221,82 +202,79 @@ export function ShopSearchBar({
         return;
       }
 
-      // 3. Partial product text match locally
-      const textMatchedProducts = visibleProducts.filter(
-        (p) =>
-          p.name.toLowerCase().includes(qLower) ||
-          (p.category || '').toLowerCase().includes(qLower) ||
-          (p.barcode || '').toLowerCase().includes(qLower)
-      );
-      if (textMatchedProducts.length === 1) {
-        const only = textMatchedProducts[0];
+      // 3. Direct live query against Supabase shop_products barcode column first
+      const safeTerm = resolved.replace(/[,()\\*%]/g, '').trim();
+      if (safeTerm) {
+        setIsCheckingSupabase(true);
+        try {
+          const sb = getSupabaseClient();
+          const { data } = await sb
+            .from('shop_products')
+            .select('id,name,size,price,zone,category,shelf_level,fridge_tier,barcode,image_url,hidden,stock')
+            .eq('hidden', false)
+            .or(`barcode.eq.${safeTerm},barcode.ilike.%${safeTerm}%`)
+            .limit(5);
+
+          if (Array.isArray(data) && data.length > 0) {
+            const matchedRow =
+              data.find(
+                (row) =>
+                  typeof row.barcode === 'string' &&
+                  (row.barcode.trim().toLowerCase() === qLower ||
+                    (qDigits.length >= 6 && normalizeBarcodeDigits(row.barcode) === qDigits))
+              ) || data[0];
+            const normalized = normalizeProduct({
+              id: typeof matchedRow.id === 'string' ? matchedRow.id : '',
+              name: String(matchedRow.name || ''),
+              size: typeof matchedRow.size === 'string' ? matchedRow.size : '',
+              price: Number(matchedRow.price) || 0,
+              zone: String(matchedRow.zone || ''),
+              category: typeof matchedRow.category === 'string' ? matchedRow.category : '',
+              shelf_level:
+                typeof matchedRow.shelf_level === 'number' ? matchedRow.shelf_level : null,
+              fridge_tier:
+                typeof matchedRow.fridge_tier === 'number' ? matchedRow.fridge_tier : null,
+              barcode: typeof matchedRow.barcode === 'string' ? matchedRow.barcode : '',
+              image_url: typeof matchedRow.image_url === 'string' ? matchedRow.image_url : '',
+              hidden: Boolean(matchedRow.hidden),
+              stock: typeof matchedRow.stock === 'number' ? matchedRow.stock : 0,
+            });
+            if (normalized.zone) {
+              setRemoteLookupMatch(normalized);
+              handleChoose({
+                zone: normalized.zone,
+                productId: normalized.id,
+              });
+              return;
+            }
+          }
+        } catch {
+          // ignore network errors and fall back to local keyword matches
+        } finally {
+          setIsCheckingSupabase(false);
+        }
+      }
+
+      // 4. Keyword match fallback if QR code contains a product name instead of a numeric barcode
+      const keywordMatched = visibleProducts
+        .map((p) => ({ p, score: scoreProductKeywordMatch(p, resolved) }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score);
+
+      if (keywordMatched.length === 1) {
+        const only = keywordMatched[0].p;
         handleChoose({
           zone: only.zone,
-          category: only.category || 'สินค้าทั่วไป',
           productId: only.id,
         });
-        return;
-      }
-      if (textMatchedProducts.length > 1) {
-        return;
-      }
-
-      // 4. Live fallback query directly against Supabase shop_products (for freshly added barcodes/items)
-      const safeTerm = resolved.replace(/[,()\\*%]/g, '').trim();
-      if (!safeTerm) return;
-      setIsCheckingSupabase(true);
-      try {
-        const sb = getSupabaseClient();
-        const { data } = await sb
-          .from('shop_products')
-          .select('id,name,size,price,zone,category,shelf_level,fridge_tier,barcode,image_url,hidden,stock')
-          .eq('hidden', false)
-          .or(`barcode.eq.${safeTerm},barcode.ilike.%${safeTerm}%,name.ilike.%${safeTerm}%`)
-          .limit(5);
-
-        if (Array.isArray(data) && data.length > 0) {
-          const matchedRow =
-            data.find(
-              (row) =>
-                typeof row.barcode === 'string' &&
-                (row.barcode.trim().toLowerCase() === qLower ||
-                  (qDigits.length >= 6 && normalizeDigits(row.barcode) === qDigits))
-            ) || data[0];
-          const normalized = normalizeProduct({
-            id: typeof matchedRow.id === 'string' ? matchedRow.id : '',
-            name: String(matchedRow.name || ''),
-            size: typeof matchedRow.size === 'string' ? matchedRow.size : '',
-            price: Number(matchedRow.price) || 0,
-            zone: String(matchedRow.zone || ''),
-            category: typeof matchedRow.category === 'string' ? matchedRow.category : '',
-            shelf_level:
-              typeof matchedRow.shelf_level === 'number' ? matchedRow.shelf_level : null,
-            fridge_tier:
-              typeof matchedRow.fridge_tier === 'number' ? matchedRow.fridge_tier : null,
-            barcode: typeof matchedRow.barcode === 'string' ? matchedRow.barcode : '',
-            image_url: typeof matchedRow.image_url === 'string' ? matchedRow.image_url : '',
-            hidden: Boolean(matchedRow.hidden),
-            stock: typeof matchedRow.stock === 'number' ? matchedRow.stock : 0,
-          });
-          if (normalized.zone) {
-            setRemoteLookupMatch(normalized);
-            handleChoose({
-              zone: normalized.zone,
-              category: normalized.category || 'สินค้าทั่วไป',
-              productId: normalized.id,
-            });
-          }
-        }
-      } catch {
-        // ignore network errors and keep dropdown feedback visible
-      } finally {
-        setIsCheckingSupabase(false);
       }
     },
     [handleChoose, items, products, setScannerModalState]
   );
 
   if (disabled && !scannerOpen) return null;
+
+  const showBarcodeHint = normalizeBarcodeDigits(query).length >= 4;
 
   return (
     <>
@@ -316,7 +294,17 @@ export function ShopSearchBar({
                 setQuery(e.target.value);
                 setOpen(true);
               }}
-              placeholder="ค้นหาสินค้า หรือสแกนบาร์โค้ด"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && productMatches.length > 0) {
+                  e.preventDefault();
+                  const top = productMatches[0].product;
+                  handleChoose({
+                    zone: top.zone,
+                    productId: top.id,
+                  });
+                }
+              }}
+              placeholder="ค้นหาชื่อสินค้า หรือสแกนบาร์โค้ด"
               className="w-full py-2 pl-2 pr-1 text-sm bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none min-w-0"
               aria-label="ค้นหาสินค้า"
             />
@@ -326,7 +314,7 @@ export function ShopSearchBar({
                 onClick={() => {
                   setRemoteLookupMatch(null);
                   setQuery('');
-                  setOpen(true);
+                  setOpen(false);
                 }}
                 className="p-1.5 text-[#8a7160] hover:text-[#4a3a30] shrink-0 cursor-pointer"
                 aria-label="ล้างคำค้นหา"
@@ -349,15 +337,15 @@ export function ShopSearchBar({
           </div>
 
           {open && query.trim().length > 0 && (
-            <div className="mt-1.5 rounded-2xl bg-[#FAF6F0] border-2 border-[#5FB894] shadow-xl overflow-hidden max-h-[62vh] overflow-y-auto">
+            <div className="mt-1.5 rounded-2xl bg-[#FAF6F0] border-2 border-[#5FB894] shadow-xl overflow-hidden max-h-[62vh] overflow-y-auto kk-scroll">
               {isCheckingSupabase ? (
                 <div className="p-4 text-center text-xs font-semibold text-[#5FB894]">
                   กำลังค้นหารหัส "{query}" ในฐานข้อมูลร้าน...
                 </div>
-              ) : categoryMatches.length === 0 && productMatches.length === 0 ? (
+              ) : productMatches.length === 0 ? (
                 <div className="p-4 text-center space-y-2.5">
                   <div className="text-xs text-[#8a7160]">
-                    ไม่พบสินค้าหรือเชลฟ์สำหรับ "{query}" ในร้าน
+                    ไม่พบสินค้าที่ตรงกับ "{query}" ในร้าน
                   </div>
                   <button
                     type="button"
@@ -368,79 +356,53 @@ export function ShopSearchBar({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#eef9f3] border border-[#5FB894] text-xs font-bold text-[#1f6b4e] hover:bg-[#dff4ea] cursor-pointer"
                   >
                     <ScanBarcode className="w-3.5 h-3.5" />
-                    <span>สแกนใหม่อีกครั้ง</span>
+                    <span>สแกนบาร์โค้ด / QR Code</span>
                   </button>
                 </div>
               ) : (
-                <div className="divide-y divide-[#eadbc8]">
-                  {categoryMatches.length > 0 && (
-                    <div className="p-2">
-                      <div className="px-2 py-1 text-xs font-bold text-[#5FB894]">หมวดหมู่สินค้า</div>
-                      {categoryMatches.map((m) => (
-                        <button
-                          key={`${m.zone}-${m.category}`}
-                          type="button"
-                          onClick={() =>
-                            handleChoose({
-                              zone: m.zone,
-                              category: m.category,
-                            })
-                          }
-                          className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold text-[#4a3a30] flex items-center gap-1.5 truncate">
-                              <Tag className="w-3.5 h-3.5 text-[#5FB894] shrink-0" />
-                              <span className="truncate">{m.category}</span>
-                            </div>
-                            <div className="text-xs text-[#7a6252] mt-0.5 truncate">
-                              เชลฟ์ {m.zone} · {m.count} รายการ
-                            </div>
+                <div className="p-2">
+                  <div className="px-2 py-1 flex items-center justify-between text-xs font-bold text-[#D96B43]">
+                    <span>สินค้าที่ตรงกัน ({productMatches.length})</span>
+                    <span className="text-[11px] font-semibold text-[#5FB894]">กดเพื่อชี้เป้าเชลฟ์ 3D</span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {productMatches.map(({ product }) => (
+                      <button
+                        key={product.id || `${product.zone}-${product.name}`}
+                        type="button"
+                        onClick={() =>
+                          handleChoose({
+                            zone: product.zone,
+                            productId: product.id,
+                          })
+                        }
+                        className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-[#4a3a30] truncate">
+                            {product.name}
                           </div>
-                          <span className="text-xs font-bold text-[#5FB894] whitespace-nowrap shrink-0">
-                            เดินไปดู →
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {productMatches.length > 0 && (
-                    <div className="p-2">
-                      <div className="px-2 py-1 text-xs font-bold text-[#D96B43]">สินค้าที่พบ</div>
-                      {productMatches.map(({ product }) => (
-                        <button
-                          key={product.id || `${product.zone}-${product.name}`}
-                          type="button"
-                          onClick={() =>
-                            handleChoose({
-                              zone: product.zone,
-                              category: product.category || 'สินค้าทั่วไป',
-                              productId: product.id,
-                            })
-                          }
-                          className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm font-bold text-[#4a3a30] truncate">
-                              {product.name}
-                            </div>
-                            <div className="text-xs text-[#7a6252] mt-0.5 flex items-center gap-1 truncate">
-                              <MapPin className="w-3 h-3 text-[#5FB894] shrink-0" />
-                              <span>
-                                {product.zone.toUpperCase() === 'K1'
-                                  ? `ตู้แช่ K1${product.category ? ` · ${product.category}` : product.shelf_level ? ` · บานที่ ${product.shelf_level}` : ''}`
-                                  : `เชลฟ์ ${product.zone}${product.shelf_level ? ` · ชั้น ${product.shelf_level}` : ''}${product.category ? ` · ${product.category}` : ''}`}
+                          <div className="text-xs text-[#7a6252] mt-0.5 flex items-center gap-1 truncate">
+                            <MapPin className="w-3 h-3 text-[#5FB894] shrink-0" />
+                            <span className="truncate">{formatShelfLocation(product)}</span>
+                            {showBarcodeHint && product.barcode && (
+                              <span className="text-[11px] font-mono text-[#8a7160] shrink-0">
+                                · {product.barcode}
                               </span>
-                            </div>
+                            )}
                           </div>
-                          <div className="text-sm font-bold text-[#D96B43] tabular-nums whitespace-nowrap shrink-0">
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-sm font-bold text-[#D96B43] tabular-nums whitespace-nowrap">
                             {product.price.toLocaleString()} บ.
                           </div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                          <div className="text-[10px] font-bold text-[#5FB894] whitespace-nowrap">
+                            ชี้เป้า →
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

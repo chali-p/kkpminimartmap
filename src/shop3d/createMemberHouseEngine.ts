@@ -1381,9 +1381,12 @@ export function createMemberHouseEngine(
   const resetAvatarPose = () => {
     chibiRig.rotation.set(0, 0, 0);
     chibiRig.position.set(0, 0, 0);
+    chibiRig.scale.set(1, 1, 1);
+    chibiRig.visible = true;
     for (const leg of chibiRig.legs) leg.rotation.set(0, 0, 0);
     zzzSprite.visible = false;
     waveSprite.visible = false;
+    nameSprite.visible = true;
     nameSprite.position.set(0, 2.22, 0);
     for (const b of bubblePool) {
       b.active = false;
@@ -1400,12 +1403,24 @@ export function createMemberHouseEngine(
     onArrivalAction = null;
   };
 
+  // Smooth walk-through-doorway state for the Magic Portal Door at (0.45, 0, -2.86)
+  let portalWalkThrough = {
+    active: false,
+    elapsed: 0,
+    duration: 0.72,
+    startX: 0.45,
+    startZ: -2.12,
+    sparkledMid: false,
+    warped: false,
+  };
+
   function enqueueRouteTo(
     dest: THREE.Vector3,
     destFloor: 1 | 2,
     arrivalHint: string,
     afterArrival?: () => void
   ) {
+    if (portalWalkThrough.active) return;
     if (destFloor === 2 && !unlockedRooms.includes('floor2')) {
       emitStatus('ปลดล็อกชั้น 2 ก่อนจึงจะขึ้นบันไดได้ค่ะ');
       return;
@@ -1490,6 +1505,7 @@ export function createMemberHouseEngine(
   }
 
   function commandWave() {
+    if (portalWalkThrough.active) return;
     if (pose === 'walking') {
       waypoints = [];
       onArrivalAction = null;
@@ -1509,6 +1525,7 @@ export function createMemberHouseEngine(
   }
 
   function commandJump() {
+    if (portalWalkThrough.active) return;
     if (pose === 'walking') {
       waypoints = [];
       onArrivalAction = null;
@@ -1609,6 +1626,69 @@ export function createMemberHouseEngine(
     } else {
       enqueueRouteTo(new THREE.Vector3(0.35, 0, 0.55), 1, 'เดินลงมาที่ชั้น 1 แล้วค่ะ 🪜');
     }
+  }
+
+  function commandEnterPortal() {
+    if (portalWalkThrough.active) return;
+
+    const portalEntryPos = new THREE.Vector3(0.45, 0, -2.12);
+    const beginWalkThrough = () => {
+      resetAvatarPose();
+      wasManualWalking = false;
+      pose = 'walking';
+      portalWalkThrough = {
+        active: true,
+        elapsed: 0,
+        duration: 0.72,
+        startX: avatarGroup.position.x,
+        startZ: avatarGroup.position.z,
+        sparkledMid: false,
+        warped: false,
+      };
+      emitSparkles(new THREE.Vector3(0.45, 0.55, -2.72), 8);
+      emitStatus('กำลังเดินทะลุประตูวาร์ปไปร้านมินิมาร์ท... ✨');
+    };
+
+    const canStepStraightIn =
+      currentFloor === 1 &&
+      pose !== 'sleeping' &&
+      pose !== 'bathing' &&
+      pose !== 'sitting' &&
+      pose !== 'watching_tv' &&
+      Math.hypot(
+        avatarGroup.position.x - portalEntryPos.x,
+        avatarGroup.position.z - portalEntryPos.z
+      ) < 0.28;
+
+    if (canStepStraightIn) {
+      waypoints = [];
+      onArrivalAction = null;
+      beginWalkThrough();
+      return;
+    }
+
+    const startX = avatarGroup.position.x;
+    const startZ = avatarGroup.position.z;
+    const startFloor = currentFloor;
+
+    enqueueRouteTo(
+      portalEntryPos,
+      1,
+      'กำลังเดินไปที่ประตูวาร์ปไปร้านค้า...',
+      beginWalkThrough
+    );
+
+    // Step around wardrobe or bed cleanly when approaching from the sides near the back wall
+    if (
+      startFloor === 1 &&
+      waypoints.length > 0 &&
+      (startX > 1.35 || startX < -1.05) &&
+      startZ < -1.25
+    ) {
+      waypoints.unshift({ x: 0.45, y: 0, z: -1.15 });
+    }
+
+    emitStatus('กำลังเดินไปที่ประตูวาร์ปไปร้านค้า...');
   }
 
   // Clamp floor walk clicks within unlocked room footprint
@@ -1763,6 +1843,7 @@ export function createMemberHouseEngine(
   };
 
   const onPointerUp = (e: PointerEvent) => {
+    if (portalWalkThrough.active) return;
     if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 9) return;
     const hit = findHouseHit(e);
     if (!hit) return;
@@ -1771,8 +1852,7 @@ export function createMemberHouseEngine(
     const meta = (hit.object.userData.houseMeta || {}) as Record<string, unknown>;
 
     if (action === 'portal') {
-      emitStatus('กำลังพาคุณกลับร้านมินิมาร์ท...');
-      window.setTimeout(() => opts.onWarpToShop(), 140);
+      commandEnterPortal();
       return;
     }
     if (action === 'bed') {
@@ -1911,8 +1991,56 @@ export function createMemberHouseEngine(
     }
 
     // 3. Character movement & lightweight pose animations
-    const manualFwd = (manualMove.forward ? 1 : 0) - (manualMove.backward ? 1 : 0);
-    const manualRight = (manualMove.right ? 1 : 0) - (manualMove.left ? 1 : 0);
+    if (portalWalkThrough.active) {
+      portalWalkThrough.elapsed += dt;
+      const t = Math.min(1, portalWalkThrough.elapsed / portalWalkThrough.duration);
+      const targetZ = -3.04;
+      avatarGroup.position.x = THREE.MathUtils.lerp(
+        portalWalkThrough.startX,
+        0.45,
+        Math.min(1, t * 2.2)
+      );
+      avatarGroup.position.z = THREE.MathUtils.lerp(portalWalkThrough.startZ, targetZ, t);
+      avatarGroup.position.y = avatarGroup.position.z < -2.42 ? 0.06 : 0;
+
+      // Face straight into the portal doorway (-Z)
+      let diff = Math.PI - avatarGroup.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      avatarGroup.rotation.y += diff * Math.min(1, dt * 16);
+
+      // Keep smooth walking stride while stepping across the threshold and through the rainbow vortex
+      walkCycle += dt * 11.5;
+      const swing = Math.sin(walkCycle) * 0.56;
+      chibiRig.legs[0].rotation.x = swing;
+      chibiRig.legs[1].rotation.x = -swing;
+      chibiRig.position.y = Math.abs(Math.sin(walkCycle)) * 0.05;
+
+      // As character crosses the glowing rainbow plane (z = -2.81), burst sparkles and dissolve into the portal
+      if (avatarGroup.position.z < -2.72) {
+        if (!portalWalkThrough.sparkledMid) {
+          portalWalkThrough.sparkledMid = true;
+          emitSparkles(new THREE.Vector3(0.45, 0.85, -2.78), 10);
+        }
+        nameSprite.visible = false;
+        const dissolveT = THREE.MathUtils.clamp((-2.72 - avatarGroup.position.z) / 0.3, 0, 1);
+        const s = Math.max(0.06, 1 - dissolveT * 0.94);
+        chibiRig.scale.setScalar(s);
+      }
+
+      if (t >= 1 && !portalWalkThrough.warped) {
+        portalWalkThrough.warped = true;
+        chibiRig.visible = false;
+        opts.onWarpToShop();
+      }
+    }
+
+    const manualFwd = portalWalkThrough.active
+      ? 0
+      : (manualMove.forward ? 1 : 0) - (manualMove.backward ? 1 : 0);
+    const manualRight = portalWalkThrough.active
+      ? 0
+      : (manualMove.right ? 1 : 0) - (manualMove.left ? 1 : 0);
     const hasManualInput = manualFwd !== 0 || manualRight !== 0;
 
     if (hasManualInput) {

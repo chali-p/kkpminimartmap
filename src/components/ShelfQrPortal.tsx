@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
 import type { CartItem } from '../shop3d/catalogStore';
-import { getCategoriesForShelf } from '../shop3d/catalogStore';
+import { matchesProductKeywords } from '../shop3d/catalogStore';
 import {
   K1_DOORS,
   K1_TIERS,
@@ -82,7 +82,6 @@ export function ShelfQrPortal({
   const [k1DoorFilter, setK1DoorFilter] = useState<K1DoorFilter>('all');
   const [k1TierFilter, setK1TierFilter] = useState<K1TierFilter>('all');
   const [regularTierFilter, setRegularTierFilter] = useState<RegularTierFilter>('all');
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
   const [previewProduct, setPreviewProduct] = useState<ShopProduct | null>(null);
@@ -95,14 +94,13 @@ export function ShelfQrPortal({
     setK1DoorFilter('all');
     setK1TierFilter('all');
     setRegularTierFilter('all');
-    setSelectedCategory('all');
     setScannerOpen(false);
     setVisibleLimit(QR_PAGE_SIZE);
   }, [normalizedCode]);
 
   useEffect(() => {
     setVisibleLimit(QR_PAGE_SIZE);
-  }, [searchQuery, k1DoorFilter, k1TierFilter, regularTierFilter, selectedCategory]);
+  }, [searchQuery, k1DoorFilter, k1TierFilter, regularTierFilter]);
 
   useEffect(() => {
     if (mode !== 'customer') return;
@@ -118,7 +116,7 @@ export function ShelfQrPortal({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [mode, visibleLimit, normalizedCode, searchQuery, k1DoorFilter, k1TierFilter, regularTierFilter, selectedCategory]);
+  }, [mode, visibleLimit, normalizedCode, searchQuery, k1DoorFilter, k1TierFilter, regularTierFilter]);
 
   const shelfItem = useMemo(() => {
     const found = items.find(
@@ -152,17 +150,6 @@ export function ShelfQrPortal({
       (p) => !p.hidden && p.zone.trim().toUpperCase() === normalizedCode
     );
   }, [products, normalizedCode]);
-
-  const categories = useMemo(() => {
-    if (!shelfItem || isK1) return [];
-    return getCategoriesForShelf(
-      shelfItem.code,
-      shelfItem.name,
-      products,
-      customCategoriesMap,
-      false
-    );
-  }, [shelfItem, isK1, products, customCategoriesMap]);
 
   const k1DoorCounts = useMemo(() => {
     const counts: Record<K1DoorNumber, number> = { 1: 0, 2: 0, 3: 0 };
@@ -208,14 +195,9 @@ export function ShelfQrPortal({
   }, [isK1, visibleZoneProducts]);
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      return visibleZoneProducts.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.category || '').toLowerCase().includes(q) ||
-          (p.barcode || '').toLowerCase().includes(q)
-      );
+    const trimmed = searchQuery.trim();
+    if (trimmed) {
+      return visibleZoneProducts.filter((p) => matchesProductKeywords(p, trimmed));
     }
 
     if (isK1) {
@@ -224,9 +206,6 @@ export function ShelfQrPortal({
     }
 
     return visibleZoneProducts.filter((p) => {
-      if (selectedCategory !== 'all' && (p.category || 'สินค้าทั่วไป') !== selectedCategory) {
-        return false;
-      }
       if (regularTierFilter === 'all') return true;
       if (regularTierFilter === 'none') {
         return !p.shelf_level || p.shelf_level < 1 || p.shelf_level > 4;
@@ -239,7 +218,6 @@ export function ShelfQrPortal({
     isK1,
     k1DoorScoped,
     k1TierFilter,
-    selectedCategory,
     regularTierFilter,
   ]);
 
@@ -665,36 +643,6 @@ export function ShelfQrPortal({
                     </button>
                   )}
                 </div>
-
-                {categories.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCategory('all')}
-                      className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
-                        selectedCategory === 'all'
-                          ? 'bg-[#D96B43] text-white border-[#c35b35]'
-                          : 'bg-[#FAF6F0] text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
-                      }`}
-                    >
-                      ทุกหมวด
-                    </button>
-                    {categories.map((cat) => (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setSelectedCategory(cat)}
-                        className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
-                          selectedCategory === cat
-                            ? 'bg-[#D96B43] text-white border-[#c35b35]'
-                            : 'bg-[#FAF6F0] text-[#5c4639] border-[#e2d2be] hover:border-[#D96B43]'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
           </div>

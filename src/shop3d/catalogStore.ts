@@ -435,3 +435,96 @@ export function saveShopSettings(next: ShopSettingsState): void {
     // ignore
   }
 }
+
+export function normalizeBarcodeDigits(val: string): string {
+  return val.replace(/\D/g, '').replace(/^0+/, '');
+}
+
+export function tokenizeSearchQuery(rawQuery: string): string[] {
+  return rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+}
+
+/**
+ * Smart keyword + barcode matcher for minimart products.
+ * - Supports space-separated multi-keyword queries (e.g. "สบู่ เขียว" or "นกแก้ว เขียว" -> "สบู่นกแก้วสีเขียว")
+ * - Supports partial substring matching in product name and barcode
+ * - Ranks exact barcode > exact/prefix name > contiguous name > all keywords in order > all keywords any order > partial barcode
+ */
+export function scoreProductKeywordMatch(
+  product: Pick<ShopProduct, 'name' | 'barcode' | 'size'>,
+  rawQuery: string
+): number {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return 0;
+
+  const nameLower = (product.name || '').trim().toLowerCase();
+  const sizeLower = (product.size || '').trim().toLowerCase();
+  const barcodeLower = (product.barcode || '').trim().toLowerCase();
+  const qDigits = normalizeBarcodeDigits(q);
+  const bcDigits = normalizeBarcodeDigits(barcodeLower);
+
+  // 1. Exact barcode match (highest priority)
+  if (barcodeLower) {
+    if (barcodeLower === q) return 1000;
+    if (qDigits.length >= 6 && bcDigits.length >= 6 && bcDigits === qDigits) {
+      return 980;
+    }
+  }
+
+  // 2. Exact / prefix / contiguous product name match
+  if (nameLower === q) return 920;
+  if (nameLower.startsWith(q)) return 850;
+  if (nameLower.includes(q)) return 760;
+
+  // 3. Partial barcode match
+  if (barcodeLower) {
+    if (barcodeLower.startsWith(q)) return 740;
+    if (barcodeLower.includes(q)) return 680;
+    if (qDigits.length >= 4 && bcDigits.includes(qDigits)) return 660;
+  }
+
+  // 4. Multi-keyword space-separated partial matching (every keyword must match)
+  const tokens = tokenizeSearchQuery(q);
+  if (tokens.length === 0) return 0;
+
+  const combinedText = `${nameLower} ${sizeLower} ${barcodeLower}`;
+  const allMatchCombined = tokens.every((token) => {
+    if (combinedText.includes(token)) return true;
+    const tkDigits = normalizeBarcodeDigits(token);
+    if (tkDigits.length >= 4 && bcDigits.includes(tkDigits)) return true;
+    return false;
+  });
+
+  if (!allMatchCombined) return 0;
+
+  const allInName = tokens.every((token) => nameLower.includes(token));
+  if (allInName) {
+    // Check if tokens appear sequentially in order inside product name
+    let cursor = 0;
+    let inOrder = true;
+    for (const token of tokens) {
+      const idx = nameLower.indexOf(token, cursor);
+      if (idx === -1) {
+        inOrder = false;
+        break;
+      }
+      cursor = idx + token.length;
+    }
+    const startsBonus = nameLower.startsWith(tokens[0]) ? 20 : 0;
+    return (inOrder ? 700 : 630) + startsBonus;
+  }
+
+  return 560;
+}
+
+export function matchesProductKeywords(
+  product: Pick<ShopProduct, 'name' | 'barcode' | 'size'>,
+  rawQuery: string
+): boolean {
+  return scoreProductKeywordMatch(product, rawQuery) > 0;
+}
+

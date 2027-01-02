@@ -189,13 +189,12 @@ export async function parseUploadedSpreadsheetFile(
   return parseMatrixToImportRows(matrix, defaultCategory);
 }
 
-export function downloadImportTemplateCsv(shelfCode: string, defaultCategory: string): void {
-  const cat = defaultCategory || 'หมวดสินค้า';
+export function downloadImportTemplateCsv(shelfCode: string, _defaultCategory = ''): void {
   const rows = [
-    ['ชื่อสินค้า', 'ราคาขาย', 'บาร์โค้ด', 'หมวดหมู่', 'ชั้นที่วาง', 'จำนวนคงเหลือ'],
-    ['โซฟี คูลลิ่งเฟรช 23 ซม. (14 ชิ้น)', '59', '8851111402315', cat, '4', '15'],
-    ['ยาสีฟันคอลเกต 150 กรัม', '55', '8850006341502', cat, '2', '20'],
-    ['ครีมซองเซรั่มวิตามินซี', '39', '8859497300105', cat, '1', '25'],
+    ['ชื่อสินค้า', 'ราคาขาย', 'บาร์โค้ด', 'ชั้นที่วาง', 'จำนวนคงเหลือ'],
+    ['โซฟี คูลลิ่งเฟรช 23 ซม. (14 ชิ้น)', '59', '8851111402315', '4', '15'],
+    ['ยาสีฟันคอลเกต 150 กรัม', '55', '8850006341502', '2', '20'],
+    ['ครีมซองเซรั่มวิตามินซี', '39', '8859497300105', '1', '25'],
   ];
   const csvContent =
     '\uFEFF' +

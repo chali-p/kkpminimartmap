@@ -21,6 +21,7 @@ import {
   type ConcreteFestivalId,
 } from './festivalCalendar';
 import { drawCounterMonitorScreen } from './promptPayQr';
+import { createShopStaffNpc } from './shopStaffNpc';
 
 export type { HoveredShelfInfo };
 
@@ -84,6 +85,7 @@ export interface ShopEngineOptions {
   addBtn: HTMLButtonElement;
   settingsBtn: HTMLButtonElement;
   staffBubbleBtn?: HTMLButtonElement | null;
+  npcGreetingEl?: HTMLDivElement | null;
   isExternalModalOpen: () => boolean;
   isStockRoomMode?: () => boolean;
   getCurrentMemberFavs: () => string[] | null;
@@ -6981,6 +6983,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
   bear.position.set(0.2, 0, 3);
   bear.rotation.y = -Math.PI / 2;
 
+  // Walking & restocking Voxel Shop Staff NPC (pastel mint uniform & apron)
+  const shopStaffNpc = createShopStaffNpc({
+    castShadow: !isSoftwareGl && !isMobileOrTablet,
+  });
+  S.add(shopStaffNpc.group);
+
   const PATH: Array<[number, number]> = [
     [-4.4, 9],
     [-4.4, 4],
@@ -7558,13 +7566,22 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     | { kind: 'backdoor'; hit: THREE.Intersection }
     | { kind: 'gachapon'; hit: THREE.Intersection }
     | { kind: 'staff'; hit: THREE.Intersection }
+    | { kind: 'shopNpc'; hit: THREE.Intersection }
     | { kind: 'door'; hit: THREE.Intersection }
     | { kind: 'item'; hit: THREE.Intersection; group: THREE.Object3D; item: ShopItem };
 
   // ระบบตรวจจับ Raycaster แบบรวมตัวบังทั้งหมด (ผนัง กระจก เคาน์เตอร์ ตู้แช่ ชั้นวาง) และหยุดการแพร่กระจายทันทีที่วัตถุชิ้นแรกสุด (intersects[0])
   function pickClosestTarget(e: PointerEvent): ClosestPickResult {
     aim(e);
-    const targets: THREE.Object3D[] = [occluderGroup, doors, backDoorInteract, gachaponGroup, bear, ...groups];
+    const targets: THREE.Object3D[] = [
+      occluderGroup,
+      doors,
+      backDoorInteract,
+      gachaponGroup,
+      bear,
+      shopStaffNpc.group,
+      ...groups,
+    ];
     if (ownerExitSignGroup.visible) targets.push(ownerExitSignGroup);
 
     const intersects = ray.intersectObjects(targets, true);
@@ -7628,6 +7645,12 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         break;
       }
 
+      if (isDescendantOf(obj, shopStaffNpc.group)) {
+        stopPropagation();
+        resolved = { kind: 'shopNpc', hit };
+        break;
+      }
+
       if (isDescendantOf(obj, doors)) {
         stopPropagation();
         resolved = { kind: 'door', hit };
@@ -7678,7 +7701,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       return false;
     }
 
-    if (picked.kind === 'backdoor') {
+    if (picked.kind === 'backdoor' || picked.kind === 'shopNpc') {
       clearHover();
       el.style.cursor = 'pointer';
       return false;
@@ -7885,6 +7908,7 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     backDoorHit?: boolean;
     gachaponHit?: boolean;
     staffHit?: boolean;
+    shopNpcHit?: boolean;
     fridgeDoor?: K1DoorNumber;
     fridgeDoorMesh?: boolean;
   }
@@ -8873,6 +8897,8 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         down.gachaponHit = true;
       } else if (picked.kind === 'staff') {
         down.staffHit = true;
+      } else if (picked.kind === 'shopNpc') {
+        down.shopNpcHit = true;
       } else if (picked.kind === 'item') {
         down.g = picked.group;
         if (picked.item.code?.toUpperCase() === 'K1') {
@@ -8945,6 +8971,9 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
         clearHover();
         setFocusedState(null);
         opts.onOpenAssistant?.();
+      } else if (down.shopNpcHit) {
+        clearHover();
+        shopStaffNpc.triggerGreeting(door ? cam.position : folks[0]?.position ?? null);
       } else {
         const it = down.g?.userData.it as ShopItem | undefined;
         if (it) {
@@ -9931,6 +9960,16 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
     bear.position.y = Math.abs(Math.sin(t * 2.5)) * 0.06;
     bear.rotation.z = Math.sin(t * 2) * 0.07;
 
+    // Update walking & shelf-restocking Voxel Shop Staff NPC (lightweight per-frame update)
+    shopStaffNpc.update(dt, t, {
+      playerPos: folks[0]?.position ?? null,
+      walkCamPos: cam.position,
+      isWalkMode: door,
+      isEditMode: edit,
+      isModalOpen: modalBlockedNow,
+      resolveCollision: resolveWalkCollision,
+    });
+
     for (const s of steam) {
       const k = (t * 0.4 + s.userData.st) % 1;
       s.position.y = 1.3 + k * 0.9;
@@ -10104,6 +10143,35 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       }
     }
 
+    if (opts.npcGreetingEl) {
+      const greeting = shopStaffNpc.getGreetingState();
+      if (greeting.visible && !edit && !modalBlockedNow) {
+        _handleVec.copy(greeting.anchorPos).project(cam);
+        const rawSx = ((_handleVec.x + 1) / 2) * window.innerWidth;
+        const rawSy = ((1 - _handleVec.y) / 2) * window.innerHeight;
+        const inFront = _handleVec.z > -1 && _handleVec.z < 1;
+        const inView =
+          inFront &&
+          rawSx > -60 &&
+          rawSx < window.innerWidth + 60 &&
+          rawSy > 54 &&
+          rawSy < window.innerHeight - 16;
+        if (inView) {
+          const margin = Math.min(148, window.innerWidth * 0.42);
+          const clampedX = Math.max(margin, Math.min(window.innerWidth - margin, rawSx));
+          const clampedY = Math.max(74, Math.min(window.innerHeight - 24, rawSy));
+          opts.npcGreetingEl.style.display = 'flex';
+          opts.npcGreetingEl.style.left = `${clampedX}px`;
+          opts.npcGreetingEl.style.top = `${clampedY}px`;
+          opts.npcGreetingEl.style.opacity = greeting.opacity.toFixed(3);
+        } else {
+          opts.npcGreetingEl.style.display = 'none';
+        }
+      } else {
+        opts.npcGreetingEl.style.display = 'none';
+      }
+    }
+
     R.render(S, cam);
   });
 
@@ -10161,6 +10229,11 @@ export function createShopEngine(opts: ShopEngineOptions): ShopEngineController 
       disposeObjectTree(fg);
       disposeObjectTree(hat);
       disposeObjectTree(gachaponGroup);
+      S.remove(shopStaffNpc.group);
+      shopStaffNpc.dispose();
+      if (opts.npcGreetingEl) {
+        opts.npcGreetingEl.style.display = 'none';
+      }
       oc.removeEventListener('start', onOrbitStart);
       oc.dispose();
       R.dispose();

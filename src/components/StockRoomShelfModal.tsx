@@ -9,7 +9,6 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
-  FolderPlus,
   Plus,
   Search,
   Trash2,
@@ -18,7 +17,7 @@ import {
 import { QuickPasteProductsModal } from './QuickPasteProductsModal';
 import { ShelfBarcodePdfPanel } from './ShelfBarcodePdfPanel';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
-import { getCategoriesForShelf } from '../shop3d/catalogStore';
+import { matchesProductKeywords } from '../shop3d/catalogStore';
 import { compressImageFile, formatKbLabel } from '../lib/imageCompressor';
 import {
   ParsedImportRow,
@@ -39,9 +38,9 @@ import {
 interface StockRoomShelfModalProps {
   item: ShopItem | null;
   products: ShopProduct[];
-  customCategoriesMap: Record<string, string[]>;
+  customCategoriesMap?: Record<string, string[]>;
   stockCountingEnabled: boolean;
-  onAddCategory: (zoneCode: string, categoryName: string) => void;
+  onAddCategory?: (zoneCode: string, categoryName: string) => void;
   onSaveProducts: (nextProducts: ShopProduct[]) => void;
   onOpenAllShopSheet?: () => void;
   backToModeLabel?: string;
@@ -49,9 +48,10 @@ interface StockRoomShelfModalProps {
   onClose: () => void;
 }
 
-type ModalTab = 'categories' | 'products' | 'import' | 'barcode_pdf';
+type ModalTab = 'products' | 'import' | 'barcode_pdf';
 type K1DoorFilter = 'all' | K1DoorNumber;
 type K1TierFilter = 'all' | K1TierNumber;
+type RegularTierFilter = 'all' | 1 | 2 | 3 | 4;
 
 const K1_DOOR_BADGE_STYLES: Record<K1DoorNumber, string> = {
   1: 'bg-[#e6f6ee] text-[#1f6b4e] border-[#b4e0cb]',
@@ -62,18 +62,18 @@ const K1_DOOR_BADGE_STYLES: Record<K1DoorNumber, string> = {
 export function StockRoomShelfModal({
   item,
   products,
-  customCategoriesMap,
   stockCountingEnabled,
-  onAddCategory,
   onSaveProducts,
   onOpenAllShopSheet,
   backToModeLabel,
   onBackToMode,
   onClose,
 }: StockRoomShelfModalProps) {
-  const [tab, setTab] = useState<ModalTab>('categories');
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [newCategoryName, setNewCategoryName] = useState('');
+  const [tab, setTab] = useState<ModalTab>('products');
+
+  // Regular shelf search + tier filter
+  const [regularTierFilter, setRegularTierFilter] = useState<RegularTierFilter>('all');
+  const [shelfSearch, setShelfSearch] = useState('');
 
   // K1 3-door & 5-shelf filter + cross-door search state
   const [k1DoorFilter, setK1DoorFilter] = useState<K1DoorFilter>('all');
@@ -111,9 +111,9 @@ export function StockRoomShelfModal({
 
   useEffect(() => {
     const openingK1 = item?.code.toUpperCase() === 'K1';
-    setTab(openingK1 ? 'products' : 'categories');
-    setSelectedCategory(null);
-    setNewCategoryName('');
+    setTab('products');
+    setRegularTierFilter('all');
+    setShelfSearch('');
     setK1DoorFilter('all');
     setK1TierFilter('all');
     setK1Search('');
@@ -161,39 +161,45 @@ export function StockRoomShelfModal({
 
   const k1FilteredProducts = useMemo(() => {
     if (!isK1) return [];
-    const q = k1Search.trim().toLowerCase();
-    if (q) {
-      // Search across ALL 3 doors & 5 shelves immediately by name or barcode
-      return zoneProducts.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.barcode || '').toLowerCase().includes(q)
-      );
+    const trimmed = k1Search.trim();
+    if (trimmed) {
+      // Search across ALL 3 doors & 5 shelves immediately by multi-keyword name or barcode
+      return zoneProducts.filter((p) => matchesProductKeywords(p, trimmed));
     }
     if (k1TierFilter === 'all') return k1DoorScopedProducts;
     return k1DoorScopedProducts.filter((p) => getK1TierNumber(p) === k1TierFilter);
   }, [isK1, zoneProducts, k1DoorScopedProducts, k1TierFilter, k1Search]);
 
-  const categories = useMemo(() => {
-    if (!item) return [];
-    return getCategoriesForShelf(item.code, item.name, products, customCategoriesMap, true);
-  }, [item, products, customCategoriesMap]);
+  const regularTierCounts = useMemo(() => {
+    const counts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    if (isK1) return counts;
+    for (const p of zoneProducts) {
+      if (p.shelf_level === 1 || p.shelf_level === 2 || p.shelf_level === 3 || p.shelf_level === 4) {
+        counts[p.shelf_level]++;
+      }
+    }
+    return counts;
+  }, [isK1, zoneProducts]);
 
-  const categoryProducts = useMemo(() => {
+  const filteredShelfProducts = useMemo(() => {
     if (isK1) return k1FilteredProducts;
-    if (!selectedCategory) return [];
-    return zoneProducts.filter((p) => (p.category || 'สินค้าทั่วไป') === selectedCategory);
-  }, [isK1, k1FilteredProducts, zoneProducts, selectedCategory]);
+    const trimmed = shelfSearch.trim();
+    if (trimmed) {
+      return zoneProducts.filter((p) => matchesProductKeywords(p, trimmed));
+    }
+    if (regularTierFilter === 'all') return zoneProducts;
+    return zoneProducts.filter((p) => p.shelf_level === regularTierFilter);
+  }, [isK1, k1FilteredProducts, zoneProducts, shelfSearch, regularTierFilter]);
 
   useEffect(() => {
     setVisibleRowCount(TABLE_PAGE_SIZE);
-  }, [selectedCategory, k1DoorFilter, k1TierFilter, k1Search, tab]);
+  }, [regularTierFilter, shelfSearch, k1DoorFilter, k1TierFilter, k1Search, tab]);
 
-  const visibleCategoryProducts = useMemo(
-    () => categoryProducts.slice(0, visibleRowCount),
-    [categoryProducts, visibleRowCount]
+  const visibleShelfProducts = useMemo(
+    () => filteredShelfProducts.slice(0, visibleRowCount),
+    [filteredShelfProducts, visibleRowCount]
   );
-  const hasMoreRows = visibleRowCount < categoryProducts.length;
+  const hasMoreRows = visibleRowCount < filteredShelfProducts.length;
 
   useEffect(() => {
     if (!hasMoreRows || tab !== 'products') return;
@@ -202,14 +208,16 @@ export function StockRoomShelfModal({
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setVisibleRowCount((prev) => Math.min(categoryProducts.length, prev + TABLE_PAGE_SIZE));
+          setVisibleRowCount((prev) =>
+            Math.min(filteredShelfProducts.length, prev + TABLE_PAGE_SIZE)
+          );
         }
       },
       { rootMargin: '160px' }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMoreRows, tab, categoryProducts.length]);
+  }, [hasMoreRows, tab, filteredShelfProducts.length]);
 
   if (!item) return null;
 
@@ -217,18 +225,10 @@ export function StockRoomShelfModal({
     ? k1DoorFilter === 'all'
       ? K1_DOOR_CATEGORY_MAP[1]
       : K1_DOOR_CATEGORY_MAP[k1DoorFilter]
-    : selectedCategory || categories[0] || item.name || 'สินค้าทั่วไป';
+    : '';
 
   const isK1Searching = isK1 && k1Search.trim().length > 0;
-
-  const handleCreateCategory = () => {
-    const trimmed = newCategoryName.trim();
-    if (!trimmed) return;
-    onAddCategory(zoneCode, trimmed);
-    setNewCategoryName('');
-    setSelectedCategory(trimmed);
-    setTab('products');
-  };
+  const isRegularSearching = !isK1 && shelfSearch.trim().length > 0;
 
   const handleAddProduct = () => {
     const name = draftName.trim();
@@ -275,9 +275,7 @@ export function StockRoomShelfModal({
   }) => {
     if (payload.rows.length === 0) return;
 
-    const targetCategory = isK1
-      ? K1_DOOR_CATEGORY_MAP[payload.k1Door]
-      : selectedCategory || activeCategoryLabel;
+    const targetCategory = isK1 ? K1_DOOR_CATEGORY_MAP[payload.k1Door] : '';
 
     const timestamp = Date.now().toString(36);
     const createdProducts: ShopProduct[] = payload.rows.map((row, idx) => ({
@@ -295,20 +293,13 @@ export function StockRoomShelfModal({
       stock: 10,
     }));
 
-    if (!isK1 && targetCategory) {
-      onAddCategory(zoneCode, targetCategory);
-    }
-
     onSaveProducts([...products, ...createdProducts]);
     setQuickPasteOpen(false);
     setQuickPasteSuccessMsg(
       `บันทึกสินค้าเข้าเชลฟ์ ${zoneCode} เรียบร้อยแล้ว ${createdProducts.length} รายการ`
     );
 
-    if (!isK1) {
-      setSelectedCategory(targetCategory);
-      setTab('products');
-    } else if (tab !== 'products') {
+    if (tab !== 'products') {
       setTab('products');
     }
   };
@@ -416,7 +407,7 @@ export function StockRoomShelfModal({
         size: '',
         price: row.price,
         zone: zoneCode,
-        category: row.category || activeCategoryLabel,
+        category: '',
         shelf_level: row.shelf_level,
         barcode: row.barcode,
         image_url: '',
@@ -424,10 +415,6 @@ export function StockRoomShelfModal({
         stock: row.stock,
       };
     });
-
-    // Register any new categories found in the imported file
-    const uniqueCats = new Set(importedProducts.map((p) => p.category || activeCategoryLabel));
-    uniqueCats.forEach((cat) => onAddCategory(zoneCode, cat));
 
     onSaveProducts([...products, ...importedProducts]);
     setImportSuccessMsg(`บันทึกเข้าเชลฟ์ ${zoneCode} เรียบร้อยแล้ว ${importedProducts.length} รายการ`);
@@ -465,9 +452,7 @@ export function StockRoomShelfModal({
                 ? `นำเข้าสินค้าจำนวนมากเข้าเชลฟ์ ${zoneCode}`
                 : isK1
                 ? `จัดการสินค้า K1 - ตู้แช่เครื่องดื่ม (${zoneProducts.length} รายการ)`
-                : tab === 'categories'
-                ? `หมวดหมู่สินค้าทั้งหมดในเชลฟ์ ${zoneCode} (${item.name || 'ชั้นวาง'})`
-                : `จัดการสินค้า: ${selectedCategory}`}
+                : `จัดการสินค้าเชลฟ์ ${zoneCode} (${item.name || 'ชั้นวาง'} · ${zoneProducts.length} รายการ)`}
             </h2>
           </div>
 
@@ -496,53 +481,19 @@ export function StockRoomShelfModal({
         {/* Sub-navigation bar */}
         <div className="px-5 py-2.5 bg-[#f5ede3] border-b border-[#eadbc8] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
-            {isK1 ? (
-              (tab === 'import' || tab === 'barcode_pdf') && (
-                <button
-                  type="button"
-                  onClick={() => setTab('products')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  กลับไปรายการตู้แช่ K1
-                </button>
-              )
-            ) : (
-              tab !== 'categories' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if ((tab === 'import' || tab === 'barcode_pdf') && selectedCategory) {
-                      setTab('products');
-                    } else {
-                      setTab('categories');
-                      setSelectedCategory(null);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  {(tab === 'import' || tab === 'barcode_pdf') && selectedCategory
-                    ? `กลับไปหมวด ${selectedCategory}`
-                    : 'หมวดหมู่ทั้งหมด'}
-                </button>
-              )
+            {(tab === 'import' || tab === 'barcode_pdf') && (
+              <button
+                type="button"
+                onClick={() => setTab('products')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#D96B43] cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {isK1 ? 'กลับไปรายการตู้แช่ K1' : `กลับไปรายการเชลฟ์ ${zoneCode}`}
+              </button>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {tab === 'categories' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuickPasteSuccessMsg(null);
-                  setQuickPasteOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#fff3e6] border border-[#e8a86b] text-[#a34d14] text-xs font-extrabold hover:bg-[#ffe8d1] transition whitespace-nowrap cursor-pointer"
-              >
-                ⚡ เพิ่มรวดเดียว (วางข้อความ)
-              </button>
-            )}
             {onOpenAllShopSheet && (
               <button
                 type="button"
@@ -582,76 +533,82 @@ export function StockRoomShelfModal({
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-4 sm:p-5">
-          {/* TAB 1: Categories List (Non-K1 shelves only) */}
-          {!isK1 && tab === 'categories' && (
+          {/* TAB 1: Direct Single-Table Product Editor (All Shelves & K1) */}
+          {tab === 'products' && (
             <div className="space-y-4">
-              {/* Create new category */}
-              <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <div className="flex items-center gap-2 flex-1">
-                  <FolderPlus className="w-4 h-4 text-[#D96B43] shrink-0" />
-                  <input
-                    type="text"
-                    value={newCategoryName}
-                    onChange={(e) => setNewCategoryName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleCreateCategory();
-                    }}
-                    placeholder={`สร้างหมวดหมู่ใหม่ในเชลฟ์ ${zoneCode} เช่น เครื่องปรุง, ผ้าอนามัย`}
-                    className="w-full text-sm bg-transparent focus:outline-none text-[#4a3a30] placeholder:text-[#9c8473]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCreateCategory}
-                  disabled={!newCategoryName.trim()}
-                  className="px-4 py-2 rounded-xl bg-[#D96B43] text-white text-xs font-bold hover:brightness-95 disabled:opacity-45 whitespace-nowrap cursor-pointer"
-                >
-                  + สร้างหมวดหมู่ใหม่
-                </button>
-              </div>
-
-              {/* Categories Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {categories.map((cat) => {
-                  const itemsInCat = zoneProducts.filter((p) => (p.category || 'สินค้าทั่วไป') === cat);
-                  const hiddenCount = itemsInCat.filter((p) => p.hidden).length;
-                  return (
+              {/* Regular Shelf: Tier Filter + Multi-Keyword Search */}
+              {!isK1 && (
+                <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-[#7a6252] mr-0.5">ชั้นที่วาง:</span>
                     <button
-                      key={cat}
                       type="button"
                       onClick={() => {
-                        setSelectedCategory(cat);
-                        setTab('products');
+                        setRegularTierFilter('all');
+                        setShelfSearch('');
                       }}
-                      className="text-left p-4 rounded-2xl bg-white border border-[#e7d7c3] hover:border-[#D96B43] hover:bg-[#fffaf6] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums ${
+                        regularTierFilter === 'all' && !isRegularSearching
+                          ? 'bg-[#5FB894] text-white border-[#4da683]'
+                          : 'bg-[#FAF6F0] text-[#5c4639] border-[#e2d2be] hover:border-[#5FB894]'
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-[#4a3a30] truncate">{cat}</div>
-                        <div className="text-xs text-[#7a6252] mt-1 tabular-nums">
-                          {itemsInCat.length} รายการ
-                          {hiddenCount > 0 && (
-                            <>
-                              <span className="mx-1.5" aria-hidden="true">
-                                ·
-                              </span>
-                              <span className="text-[#c9413b]">ซ่อนชั่วคราว {hiddenCount}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      <span className="text-xs font-bold text-[#D96B43] whitespace-nowrap shrink-0">
-                        จัดการ →
-                      </span>
+                      ทุกชั้น ({zoneProducts.length})
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                    {([1, 2, 3, 4] as const).map((tierNum) => {
+                      const active = regularTierFilter === tierNum && !isRegularSearching;
+                      return (
+                        <button
+                          key={tierNum}
+                          type="button"
+                          onClick={() => {
+                            setRegularTierFilter(tierNum);
+                            setDraftLevel(String(tierNum));
+                            setShelfSearch('');
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer tabular-nums ${
+                            active
+                              ? 'bg-[#5FB894] text-white border-[#4da683]'
+                              : 'bg-[#FAF6F0] text-[#5c4639] border-[#e2d2be] hover:border-[#5FB894]'
+                          }`}
+                        >
+                          ชั้น {tierNum} ({regularTierCounts[tierNum]})
+                        </button>
+                      );
+                    })}
+                  </div>
 
-          {/* TAB 2: Single-Table Product Editor (K1 3-Door View OR Non-K1 Category View) */}
-          {tab === 'products' && (isK1 || selectedCategory) && (
-            <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="relative flex-1 flex items-center bg-[#FAF6F0] border border-[#dccab5] focus-within:border-[#5FB894] focus-within:bg-white rounded-xl transition-colors">
+                      <Search className="w-4 h-4 text-[#7a6252] ml-3 shrink-0" />
+                      <input
+                        type="text"
+                        value={shelfSearch}
+                        onChange={(e) => setShelfSearch(e.target.value)}
+                        placeholder={`ค้นหาชื่อสินค้า หรือบาร์โค้ดในเชลฟ์ ${zoneCode}...`}
+                        className="w-full py-2 pl-2 pr-8 text-sm bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
+                        aria-label={`ค้นหาสินค้าในเชลฟ์ ${zoneCode}`}
+                      />
+                      {shelfSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setShelfSearch('')}
+                          className="absolute right-2 p-1 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
+                          aria-label="ล้างคำค้นหา"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-xs font-semibold text-[#7a6252] whitespace-nowrap tabular-nums">
+                      {isRegularSearching
+                        ? `พบ ${filteredShelfProducts.length} จาก ${zoneProducts.length} รายการ`
+                        : `แสดง ${filteredShelfProducts.length} รายการ`}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* K1-specific: 4 Mint & Cream Door Tabs + Cross-Door Search */}
               {isK1 && (
                 <div className="p-3.5 rounded-2xl bg-white border border-[#e7d7c3] space-y-3">
@@ -768,8 +725,8 @@ export function StockRoomShelfModal({
                     </div>
                     <div className="text-xs font-semibold text-[#7a6252] whitespace-nowrap tabular-nums">
                       {isK1Searching
-                        ? `ค้นข้ามทุกบาน · พบ ${categoryProducts.length} จาก ${zoneProducts.length} รายการ`
-                        : `แสดง ${categoryProducts.length} รายการ`}
+                        ? `ค้นข้ามทุกบาน · พบ ${filteredShelfProducts.length} จาก ${zoneProducts.length} รายการ`
+                        : `แสดง ${filteredShelfProducts.length} รายการ`}
                     </div>
                   </div>
                 </div>
@@ -797,7 +754,7 @@ export function StockRoomShelfModal({
                 <div className="text-xs font-bold text-[#5FB894]">
                   {isK1
                     ? 'เพิ่มสินค้าใหม่เข้าตู้แช่ K1 (เลือกบานประตูและชั้น 1–5 ได้ทันที ไม่บังคับรูปภาพ)'
-                    : `เพิ่มสินค้าใหม่ในหมวด "${selectedCategory}" (ไม่บังคับรูปภาพ)`}
+                    : `เพิ่มสินค้าใหม่เข้าเชลฟ์ ${zoneCode} (พิมพ์ชื่อ ราคา บาร์โค้ด และชั้นที่วางได้เลย ไม่บังคับรูปภาพ)`}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                   <input
@@ -1000,7 +957,7 @@ export function StockRoomShelfModal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f1e6d8] text-sm">
-                    {categoryProducts.length === 0 ? (
+                    {filteredShelfProducts.length === 0 ? (
                       <tr>
                         <td
                           colSpan={(stockCountingEnabled ? 8 : 7) + (isK1 ? 1 : 0)}
@@ -1008,11 +965,13 @@ export function StockRoomShelfModal({
                         >
                           {isK1Searching
                             ? `ไม่พบสินค้าหรือบาร์โค้ดที่ตรงกับ "${k1Search}" ในตู้แช่ K1`
-                            : 'ยังไม่มีสินค้าในหมวดนี้ เพิ่มจากช่องด้านบนหรือกด "⚡ เพิ่มรวดเดียว (วางข้อความ)" ได้เลย'}
+                            : isRegularSearching
+                            ? `ไม่พบสินค้าหรือบาร์โค้ดที่ตรงกับ "${shelfSearch}" ในเชลฟ์ ${zoneCode}`
+                            : `ยังไม่มีสินค้าในเชลฟ์ ${zoneCode} เพิ่มจากช่องด้านบนหรือกด "⚡ เพิ่มรวดเดียว (วางข้อความ)" ได้เลย`}
                         </td>
                       </tr>
                     ) : (
-                      visibleCategoryProducts.map((p) => {
+                      visibleShelfProducts.map((p) => {
                         const pid = p.id || p.name;
                         const k1DoorNum = isK1 ? getK1DoorNumber(p) : null;
                         const k1TierNum = isK1 ? getK1TierNumber(p) : null;
@@ -1268,12 +1227,12 @@ export function StockRoomShelfModal({
                       type="button"
                       onClick={() =>
                         setVisibleRowCount((prev) =>
-                          Math.min(categoryProducts.length, prev + TABLE_PAGE_SIZE)
+                          Math.min(filteredShelfProducts.length, prev + TABLE_PAGE_SIZE)
                         )
                       }
                       className="px-4 py-1.5 rounded-xl bg-white border border-[#dccab5] text-xs font-bold text-[#5c4639] hover:border-[#5FB894] cursor-pointer tabular-nums"
                     >
-                      โหลดเพิ่มอีก {Math.min(TABLE_PAGE_SIZE, categoryProducts.length - visibleRowCount)} รายการ (แสดงแล้ว {visibleCategoryProducts.length}/{categoryProducts.length})
+                      โหลดเพิ่มอีก {Math.min(TABLE_PAGE_SIZE, filteredShelfProducts.length - visibleRowCount)} รายการ (แสดงแล้ว {visibleShelfProducts.length}/{filteredShelfProducts.length})
                     </button>
                   </div>
                 )}
@@ -1281,7 +1240,7 @@ export function StockRoomShelfModal({
             </div>
           )}
 
-          {/* TAB 3: Bulk Data Import (Excel / CSV / Google Sheets Copy & Paste + Preview) */}
+          {/* TAB 2: Bulk Data Import (Excel / CSV / Google Sheets Copy & Paste + Preview) */}
           {tab === 'import' && (
             <div className="space-y-4">
               {importSuccessMsg && (
@@ -1292,7 +1251,7 @@ export function StockRoomShelfModal({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setTab(isK1 || selectedCategory ? 'products' : 'categories')}
+                    onClick={() => setTab('products')}
                     className="text-xs underline cursor-pointer"
                   >
                     ดูรายการในเชลฟ์
@@ -1307,7 +1266,7 @@ export function StockRoomShelfModal({
                     1. เลือกไฟล์ Excel (.xlsx / .xls) หรือ CSV
                   </div>
                   <div className="text-xs text-[#7a6252]">
-                    คอลัมน์ที่รองรับ: ชื่อสินค้า | ราคาขาย | บาร์โค้ด | หมวดหมู่ | ชั้นที่วาง (1-4 ไม่บังคับ)
+                    คอลัมน์ที่รองรับ: ชื่อสินค้า | ราคาขาย | บาร์โค้ด | ชั้นที่วาง (1-4 ไม่บังคับ)
                     {stockCountingEnabled ? ' | จำนวนคงเหลือ' : ''}
                   </div>
                 </div>
@@ -1349,7 +1308,7 @@ export function StockRoomShelfModal({
                   onChange={(e) => handlePasteChange(e.target.value)}
                   rows={5}
                   placeholder={
-                    'คัดลอกตารางจาก Google Sheets แล้วกดวางที่นี่ได้เลย เช่น:\nชื่อสินค้า\tราคาขาย\tบาร์โค้ด\tหมวดหมู่\tชั้นที่วาง\nโซฟี คูลลิ่งเฟรช\t59\t8851111402315\tผ้าอนามัย\t4'
+                    'คัดลอกตารางจาก Google Sheets แล้วกดวางที่นี่ได้เลย เช่น:\nชื่อสินค้า\tราคาขาย\tบาร์โค้ด\tชั้นที่วาง\nโซฟี คูลลิ่งเฟรช\t59\t8851111402315\t4'
                   }
                   className="w-full p-3 rounded-xl border border-[#dccab5] bg-[#FAF6F0] text-xs font-mono text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none focus:border-[#5FB894]"
                 />
@@ -1386,14 +1345,13 @@ export function StockRoomShelfModal({
                   </div>
 
                   <div className="overflow-x-auto max-h-64 overflow-y-auto">
-                    <table className="w-full text-left border-collapse text-xs min-w-[560px]">
+                    <table className="w-full text-left border-collapse text-xs min-w-[520px]">
                       <thead>
                         <tr className="bg-[#FAF6F0] border-b border-[#eadbc8] text-[#6b4f3f]">
                           <th className="py-2 px-3 w-12">#</th>
                           <th className="py-2 px-3">ชื่อสินค้า</th>
                           <th className="py-2 px-3 text-right">ราคาขาย</th>
                           <th className="py-2 px-3">บาร์โค้ด</th>
-                          <th className="py-2 px-3">หมวดหมู่</th>
                           <th className="py-2 px-3">ชั้นที่วาง</th>
                           {stockCountingEnabled && <th className="py-2 px-3 text-right">คงเหลือ</th>}
                         </tr>
@@ -1416,7 +1374,6 @@ export function StockRoomShelfModal({
                             <td className="py-2 px-3 font-mono text-[#6b4f3f] tabular-nums">
                               {row.barcode || '-'}
                             </td>
-                            <td className="py-2 px-3 text-[#4a3a30]">{row.category}</td>
                             <td className="py-2 px-3 text-[#6b4f3f]">
                               {row.shelf_level ? `ชั้น ${row.shelf_level}` : 'ไม่ระบุ'}
                             </td>

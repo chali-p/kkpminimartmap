@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownWideNarrow,
-  ArrowLeft,
   ArrowUpNarrowWide,
   DoorClosed,
   DoorOpen,
@@ -13,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { ShopItem, ShopProduct } from '../shop3d/createShopEngine';
 import type { CartItem } from '../shop3d/catalogStore';
-import { getCategoriesForShelf } from '../shop3d/catalogStore';
+import { matchesProductKeywords } from '../shop3d/catalogStore';
 import {
   K1_DOORS,
   K1_TIERS,
@@ -39,7 +38,7 @@ interface CustomerShelfModalProps {
   initialCategory?: string;
   highlightProductId?: string;
   products: ShopProduct[];
-  customCategoriesMap: Record<string, string[]>;
+  customCategoriesMap?: Record<string, string[]>;
   stockCountingEnabled: boolean;
   cart: CartItem[];
   memberFavs: string[] | null;
@@ -56,10 +55,8 @@ interface CustomerShelfModalProps {
 
 export function CustomerShelfModal({
   item,
-  initialCategory,
   highlightProductId,
   products,
-  customCategoriesMap,
   stockCountingEnabled,
   cart,
   memberFavs,
@@ -73,8 +70,8 @@ export function CustomerShelfModal({
   onGoTo3DOverview,
   onClose,
 }: CustomerShelfModalProps) {
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
+  const [shelfSearch, setShelfSearch] = useState('');
   const [k1DoorFilter, setK1DoorFilter] = useState<K1DoorFilter>('all');
   const [k1TierFilter, setK1TierFilter] = useState<K1TierFilter>('all');
   const [k1Search, setK1Search] = useState('');
@@ -89,40 +86,19 @@ export function CustomerShelfModal({
   const isK1 = zoneCode === 'K1';
 
   useEffect(() => {
-    if (!item) {
-      setSelectedCategory(null);
-      setLevelFilter('all');
-      setK1DoorFilter('all');
-      setK1TierFilter('all');
-      setK1Search('');
-      setSortOrder('default');
-      return;
-    }
-    if (item.code.toUpperCase() === 'K1') {
-      const matchedDoor = initialCategory
-        ? K1_DOORS.find((d) => d.category === initialCategory || d.label === initialCategory)
-        : undefined;
-      setK1DoorFilter(matchedDoor ? matchedDoor.door : 'all');
-      setK1TierFilter('all');
-      setK1Search('');
-      setSelectedCategory(null);
-      setLevelFilter('all');
-      setSortOrder('default');
-      return;
-    }
-    setSelectedCategory(initialCategory || null);
     setLevelFilter('all');
+    setShelfSearch('');
     setK1DoorFilter('all');
     setK1TierFilter('all');
     setK1Search('');
     setSortOrder('default');
-  }, [item, initialCategory, highlightProductId]);
+  }, [item, highlightProductId]);
 
   useEffect(() => {
     if (highlightProductId && highlightRowRef.current) {
       highlightRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [highlightProductId, selectedCategory, k1DoorFilter, k1TierFilter]);
+  }, [highlightProductId, levelFilter, k1DoorFilter, k1TierFilter]);
 
   const visibleZoneProducts = useMemo(() => {
     if (!zoneCode) return [];
@@ -155,13 +131,9 @@ export function CustomerShelfModal({
 
   const k1DisplayedProducts = useMemo(() => {
     if (!isK1) return [];
-    const q = k1Search.trim().toLowerCase();
-    const filtered = q
-      ? visibleZoneProducts.filter(
-          (p) =>
-            p.name.toLowerCase().includes(q) ||
-            (p.barcode || '').toLowerCase().includes(q)
-        )
+    const trimmed = k1Search.trim();
+    const filtered = trimmed
+      ? visibleZoneProducts.filter((p) => matchesProductKeywords(p, trimmed))
       : k1TierFilter === 'all'
       ? k1DoorScopedProducts
       : k1DoorScopedProducts.filter((p) => getK1TierNumber(p) === k1TierFilter);
@@ -175,33 +147,24 @@ export function CustomerShelfModal({
     return filtered;
   }, [isK1, visibleZoneProducts, k1DoorScopedProducts, k1TierFilter, k1Search, sortOrder]);
 
-  const categories = useMemo(() => {
-    if (!item || isK1) return [];
-    return getCategoriesForShelf(item.code, item.name, products, customCategoriesMap, false);
-  }, [item, isK1, products, customCategoriesMap]);
-
-  const categoryProducts = useMemo(() => {
-    if (isK1 || !selectedCategory) return [];
-    if (selectedCategory === '__ALL__') return visibleZoneProducts;
-    return visibleZoneProducts.filter((p) => (p.category || 'สินค้าทั่วไป') === selectedCategory);
-  }, [isK1, visibleZoneProducts, selectedCategory]);
-
   const levelCounts = useMemo(() => {
     const counts: Record<1 | 2 | 3 | 4, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-    for (const p of categoryProducts) {
+    for (const p of visibleZoneProducts) {
       if (p.shelf_level === 1 || p.shelf_level === 2 || p.shelf_level === 3 || p.shelf_level === 4) {
         counts[p.shelf_level]++;
       }
     }
     return counts;
-  }, [categoryProducts]);
+  }, [visibleZoneProducts]);
 
   const displayedProducts = useMemo(() => {
     if (isK1) return k1DisplayedProducts;
-    const filtered =
-      levelFilter === 'all'
-        ? categoryProducts
-        : categoryProducts.filter((p) => p.shelf_level === levelFilter);
+    const trimmed = shelfSearch.trim();
+    const filtered = trimmed
+      ? visibleZoneProducts.filter((p) => matchesProductKeywords(p, trimmed))
+      : levelFilter === 'all'
+      ? visibleZoneProducts
+      : visibleZoneProducts.filter((p) => p.shelf_level === levelFilter);
 
     if (sortOrder === 'asc') {
       return [...filtered].sort((a, b) => a.price - b.price);
@@ -210,7 +173,7 @@ export function CustomerShelfModal({
       return [...filtered].sort((a, b) => b.price - a.price);
     }
     return filtered;
-  }, [isK1, k1DisplayedProducts, categoryProducts, levelFilter, sortOrder]);
+  }, [isK1, k1DisplayedProducts, visibleZoneProducts, shelfSearch, levelFilter, sortOrder]);
 
   useEffect(() => {
     if (highlightProductId) {
@@ -221,7 +184,7 @@ export function CustomerShelfModal({
       }
     }
     setVisibleCount(LIST_PAGE_SIZE);
-  }, [item, selectedCategory, levelFilter, k1DoorFilter, k1TierFilter, k1Search, sortOrder, highlightProductId, displayedProducts]);
+  }, [item, levelFilter, shelfSearch, k1DoorFilter, k1TierFilter, k1Search, sortOrder, highlightProductId, displayedProducts]);
 
   const paginatedProducts = useMemo(
     () => displayedProducts.slice(0, visibleCount),
@@ -272,34 +235,13 @@ export function CustomerShelfModal({
       {/* Header */}
       <div className="px-4 py-3 bg-white border-b border-[#eadbc8] flex items-start justify-between gap-3 shrink-0">
         <div className="min-w-0">
-          {!isK1 && selectedCategory ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory(null);
-                setLevelFilter('all');
-                setSortOrder('default');
-              }}
-              className="inline-flex items-center gap-1 text-xs font-bold text-[#5FB894] hover:underline mb-1 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              กลับไปเลือกหมวดหมู่ในเชลฟ์ {item.code}
-            </button>
-          ) : (
-            <div className="text-xs font-semibold text-[#7a6252] mb-0.5 tabular-nums">
-              {isK1
-                ? `โซนเครื่องดื่มแช่เย็น · 3 บาน · 5 ชั้น/บาน · ${visibleZoneProducts.length} รายการ`
-                : `เชลฟ์ ${item.code} · ${visibleZoneProducts.length} รายการ`}
-            </div>
-          )}
-          <h2 className="text-base font-bold text-[#4a3a30] truncate">
+          <div className="text-xs font-semibold text-[#7a6252] mb-0.5 tabular-nums">
             {isK1
-              ? 'K1 - ตู้แช่เครื่องดื่ม'
-              : selectedCategory
-              ? selectedCategory === '__ALL__'
-                ? `สินค้าทั้งหมดในเชลฟ์ ${item.code}`
-                : selectedCategory
-              : item.name || `เชลฟ์ ${item.code}`}
+              ? `โซนเครื่องดื่มแช่เย็น · 3 บาน · 5 ชั้น/บาน · ${visibleZoneProducts.length} รายการ`
+              : `เชลฟ์ ${item.code} · ${visibleZoneProducts.length} รายการ`}
+          </div>
+          <h2 className="text-base font-bold text-[#4a3a30] truncate">
+            {isK1 ? 'K1 - ตู้แช่เครื่องดื่ม' : item.name || `เชลฟ์ ${item.code}`}
           </h2>
         </div>
 
@@ -666,95 +608,59 @@ export function CustomerShelfModal({
             )}
           </div>
         </>
-      ) : !selectedCategory ? (
-        /* Step 1: Category Selector (Non-K1 shelves) */
-        <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-[#6b4f3f]">
-              เลือกหมวดหมู่สินค้าบนเชลฟ์ {item.code}
-            </p>
-            {visibleZoneProducts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setSelectedCategory('__ALL__')}
-                className="text-xs font-bold text-[#D96B43] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                ดูรวมทั้งหมด ({visibleZoneProducts.length})
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            {categories.map((cat) => {
-              const count = visibleZoneProducts.filter(
-                (p) => (p.category || 'สินค้าทั่วไป') === cat
-              ).length;
-              const minPrice = visibleZoneProducts
-                .filter((p) => (p.category || 'สินค้าทั่วไป') === cat && p.price > 0)
-                .reduce((min, p) => Math.min(min, p.price), Infinity);
-
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(cat);
-                    setLevelFilter('all');
-                  }}
-                  className="w-full text-left px-4 py-3.5 rounded-xl bg-white border border-[#e5d5c1] hover:border-[#5FB894] hover:bg-[#f4fbf7] transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm text-[#4a3a30] truncate">{cat}</div>
-                    <div className="text-xs text-[#7a6252] mt-0.5 tabular-nums">
-                      {count > 0 ? (
-                        <>
-                          {count} รายการ
-                          {Number.isFinite(minPrice) && (
-                            <>
-                              <span className="mx-1.5" aria-hidden="true">
-                                ·
-                              </span>
-                              เริ่มต้น {minPrice.toLocaleString()} บาท
-                            </>
-                          )}
-                        </>
-                      ) : (
-                        'ยังไม่มีรายการสินค้า'
-                      )}
-                    </div>
-                  </div>
-                  <span className="text-xs font-bold text-[#5FB894] whitespace-nowrap shrink-0">
-                    ดูราคา →
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
       ) : (
-        /* Step 2: Product List (Default = ทั้งหมด + Level 1-4 Tabs + Price Sort) */
+        /* Non-K1 Shelf Product List (Direct view with Keyword Search + Tier Tabs + Price Sort) */
         <>
           <div className="px-4 pt-3 pb-2.5 bg-[#FAF6F0] border-b border-[#eadbc8] space-y-2.5 shrink-0">
+            {/* In-shelf keyword search */}
+            <div className="relative flex items-center bg-white border border-[#dccab5] focus-within:border-[#5FB894] rounded-xl transition-colors">
+              <Search className="w-3.5 h-3.5 text-[#7a6252] ml-2.5 shrink-0" />
+              <input
+                type="text"
+                value={shelfSearch}
+                onChange={(e) => setShelfSearch(e.target.value)}
+                placeholder={`ค้นหาชื่อสินค้า หรือบาร์โค้ดในเชลฟ์ ${item.code}...`}
+                className="w-full py-1.5 pl-2 pr-7 text-xs bg-transparent text-[#4a3a30] placeholder:text-[#9c8473] focus:outline-none"
+                aria-label={`ค้นหาสินค้าในเชลฟ์ ${item.code}`}
+              />
+              {shelfSearch && (
+                <button
+                  type="button"
+                  onClick={() => setShelfSearch('')}
+                  className="absolute right-2 p-0.5 text-[#8a7160] hover:text-[#4a3a30] cursor-pointer"
+                  aria-label="ล้างคำค้นหา"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
             {/* Level filter tabs: ทั้งหมด (default) + ชั้น 1-4 */}
             <div className="flex items-center gap-1 p-1 rounded-xl bg-[#efe6da] overflow-x-auto">
               <button
                 type="button"
-                onClick={() => setLevelFilter('all')}
+                onClick={() => {
+                  setLevelFilter('all');
+                  setShelfSearch('');
+                }}
                 className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  levelFilter === 'all'
+                  levelFilter === 'all' && !shelfSearch.trim()
                     ? 'bg-[#5FB894] text-white shadow-xs'
                     : 'text-[#6b4f3f] hover:text-[#4a3a30]'
                 }`}
               >
-                ทั้งหมด ({categoryProducts.length})
+                ทั้งหมด ({visibleZoneProducts.length})
               </button>
               {([1, 2, 3, 4] as const).map((lv) => (
                 <button
                   key={lv}
                   type="button"
-                  onClick={() => setLevelFilter(lv)}
+                  onClick={() => {
+                    setLevelFilter(lv);
+                    setShelfSearch('');
+                  }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    levelFilter === lv
+                    levelFilter === lv && !shelfSearch.trim()
                       ? 'bg-[#5FB894] text-white shadow-xs'
                       : 'text-[#6b4f3f] hover:text-[#4a3a30]'
                   }`}
@@ -803,9 +709,11 @@ export function CustomerShelfModal({
           <div className="flex-1 min-h-0 overflow-y-auto kk-scroll p-3 space-y-2">
             {displayedProducts.length === 0 ? (
               <div className="py-10 text-center text-sm text-[#8a7160]">
-                {levelFilter === 'all'
-                  ? 'ยังไม่มีสินค้าในหมวดหมู่นี้'
-                  : `ยังไม่มีสินค้าในชั้น ${levelFilter} ของหมวดนี้`}
+                {shelfSearch.trim()
+                  ? `ไม่พบสินค้าที่ตรงกับ "${shelfSearch}" ในเชลฟ์ ${item.code}`
+                  : levelFilter === 'all'
+                  ? `ยังไม่มีสินค้าในเชลฟ์ ${item.code}`
+                  : `ยังไม่มีสินค้าในชั้น ${levelFilter} ของเชลฟ์ ${item.code}`}
               </div>
             ) : (
               <>
@@ -856,12 +764,6 @@ export function CustomerShelfModal({
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span>{p.size}</span>
-                              </>
-                            )}
-                            {selectedCategory === '__ALL__' && p.category && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{p.category}</span>
                               </>
                             )}
                             {stockCountingEnabled && (
