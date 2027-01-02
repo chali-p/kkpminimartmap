@@ -3,6 +3,7 @@ import { ClipboardCheck, Trash2, X, Zap } from 'lucide-react';
 import {
   type QuickPastePreviewRow,
   parseQuickPasteProductLines,
+  stripLeadingListMarkers,
 } from '../shop3d/bulkImport';
 import {
   K1_DOORS,
@@ -131,7 +132,7 @@ export function QuickPasteProductsModal({
     const cleaned = previewRows
       .map((row) => ({
         barcode: row.barcode.trim(),
-        name: row.name.trim(),
+        name: stripLeadingListMarkers(row.name).replace(/\s+/g, ' ').trim(),
         price: Math.max(0, Number(row.price) || 0),
       }))
       .filter((row) => row.name.length > 0);

@@ -93,7 +93,9 @@ export function parseMatrixToImportRows(
 
   for (let i = dataStart; i < cleanedRows.length; i++) {
     const row = cleanedRows[i];
-    const name = String(row[colName] ?? '').trim();
+    const name = stripLeadingListMarkers(String(row[colName] ?? ''))
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!name) continue;
 
     const price = parsePriceValue(row[colPrice]);
@@ -243,13 +245,25 @@ function convertThaiDigits(input: string): string {
   return input.replace(/[๐-๙]/g, (ch) => THAI_DIGIT_MAP[ch] ?? ch);
 }
 
+export function stripLeadingListMarkers(raw: string): string {
+  let cleaned = raw.trim();
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned
+      .replace(/^([*\-–—•▪▫‣◦·]+|\d+[.)])\s*/, '')
+      .trim();
+  }
+  return cleaned;
+}
+
 function cleanParsedProductName(rawName: string): string {
-  return rawName
-    .trim()
+  return stripLeadingListMarkers(rawName)
     .replace(/^[\s|\t]+/, '')
-    .replace(/[\s\-:=–—|\t,]+$/, '')
+    .replace(/[\s\-:=–—|\t,*]+$/, '')
     .replace(/\s+ราคา$/, '')
-    .replace(/[\s\-:=–—|\t,]+$/, '')
+    .replace(/[\s\-:=–—|\t,*]+$/, '')
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
@@ -270,7 +284,11 @@ export function parseQuickPasteProductLines(rawText: string): QuickPasteParseRes
   let skippedCount = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const line = convertThaiDigits(lines[i]);
+    const line = stripLeadingListMarkers(convertThaiDigits(lines[i]));
+    if (!line) {
+      skippedCount++;
+      continue;
+    }
 
     // Step 1: Check if the line starts with an 8-13 digit barcode (with or without "|" or tab/comma separator)
     let barcode = '';
@@ -278,7 +296,7 @@ export function parseQuickPasteProductLines(rawText: string): QuickPasteParseRes
     const leadingBarcodeMatch = line.match(/^(\d{8,13})(?:\s*\|\s*|\s*[\t,;]\s*|\s+)(.+)$/);
     if (leadingBarcodeMatch) {
       barcode = leadingBarcodeMatch[1];
-      remainder = leadingBarcodeMatch[2].trim();
+      remainder = stripLeadingListMarkers(leadingBarcodeMatch[2]);
     } else if (/^\d{8,13}$/.test(line)) {
       // Barcode-only line with no product name -> skip
       skippedCount++;
