@@ -171,8 +171,6 @@ export function ShopSearchBar({
     };
   }, [query, items, products, customCategoriesMap, shelfNameMap, remoteLookupMatch]);
 
-  const quickSuggestions = ['ตู้ยา', 'ผ้าอนามัย', 'ยาสีฟัน', 'ครีมซอง', 'น้ำอัดลม', 'ขนม', 'เครื่องปรุง'];
-
   const handleChoose = useCallback(
     (target: SearchNavigationTarget) => {
       setOpen(false);
@@ -350,27 +348,9 @@ export function ShopSearchBar({
             </button>
           </div>
 
-          {open && (
+          {open && query.trim().length > 0 && (
             <div className="mt-1.5 rounded-2xl bg-[#FAF6F0] border-2 border-[#5FB894] shadow-xl overflow-hidden max-h-[62vh] overflow-y-auto">
-              {!query.trim() ? (
-                <div className="p-3 space-y-2">
-                  <div className="text-xs font-semibold text-[#7a6252]">
-                    คำค้นหายอดนิยม (เลือกเพื่อให้ตัวละครเดินนำทาง)
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {quickSuggestions.map((word) => (
-                      <button
-                        key={word}
-                        type="button"
-                        onClick={() => setQuery(word)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-[#e2d2be] text-xs font-bold text-[#4a3a30] hover:border-[#5FB894] hover:bg-[#eef9f3] transition-colors cursor-pointer"
-                      >
-                        {word}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : isCheckingSupabase ? (
+              {isCheckingSupabase ? (
                 <div className="p-4 text-center text-xs font-semibold text-[#5FB894]">
                   กำลังค้นหารหัส "{query}" ในฐานข้อมูลร้าน...
                 </div>
